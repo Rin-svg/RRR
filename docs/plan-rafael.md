@@ -17,6 +17,13 @@ Cette checklist suit le périmètre Rafael défini dans le README. Les tâches t
 - [ ] Implémenter l'appairage, J-PAKE, AES-GCM, le stockage protégé et les tests négatifs.
 - [ ] Implémenter RFCOMM et le transport HID Device direct, avec détection de compatibilité et tests. L'UUID partagé choisi est `29bfd374-9d37-44da-958b-1d2f9bd5b7ea` ; essais matériels encore requis.
 
+## Tests préparatoires hors revue
+
+- [x] Rejouer les tests loopback de perte UDP, PONG invalide/réjoué, épuisement/annulation de reconnexion et relâchement des états clavier, souris et manette après chaque changement de session.
+- [x] Rejouer la session RFCOMM en boucle locale : OPEN/READY, STATE/PING/PONG, absence de retransmission des contrôles, délai de lecture et relâchement des trois types d'entrée.
+- [ ] Sur un appareil réel avec le compagnon correspondant, vérifier l'autorisation Bluetooth refusée/révoquée, connexion HID et RFCOMM avec l'UUID commun, maintien d'une touche/bouton puis coupure brutale, relâchement côté PC en moins de 250 ms, reconnexion avec nouvelles clés et absence de réutilisation d'entrées de l'ancienne session.
+- [ ] Répéter les scénarios sur Wi-Fi et partage USB : perte, doublons et réordonnancement UDP, heartbeat expiré, nouvel OPEN et reprise après reconnexion.
+
 ## Intégration et équipe
 
 - [ ] Organiser un tableau de suivi et maintenir les points d'équipe deux fois par semaine.

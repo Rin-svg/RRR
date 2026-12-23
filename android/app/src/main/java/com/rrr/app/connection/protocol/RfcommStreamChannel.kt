@@ -7,7 +7,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runInterruptible
 import java.io.Closeable
 import java.io.EOFException
 import java.io.InputStream
@@ -28,7 +28,7 @@ class RfcommStreamChannel(
 
     override suspend fun send(frame: RrrFrame) {
         val encoded = RrrFrameCodec.encodeRfcomm(frame)
-        withContext(ioDispatcher) {
+        runInterruptible(ioDispatcher) {
             synchronized(writeLock) {
                 output.write(encoded)
                 output.flush()
@@ -64,7 +64,7 @@ class RfcommStreamChannel(
         }
     }
 
-    private suspend fun readFrame(): RrrFrame = withContext(ioDispatcher) {
+    private suspend fun readFrame(): RrrFrame = runInterruptible(ioDispatcher) {
         val high = input.readRequiredByte()
         val low = input.readRequiredByte()
         val messageSize = (high shl 8) or low

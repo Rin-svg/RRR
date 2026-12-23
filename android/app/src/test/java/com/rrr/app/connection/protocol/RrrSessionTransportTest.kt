@@ -2,19 +2,31 @@ package com.rrr.app.connection.protocol
 
 import com.rrr.app.connection.ConnectionState
 import com.rrr.app.connection.Device
+import com.rrr.app.connection.GamepadState
+import com.rrr.app.connection.InputState
 import com.rrr.app.connection.KeyboardState
+import com.rrr.app.connection.MouseState
+import com.rrr.app.connection.RrrErrorCode
 import com.rrr.app.connection.Target
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
+import java.io.PipedInputStream
+import java.io.PipedOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.SocketTimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 
 class RrrSessionTransportTest {
     @Test
@@ -22,7 +34,7 @@ class RrrSessionTransportTest {
         val loopback = InetAddress.getByName("127.0.0.1")
         val prk = ByteArray(32) { it.toByte() }
         val sessionId = 0x11223344L
-        val stateDelivered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val stateDelivered = CompletableDeferred<Unit>()
 
         DatagramSocket(0, loopback).use { server ->
             server.soTimeout = 2000
@@ -32,16 +44,15 @@ class RrrSessionTransportTest {
                 assertEquals(firstOpen.data.toList(), retryOpen.data.toList())
 
                 val pcCipher = RrrSessionCipher.fromPrk(prk, sessionId, SessionRole.PC)
-                pcCipher.use {
+                pcCipher.use { cipher ->
                     val openFrame = RrrFrameCodec.decodeUdp(retryOpen.data)
-                    assertEquals(
-                        listOf(0x01.toByte()),
-                        it.open(openFrame).toList(),
-                    )
+                    assertEquals(listOf(0x01.toByte()), cipher.open(openFrame).toList())
 
-                    val ready = it.seal(RrrMessageType.READY, byteArrayOf())
-                    sendPacket(server, retryOpen, RrrFrameCodec.encodeUdp(ready))
-                    sendPacket(server, retryOpen, RrrFrameCodec.encodeUdp(ready))
+                    val ready = RrrFrameCodec.encodeUdp(
+                        cipher.seal(RrrMessageType.READY, byteArrayOf()),
+                    )
+                    sendPacket(server, retryOpen, ready)
+                    sendPacket(server, retryOpen, ready)
 
                     var droppedFirstState = false
                     var pressedStateDelivered = false
@@ -55,7 +66,7 @@ class RrrSessionTransportTest {
                                     droppedFirstState = true
                                     continue
                                 }
-                                val plaintext = it.openIfFresh(frame) ?: continue
+                                val plaintext = cipher.openIfFresh(frame) ?: continue
                                 val state = RrrStateCodec.decode(
                                     Device.KEYBOARD,
                                     plaintext,
@@ -69,12 +80,15 @@ class RrrSessionTransportTest {
                                 }
                             }
                             RrrMessageType.PING -> {
-                                val token = it.openIfFresh(frame) ?: continue
-                                val pong = it.seal(RrrMessageType.PONG, token)
-                                sendPacket(server, packet, RrrFrameCodec.encodeUdp(pong))
+                                val token = cipher.openIfFresh(frame) ?: continue
+                                val pong = RrrFrameCodec.encodeUdp(
+                                    cipher.seal(RrrMessageType.PONG, token),
+                                )
+                                sendPacket(server, packet, pong)
+                                sendPacket(server, packet, pong)
                             }
                             RrrMessageType.CLOSE -> {
-                                assertEquals(listOf(0.toByte()), it.open(frame).toList())
+                                assertEquals(listOf(0.toByte()), cipher.open(frame).toList())
                                 assertTrue(droppedFirstState)
                                 assertTrue(pressedStateDelivered)
                                 assertTrue(releaseStateDelivered)
@@ -120,10 +134,10 @@ class RrrSessionTransportTest {
     }
 
     @Test
-    fun reconnectsWithFreshSessionAfterPeerHeartbeatTimeout() = runBlocking {
+    fun reconnectsWithFreshSessionAfterWrongPongAndHeartbeatTimeout() = runBlocking {
         val loopback = InetAddress.getByName("127.0.0.1")
-        val sessionReady = kotlinx.coroutines.CompletableDeferred<Int>()
-        var establishmentCount = 0
+        val firstSessionReady = CompletableDeferred<Unit>()
+        val establishmentCount = AtomicInteger()
 
         DatagramSocket(0, loopback).use { server ->
             server.soTimeout = 2000
@@ -132,30 +146,41 @@ class RrrSessionTransportTest {
                 repeat(2) { index ->
                     val openPacket = receivePacket(server)
                     val open = RrrFrameCodec.decodeUdp(openPacket.data)
-                    val sessionId = open.sessionId
-                    assertTrue(sessionIds.add(sessionId))
+                    assertTrue(sessionIds.add(open.sessionId))
                     val prk = ByteArray(32) { (index + 1).toByte() }
-                    val pcCipher = RrrSessionCipher.fromPrk(prk, sessionId, SessionRole.PC)
-                    pcCipher.use {
-                        assertEquals(listOf(0x01.toByte()), it.open(open).toList())
+                    val pcCipher = RrrSessionCipher.fromPrk(prk, open.sessionId, SessionRole.PC)
+                    pcCipher.use { cipher ->
+                        assertEquals(listOf(0x01.toByte()), cipher.open(open).toList())
                         sendPacket(
                             server,
                             openPacket,
-                            RrrFrameCodec.encodeUdp(it.seal(RrrMessageType.READY, byteArrayOf())),
+                            RrrFrameCodec.encodeUdp(
+                                cipher.seal(RrrMessageType.READY, byteArrayOf()),
+                            ),
                         )
-                        sessionReady.complete(index + 1)
+                        if (index == 0) firstSessionReady.complete(Unit)
 
                         var sessionClosed = false
                         while (!sessionClosed) {
                             val packet = receivePacket(server)
                             val frame = RrrFrameCodec.decodeUdp(packet.data)
-                            val plaintext = it.openIfFresh(frame) ?: continue
+                            val plaintext = cipher.openIfFresh(frame) ?: continue
                             when (frame.type) {
                                 RrrMessageType.PING -> {
-                                    if (index == 1) {
-                                        val pong = it.seal(RrrMessageType.PONG, plaintext)
-                                        sendPacket(server, packet, RrrFrameCodec.encodeUdp(pong))
+                                    val token = if (index == 0) {
+                                        plaintext.copyOf().apply {
+                                            this[0] = (this[0].toInt() xor 1).toByte()
+                                        }
+                                    } else {
+                                        plaintext
                                     }
+                                    sendPacket(
+                                        server,
+                                        packet,
+                                        RrrFrameCodec.encodeUdp(
+                                            cipher.seal(RrrMessageType.PONG, token),
+                                        ),
+                                    )
                                 }
                                 RrrMessageType.CLOSE -> {
                                     val expectedReason = if (index == 0) 3.toByte() else 0.toByte()
@@ -172,9 +197,9 @@ class RrrSessionTransportTest {
             val transport = RrrSessionTransport(
                 device = Device.KEYBOARD,
                 sessionFactory = SecureRrrSessionFactory { target ->
-                    establishmentCount++
-                    val prk = ByteArray(32) { establishmentCount.toByte() }
-                    val sessionId = 0x100L + establishmentCount
+                    val attempt = establishmentCount.incrementAndGet()
+                    val prk = ByteArray(32) { attempt.toByte() }
+                    val sessionId = 0x100L + attempt
                     val channel = UdpDatagramChannel(receiveTimeoutMillis = 2000)
                     channel.connect(target, server.localPort)
                     EstablishedRrrSession(
@@ -194,20 +219,282 @@ class RrrSessionTransportTest {
             )
             try {
                 transport.connect(Target("loopback", "127.0.0.1"))
-                assertEquals(1, withTimeout(1000) { sessionReady.await() })
+                withTimeout(1000) { firstSessionReady.await() }
                 withTimeout(2000) {
-                    while (transport.state.value != ConnectionState.Connected ||
-                        establishmentCount < 2
-                    ) {
-                        kotlinx.coroutines.delay(10)
+                    transport.state.first {
+                        it == ConnectionState.Connected && establishmentCount.get() == 2
                     }
                 }
-                assertEquals(2, establishmentCount)
+                assertEquals(2, establishmentCount.get())
                 transport.disconnect()
                 serverJob.await()
             } finally {
                 transport.close()
             }
+        }
+    }
+
+    @Test
+    fun reportsErrorAfterReconnectAttemptsAreExhausted() = runBlocking {
+        val loopback = InetAddress.getByName("127.0.0.1")
+        val establishmentCount = AtomicInteger()
+
+        DatagramSocket(0, loopback).use { server ->
+            server.soTimeout = 2000
+            val serverJob = async(Dispatchers.IO) {
+                val openPacket = receivePacket(server)
+                val open = RrrFrameCodec.decodeUdp(openPacket.data)
+                val cipher = RrrSessionCipher.fromPrk(
+                    ByteArray(32) { 1 },
+                    open.sessionId,
+                    SessionRole.PC,
+                )
+                cipher.use {
+                    it.open(open)
+                    sendPacket(
+                        server,
+                        openPacket,
+                        RrrFrameCodec.encodeUdp(it.seal(RrrMessageType.READY, byteArrayOf())),
+                    )
+                    while (true) {
+                        val packet = receivePacket(server)
+                        val frame = RrrFrameCodec.decodeUdp(packet.data)
+                        val plaintext = it.openIfFresh(frame) ?: continue
+                        if (frame.type == RrrMessageType.CLOSE) {
+                            assertEquals(listOf(3.toByte()), plaintext.toList())
+                            return@async
+                        }
+                    }
+                }
+            }
+
+            val transport = RrrSessionTransport(
+                device = Device.KEYBOARD,
+                sessionFactory = SecureRrrSessionFactory { target ->
+                    if (establishmentCount.incrementAndGet() > 1) {
+                        throw IOException("Test companion is unavailable")
+                    }
+                    val channel = UdpDatagramChannel(receiveTimeoutMillis = 2000)
+                    channel.connect(target, server.localPort)
+                    EstablishedRrrSession(
+                        channel,
+                        RrrSessionCipher.fromPrk(
+                            ByteArray(32) { 1 },
+                            0x303L,
+                            SessionRole.PHONE,
+                        ),
+                    )
+                },
+                policy = RrrSessionPolicy(
+                    openRetryDelaysMillis = emptyList(),
+                    openFinalTimeoutMillis = 100,
+                    stateIntervalMillis = 10,
+                    pingIntervalMillis = 20,
+                    peerTimeoutMillis = 100,
+                    reconnectDelaysMillis = listOf(10, 10),
+                    releaseTimeoutMillis = 100,
+                ),
+            )
+            try {
+                transport.connect(Target("loopback", "127.0.0.1"))
+                val failed = withTimeout(1500) {
+                    transport.state.first { it is ConnectionState.Error }
+                } as ConnectionState.Error
+                assertEquals(RrrErrorCode.COMPANION_UNREACHABLE, failed.error.code)
+                assertTrue(failed.error.retryable)
+                assertEquals(3, establishmentCount.get())
+                serverJob.await()
+            } finally {
+                transport.disconnect()
+                transport.close()
+            }
+        }
+    }
+
+    @Test
+    fun disconnectCancelsAnInProgressReconnectBackoff() = runBlocking {
+        val loopback = InetAddress.getByName("127.0.0.1")
+        val establishmentCount = AtomicInteger()
+
+        DatagramSocket(0, loopback).use { server ->
+            server.soTimeout = 2000
+            val serverJob = async(Dispatchers.IO) {
+                val openPacket = receivePacket(server)
+                val open = RrrFrameCodec.decodeUdp(openPacket.data)
+                val cipher = RrrSessionCipher.fromPrk(
+                    ByteArray(32) { 1 },
+                    open.sessionId,
+                    SessionRole.PC,
+                )
+                cipher.use {
+                    it.open(open)
+                    sendPacket(
+                        server,
+                        openPacket,
+                        RrrFrameCodec.encodeUdp(it.seal(RrrMessageType.READY, byteArrayOf())),
+                    )
+                    while (true) {
+                        val packet = receivePacket(server)
+                        val frame = RrrFrameCodec.decodeUdp(packet.data)
+                        val plaintext = it.openIfFresh(frame) ?: continue
+                        if (frame.type == RrrMessageType.CLOSE) {
+                            assertEquals(listOf(3.toByte()), plaintext.toList())
+                            return@async
+                        }
+                    }
+                }
+            }
+
+            val transport = RrrSessionTransport(
+                device = Device.KEYBOARD,
+                sessionFactory = SecureRrrSessionFactory { target ->
+                    check(establishmentCount.incrementAndGet() == 1) {
+                        "Manual disconnect must cancel the retry"
+                    }
+                    val channel = UdpDatagramChannel(receiveTimeoutMillis = 2000)
+                    channel.connect(target, server.localPort)
+                    EstablishedRrrSession(
+                        channel,
+                        RrrSessionCipher.fromPrk(
+                            ByteArray(32) { 1 },
+                            0x404L,
+                            SessionRole.PHONE,
+                        ),
+                    )
+                },
+                policy = RrrSessionPolicy(
+                    openRetryDelaysMillis = emptyList(),
+                    openFinalTimeoutMillis = 100,
+                    stateIntervalMillis = 10,
+                    pingIntervalMillis = 20,
+                    peerTimeoutMillis = 100,
+                    reconnectDelaysMillis = listOf(1000),
+                    releaseTimeoutMillis = 100,
+                ),
+            )
+            try {
+                transport.connect(Target("loopback", "127.0.0.1"))
+                withTimeout(1000) {
+                    transport.state.first { it == ConnectionState.Reconnecting }
+                }
+                transport.disconnect()
+                assertEquals(ConnectionState.Disconnected, transport.state.value)
+                assertEquals(1, establishmentCount.get())
+                serverJob.await()
+            } finally {
+                transport.close()
+            }
+        }
+    }
+
+    @Test
+    fun runsAndReleasesKeyboardMouseAndGamepadOverRfcommLoopback() = runBlocking {
+        val cases = listOf(
+            InputCase(
+                Device.KEYBOARD,
+                KeyboardState(2, listOf(0x04, 0x05)),
+                KeyboardState(0, emptyList()),
+            ),
+            InputCase(
+                Device.MOUSE,
+                MouseState(1, 120, -90, 2, -3),
+                MouseState(0, 120, -90, 2, -3),
+            ),
+            InputCase(
+                Device.XBOX,
+                GamepadState(1, 0, 100, -200, 300, -400, 50, 60),
+                GamepadState(0, 0, 0, 0, 0, 0, 0, 0),
+            ),
+        )
+
+        cases.forEachIndexed { index, inputCase ->
+            runRfcommSession(inputCase, 0x500L + index)
+        }
+    }
+
+    private suspend fun runRfcommSession(
+        inputCase: InputCase,
+        sessionId: Long,
+    ) = kotlinx.coroutines.coroutineScope {
+        val phoneToPcInput = PipedInputStream(4096)
+        val phoneToPcOutput = PipedOutputStream(phoneToPcInput)
+        val pcToPhoneInput = PipedInputStream(4096)
+        val pcToPhoneOutput = PipedOutputStream(pcToPhoneInput)
+        val phoneChannel = RfcommStreamChannel(pcToPhoneInput, phoneToPcOutput)
+        val pcChannel = RfcommStreamChannel(phoneToPcInput, pcToPhoneOutput)
+        val prk = ByteArray(32) { (sessionId + it).toByte() }
+        val phoneCipher = RrrSessionCipher.fromPrk(prk, sessionId, SessionRole.PHONE)
+        val pcCipher = RrrSessionCipher.fromPrk(prk, sessionId, SessionRole.PC)
+        val pressedStateSeen = CompletableDeferred<Unit>()
+        val serverJob = async(Dispatchers.IO) {
+            pcCipher.use { cipher ->
+                val open = pcChannel.receive()
+                assertEquals(RrrMessageType.OPEN, open.type)
+                assertEquals(
+                    listOf(deviceWireValue(inputCase.device).toByte()),
+                    cipher.open(open).toList(),
+                )
+                pcChannel.send(cipher.seal(RrrMessageType.READY, byteArrayOf()))
+
+                var pressedSeen = false
+                var releasedSeen = false
+                while (true) {
+                    val frame = pcChannel.receive()
+                    val plaintext = cipher.openIfFresh(frame) ?: continue
+                    when (frame.type) {
+                        RrrMessageType.STATE -> {
+                            val state = RrrStateCodec.decode(inputCase.device, plaintext)
+                            if (state == inputCase.pressed) {
+                                pressedSeen = true
+                                pressedStateSeen.complete(Unit)
+                            }
+                            if (pressedSeen && state == inputCase.released) {
+                                releasedSeen = true
+                            }
+                        }
+                        RrrMessageType.PING -> {
+                            pcChannel.send(cipher.seal(RrrMessageType.PONG, plaintext))
+                        }
+                        RrrMessageType.CLOSE -> {
+                            assertEquals(listOf(0.toByte()), plaintext.toList())
+                            assertTrue(pressedSeen)
+                            assertTrue(releasedSeen)
+                            break
+                        }
+                        else -> throw AssertionError("Unexpected RFCOMM message ${frame.type}")
+                    }
+                }
+            }
+        }
+        val transport = RrrSessionTransport(
+            device = inputCase.device,
+            sessionFactory = SecureRrrSessionFactory {
+                assertFalse(phoneChannel.supportsDatagramRetransmission)
+                EstablishedRrrSession(phoneChannel, phoneCipher)
+            },
+            policy = RrrSessionPolicy(
+                openRetryDelaysMillis = listOf(10),
+                openFinalTimeoutMillis = 100,
+                stateIntervalMillis = 10,
+                pingIntervalMillis = 30,
+                peerTimeoutMillis = 300,
+                reconnectDelaysMillis = listOf(20),
+                releaseTimeoutMillis = 100,
+            ),
+        )
+
+        try {
+            withTimeout(1000) {
+                transport.connect(Target("loopback RFCOMM", ""))
+            }
+            transport.send(inputCase.pressed)
+            withTimeout(1000) { pressedStateSeen.await() }
+            withTimeout(1000) { transport.disconnect() }
+            withTimeout(1000) { serverJob.await() }
+        } finally {
+            transport.close()
+            pcChannel.close()
+            serverJob.cancelAndJoin()
         }
     }
 
@@ -236,4 +523,19 @@ class RrrSessionTransportTest {
             DatagramPacket(data, data.size, destination.address, destination.port),
         )
     }
+
+    private fun deviceWireValue(device: Device): Int = when (device) {
+        Device.KEYBOARD -> 0x01
+        Device.MOUSE -> 0x02
+        Device.XBOX -> 0x10
+        Device.PS4 -> 0x11
+        Device.PS5 -> 0x12
+        Device.PS3 -> throw IllegalArgumentException("PS3 is unsupported")
+    }
+
+    private data class InputCase(
+        val device: Device,
+        val pressed: InputState,
+        val released: InputState,
+    )
 }
