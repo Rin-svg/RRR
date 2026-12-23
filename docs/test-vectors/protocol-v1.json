@@ -1,0 +1,81 @@
+{
+  "protocolVersion": 1,
+  "hexEncoding": "lowercase, no separators",
+  "vectors": [
+    {
+      "name": "hello-new-pairing-udp",
+      "kind": "rrr-message",
+      "description": "HELLO v1, no session, zero sequence, fixed test pairing handle and client nonce.",
+      "expectedPayloadLength": 34,
+      "expectedMessageLength": 51,
+      "messageHex": "5252520101000000000000000000000000010100112233445566778899aabbccddeeffffeeddccbbaa99887766554433221100"
+    },
+    {
+      "name": "hello-new-pairing-rfcomm",
+      "kind": "rfcomm-frame",
+      "description": "The two-byte big-endian length counts the 51-byte RRR message, not the prefix.",
+      "expectedMessageLength": 51,
+      "frameHex": "00335252520101000000000000000000000000010100112233445566778899aabbccddeeffffeeddccbbaa99887766554433221100"
+    },
+    {
+      "name": "hello-ack-known-pairing",
+      "kind": "rrr-message",
+      "description": "HELLO_ACK v1, nonzero session ID, known pairing handle, fixed server nonce.",
+      "expectedPayloadLength": 18,
+      "expectedMessageLength": 35,
+      "messageHex": "525252010511223344000000000000000001010123456789abcdeffedcba9876543210"
+    },
+    {
+      "name": "state-keyboard-two-keys",
+      "kind": "state-payload",
+      "device": "KEYBOARD",
+      "description": "Schema v1, left shift held, HID usages 0x04 and 0x05.",
+      "payloadLength": 5,
+      "payloadHex": "0102020405"
+    },
+    {
+      "name": "state-mouse-cumulative",
+      "kind": "state-payload",
+      "device": "MOUSE",
+      "description": "Schema v1, left button, x=1000, y=-500, vertical wheel=120, horizontal wheel=-120.",
+      "payloadLength": 18,
+      "payloadHex": "0101000003e8fffffe0c00000078ffffff88"
+    },
+    {
+      "name": "state-gamepad-boundaries",
+      "kind": "state-payload",
+      "device": "XBOX",
+      "description": "Schema v1, A/X/LB, up-right d-pad, minimum left X, maximum right X, -1 right Y, maximum left trigger.",
+      "payloadLength": 14,
+      "payloadHex": "01001502800000007fffffffff00"
+    },
+    {
+      "name": "invalid-keyboard-unsorted-usages",
+      "kind": "invalid-state-payload",
+      "device": "KEYBOARD",
+      "description": "The usage list is not strictly increasing and must be rejected.",
+      "payloadHex": "0100020504",
+      "expected": "reject"
+    },
+    {
+      "name": "sequence-high-water-mark",
+      "kind": "sequence-check",
+      "sessionIdHex": "01020304",
+      "lastAcceptedSequenceHex": "0000000000000007",
+      "cases": [
+        {
+          "sequenceHex": "0000000000000007",
+          "expected": "ignore-duplicate"
+        },
+        {
+          "sequenceHex": "0000000000000006",
+          "expected": "ignore-older"
+        },
+        {
+          "sequenceHex": "0000000000000009",
+          "expected": "accept-gap"
+        }
+      ]
+    }
+  ]
+}

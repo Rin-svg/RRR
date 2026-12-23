@@ -1,0 +1,37 @@
+{
+  "suite": "RRR v1 proposal",
+  "hexEncoding": "lowercase, no separators",
+  "vectors": [
+    {
+      "name": "hkdf-sha256-rfc5869-case-1",
+      "kind": "hkdf-known-answer",
+      "reference": "RFC 5869, Appendix A.1",
+      "ikmHex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "saltHex": "000102030405060708090a0b0c",
+      "infoHex": "f0f1f2f3f4f5f6f7f8f9",
+      "length": 42,
+      "prkHex": "077709362c2e32df0ddc3f0dc47bba6390b6c73bb50f9c3122ec844ad7c2b3e5",
+      "okmHex": "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
+    },
+    {
+      "name": "rrr-session-keys-and-open-aead",
+      "kind": "rrr-kdf-and-aead",
+      "description": "Test-only key material and transcript hash; does not represent a J-PAKE exchange or production credential.",
+      "keyMaterialHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "transcriptHashHex": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+      "prkHex": "a871499acf88023e82a86ab28d1e3b69d8a8b426958b616d8b65c8d337df5f2e",
+      "keyConfirmKeyHex": "2bd24f45a58ea485052f5233020211a53dca2c41871c3387be8879042f72cb58",
+      "pairingMasterHex": "bd872dae03dc210b7dd5d38bdecdc53af234b3ebe72743a56324107b83356a05",
+      "phoneToPcKeyHex": "95a87544f81cb75468ba630361a62a3a9e0e89486c9d5e12bdf19269e5a395df",
+      "pcToPhoneKeyHex": "39bb0b1f39f4b72603102dda8bfecc15ddf15d338e473414231e1762c223d44b",
+      "sessionIdHex": "01020304",
+      "sequenceHex": "0000000000000007",
+      "nonceHex": "010203040000000000000007",
+      "aadHeaderHex": "5252520103010203040000000000000007",
+      "plaintextHex": "10",
+      "ciphertextAndTagHex": "5ad64ec861cb5338d9706f4e9a219ec85d",
+      "tamperedTagHex": "5ad64ec861cb5338d9706f4e9a219ec85c",
+      "tamperedTagExpected": "reject"
+    }
+  ]
+}
