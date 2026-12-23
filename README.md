@@ -201,7 +201,7 @@ stateDiagram-v2
 
 ## 📡 Protocole RRR
 
-UDP, port `45800` (proposé). Octets en ordre réseau (big-endian).
+Spécification de travail : [`docs/protocole.md`](docs/protocole.md) (proposition v1, à valider avant implémentation). UDP, port `45800` (proposé). Octets en ordre réseau (big-endian).
 
 ```text
 ┌────────┬─────────┬──────┬───────────┬──────────┬──────────────────┬────────┐
@@ -210,17 +210,18 @@ UDP, port `45800` (proposé). Octets en ordre réseau (big-endian).
 └────────┴─────────┴──────┴───────────┴──────────┴──────────────────┴────────┘
 ```
 
-L'en-tête est authentifié (données associées AES-GCM). Les messages `HELLO` et d'appairage circulent avant la création des clés : ils ne sont pas chiffrés.
+L'en-tête est authentifié (données associées AES-GCM). Les messages `HELLO`, `HELLO_ACK` et `PAIR` circulent avant la création des clés : ils ne sont pas chiffrés.
 
 | Type | Nom | Sens | Contenu |
 |---:|---|---|---|
-| `0x01` | HELLO | 📱→🖥️ | Version, identifiant du téléphone |
+| `0x01` | HELLO | 📱→🖥️ | Versions supportées, nonce aléatoire |
 | `0x02` | PAIR | ↔ | Étapes J-PAKE |
 | `0x03` | OPEN | 📱→🖥️ | Type de périphérique |
 | `0x04` | READY | 🖥️→📱 | Périphérique créé |
+| `0x05` | HELLO_ACK | 🖥️→📱 | Version retenue, état d'appairage |
 | `0x10` | STATE | 📱→🖥️ | État complet |
-| `0x20` | PING | 📱→🖥️ | Horodatage |
-| `0x21` | PONG | 🖥️→📱 | Même horodatage |
+| `0x20` | PING | 📱→🖥️ | Jeton opaque de 8 octets |
+| `0x21` | PONG | 🖥️→📱 | Même jeton |
 | `0x30` | CLOSE | ↔ | Raison |
 | `0x3F` | ERROR | 🖥️→📱 | Code d'erreur |
 
@@ -231,7 +232,7 @@ L'en-tête est authentifié (données associées AES-GCM). Les messages `HELLO` 
 - Un paquet plus ancien que le dernier reçu est ignoré.
 - L'état est renvoyé au moins toutes les 50 ms.
 - Après **250 ms** de silence, le compagnon **relâche toutes les touches**.
-- En RFCOMM (flux continu), chaque message est précédé de sa longueur sur 2 octets.
+- En RFCOMM (flux continu), chaque message est précédé de sa longueur sur 2 octets. La taille maximale d'un message est de 1 200 octets.
 
 ---
 
