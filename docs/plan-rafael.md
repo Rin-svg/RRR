@@ -9,7 +9,7 @@ Cette checklist suit le périmètre Rafael défini dans le README. Les tâches t
 - [x] Ajouter les premiers vecteurs JSON partagés pour Kotlin et C# (`test-vectors/`).
 - [ ] Faire relire et valider le protocole et la sécurité par Rivaldo ; incorporer les décisions avant de figer v1.
 
-Le vecteur `test-vectors/jpake-v1.json` est maintenant présent, mais ne se valide pas avec l'API `ECJPAKEParticipant` de Bouncy Castle 1.80 : le vecteur hache les points SEC1 non compressés, tandis que cette API utilise les points compressés pour la preuve. L'API dérive aussi le scalaire du mot de passe à partir de ses octets UTF-8, contrairement à la dérivation SHA-256 du vecteur. La première preuve passe l'équation déclarée avec les points non compressés, mais échoue avec le vérificateur de BC. L'implémentation J-PAKE et la factory HELLO/PAIR restent bloquées jusqu'à alignement du contrat et confirmation par Rivaldo.
+Le vecteur `test-vectors/jpake-v1.json` suit maintenant les encodages de preuve et la dérivation du mot de passe de Bouncy Castle 1.80 ; `JpakeVectorCompatibilityTest` vérifie les deux côtés, les trames, le transcript et les clés dérivées. La factory HELLO/PAIR et sa revue croisée Kotlin/C# restent à réaliser.
 
 ## Android — Connexion et sécurité
 
