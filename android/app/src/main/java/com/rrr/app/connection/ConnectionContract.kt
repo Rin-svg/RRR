@@ -1,0 +1,84 @@
+package com.rrr.app.connection
+
+import kotlinx.coroutines.flow.StateFlow
+
+enum class Device {
+    KEYBOARD,
+    MOUSE,
+    XBOX,
+    PS3,
+    PS4,
+    PS5,
+}
+
+enum class ConnectionMode {
+    BLUETOOTH_HID,
+    BLUETOOTH_RFCOMM,
+    WIFI,
+    USB,
+}
+
+data class Target(
+    val name: String,
+    val address: String,
+)
+
+sealed interface ConnectionState {
+    data object Disconnected : ConnectionState
+    data object Connecting : ConnectionState
+    data object Pairing : ConnectionState
+    data object Connected : ConnectionState
+    data object Reconnecting : ConnectionState
+    data class Error(val error: RrrError) : ConnectionState
+}
+
+enum class RrrErrorCode {
+    PS3_UNSUPPORTED,
+    BT_HID_UNAVAILABLE,
+    COMPANION_UNREACHABLE,
+    USB_TETHERING_OFF,
+    DRIVER_MISSING,
+    PAIRING_REJECTED,
+    AUTHENTICATION_FAILED,
+    MALFORMED_MESSAGE,
+    TIMEOUT,
+}
+
+data class RrrError(
+    val code: RrrErrorCode,
+    val retryable: Boolean,
+)
+
+sealed interface InputState
+
+data class KeyboardState(
+    val modifiers: Int,
+    val usages: List<Int>,
+) : InputState
+
+data class MouseState(
+    val buttons: Int,
+    val x: Int,
+    val y: Int,
+    val wheelVertical: Int,
+    val wheelHorizontal: Int,
+) : InputState
+
+data class GamepadState(
+    val buttons: Int,
+    val dpad: Int,
+    val leftX: Short,
+    val leftY: Short,
+    val rightX: Short,
+    val rightY: Short,
+    val leftTrigger: Int,
+    val rightTrigger: Int,
+) : InputState
+
+interface Transport {
+    val state: StateFlow<ConnectionState>
+
+    suspend fun connect(target: Target)
+    suspend fun send(input: InputState)
+    suspend fun disconnect()
+}

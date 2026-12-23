@@ -11,7 +11,7 @@ Cette checklist suit le périmètre Rafael défini dans le README. Les tâches t
 
 ## Android — Connexion et sécurité
 
-- [ ] Créer le socle Android et le module `connection` avec les contrats typés de transport, session, cible, états et erreurs.
+- [ ] Créer le socle Android et le module `connection` avec les contrats typés de transport, session, cible, états et erreurs. (Fondation Kotlin/Gradle amorcée; validation bloquée par l'absence du toolchain Android.)
 - [ ] Implémenter le cycle de vie, les états, la reconnexion, les timeouts et la libération de toutes les entrées.
 - [ ] Implémenter UDP pour Wi-Fi et partage USB, puis valider les vecteurs et les pertes de paquets.
 - [ ] Implémenter l'appairage, J-PAKE, AES-GCM, le stockage protégé et les tests négatifs.
