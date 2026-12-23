@@ -17,6 +17,10 @@ android {
         versionName = "0.1"
     }
 
+    sourceSets {
+        getByName("test").resources.srcDir("../../docs/test-vectors")
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -32,4 +36,5 @@ kotlin {
 dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }
