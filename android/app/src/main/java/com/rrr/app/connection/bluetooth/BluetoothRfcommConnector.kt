@@ -1,17 +1,18 @@
-package com.rrr.app.connection.hid
+package com.rrr.app.connection.bluetooth
 
 import android.Manifest
 import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import com.rrr.app.connection.Target
 import com.rrr.app.connection.protocol.RfcommStreamChannel
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeout
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.Executors
 
 class BluetoothRfcommConnector(
     context: Context,
@@ -37,11 +38,7 @@ class BluetoothRfcommConnector(
         val socket = remote.createRfcommSocketToServiceRecord(serviceUuid)
         var channelOwnsSocket = false
         try {
-            withTimeout(timeoutMillis) {
-                withContext(Dispatchers.IO) {
-                    socket.connect()
-                }
-            }
+            connectSocket(socket)
             val channel = RfcommStreamChannel(
                 input = socket.inputStream,
                 output = socket.outputStream,
@@ -53,6 +50,31 @@ class BluetoothRfcommConnector(
             if (!channelOwnsSocket) {
                 socket.close()
             }
+        }
+    }
+
+    private suspend fun connectSocket(socket: BluetoothSocket) {
+        val executor = Executors.newSingleThreadExecutor()
+        val result = CompletableDeferred<Unit>()
+        val task = executor.submit {
+            try {
+                socket.connect()
+                result.complete(Unit)
+            } catch (exception: IOException) {
+                result.completeExceptionally(exception)
+            } catch (exception: SecurityException) {
+                result.completeExceptionally(exception)
+            } catch (exception: IllegalArgumentException) {
+                result.completeExceptionally(exception)
+            } catch (exception: IllegalStateException) {
+                result.completeExceptionally(exception)
+            }
+        }
+        try {
+            withTimeout(timeoutMillis) { result.await() }
+        } finally {
+            task.cancel(true)
+            executor.shutdownNow()
         }
     }
 

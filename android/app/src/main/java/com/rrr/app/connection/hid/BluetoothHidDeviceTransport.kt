@@ -18,6 +18,7 @@ import com.rrr.app.connection.RrrErrorCode
 import com.rrr.app.connection.Target
 import com.rrr.app.connection.Transport
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
@@ -47,6 +48,7 @@ class BluetoothHidDeviceTransport(
     private var remoteDevice: BluetoothDevice? = null
     private var registrationSignal: CompletableDeferred<Boolean>? = null
     private var connectionSignal: CompletableDeferred<Boolean>? = null
+    private var profileSignal: CompletableDeferred<BluetoothHidDevice>? = null
 
     override val state: StateFlow<ConnectionState> = mutableState.asStateFlow()
 
@@ -135,6 +137,11 @@ class BluetoothHidDeviceTransport(
         } catch (exception: TimeoutCancellationException) {
             setConnectionError(RrrErrorCode.TIMEOUT)
             throw exception
+        } catch (exception: CancellationException) {
+            registrationSignal?.cancel(exception)
+            connectionSignal?.cancel(exception)
+            mutableState.value = ConnectionState.Disconnected
+            throw exception
         } catch (exception: SecurityException) {
             setConnectionError(RrrErrorCode.BLUETOOTH_UNAVAILABLE)
             throw exception
@@ -200,6 +207,8 @@ class BluetoothHidDeviceTransport(
                     remoteDevice = null
                     registrationSignal = null
                     connectionSignal = null
+                    profileSignal?.cancel(CancellationException("Bluetooth HID transport disconnected"))
+                    profileSignal = null
                     reportEncoder.reset()
                     mutableState.value = ConnectionState.Disconnected
                 }
@@ -237,6 +246,8 @@ class BluetoothHidDeviceTransport(
                     remoteDevice = null
                     registrationSignal = null
                     connectionSignal = null
+                    profileSignal?.cancel(CancellationException("Bluetooth HID transport closed"))
+                    profileSignal = null
                     reportEncoder.reset()
                     mutableState.value = ConnectionState.Disconnected
                 }
@@ -268,10 +279,12 @@ class BluetoothHidDeviceTransport(
                 }
             }
         }
+        profileSignal = signal
         if (!currentAdapter.getProfileProxy(appContext, listener, BluetoothProfile.HID_DEVICE)) {
             throw IOException("Android could not open the Bluetooth HID profile")
         }
         return withTimeout(timeoutMillis) { signal.await() }
+            .also { profileSignal = null }
     }
 
     private fun sdpSettings(): BluetoothHidDeviceAppSdpSettings {
@@ -317,6 +330,8 @@ class BluetoothHidDeviceTransport(
             currentAdapter.closeProfileProxy(BluetoothProfile.HID_DEVICE, profile)
         }
         hidDevice = null
+        profileSignal?.cancel(CancellationException("Bluetooth HID profile closed"))
+        profileSignal = null
     }
 
     private class BluetoothUnavailableException(message: String) : IOException(message)
