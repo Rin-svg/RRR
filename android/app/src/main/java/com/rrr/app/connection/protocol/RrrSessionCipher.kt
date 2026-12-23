@@ -16,8 +16,8 @@ enum class SessionRole {
 }
 
 class RrrSessionCipher private constructor(
-    private val sessionId: Long,
-    private val role: SessionRole,
+    val sessionId: Long,
+    val role: SessionRole,
     private var phoneToPcKey: ByteArray,
     private var pcToPhoneKey: ByteArray,
 ) : AutoCloseable {
@@ -52,6 +52,12 @@ class RrrSessionCipher private constructor(
 
     @Synchronized
     fun open(frame: RrrFrame): ByteArray {
+        return openIfFresh(frame)
+            ?: throw SecurityException("RRR frame is a duplicate or older than the last accepted frame")
+    }
+
+    @Synchronized
+    fun openIfFresh(frame: RrrFrame): ByteArray? {
         checkOpen()
         require(frame.type in inboundTypes()) {
             "Message type is not allowed in this direction"
@@ -64,7 +70,7 @@ class RrrSessionCipher private constructor(
         }
         val lastAccepted = lastInboundSequence
         if (lastAccepted != null && frame.sequence <= lastAccepted) {
-            throw SecurityException("RRR frame is a duplicate or older than the last accepted frame")
+            return null
         }
 
         val header = RrrFrameCodec.encodeUdp(

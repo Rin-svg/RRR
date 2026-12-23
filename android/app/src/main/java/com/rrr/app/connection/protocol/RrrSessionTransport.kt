@@ -1,0 +1,599 @@
+package com.rrr.app.connection.protocol
+
+import com.rrr.app.connection.ConnectionState
+import com.rrr.app.connection.ConnectionStateMachine
+import com.rrr.app.connection.Device
+import com.rrr.app.connection.GamepadState
+import com.rrr.app.connection.InputState
+import com.rrr.app.connection.KeyboardState
+import com.rrr.app.connection.MouseState
+import com.rrr.app.connection.RrrError
+import com.rrr.app.connection.RrrErrorCode
+import com.rrr.app.connection.Target
+import com.rrr.app.connection.Transport
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Completes HELLO/PAIR and returns a fresh phone-side session only after mutual key confirmation.
+ * The implementation must not reuse a session ID, PRK, or cipher after reconnecting.
+ */
+fun interface SecureRrrSessionFactory {
+    suspend fun establish(target: Target): EstablishedRrrSession
+}
+
+data class EstablishedRrrSession(
+    val channel: RrrFrameChannel,
+    val cipher: RrrSessionCipher,
+) {
+    init {
+        require(cipher.role == SessionRole.PHONE) {
+            "Android RRR transports require phone-side session keys"
+        }
+    }
+}
+
+data class RrrSessionPolicy(
+    val connectionAttemptTimeoutMillis: Long = 30_000,
+    val openRetryDelaysMillis: List<Int> = listOf(500, 1000, 2000),
+    val openFinalTimeoutMillis: Int = 2000,
+    val stateIntervalMillis: Long = 50,
+    val pingIntervalMillis: Long = 1000,
+    val peerTimeoutMillis: Long = 3500,
+    val reconnectDelaysMillis: List<Long> = listOf(500, 1000, 2000),
+    val releaseTimeoutMillis: Long = 250,
+) {
+    init {
+        require(connectionAttemptTimeoutMillis > 0)
+        require(openRetryDelaysMillis.all { it > 0 })
+        require(openFinalTimeoutMillis > 0)
+        require(stateIntervalMillis > 0)
+        require(pingIntervalMillis >= stateIntervalMillis)
+        require(peerTimeoutMillis > pingIntervalMillis)
+        require(reconnectDelaysMillis.all { it > 0 })
+        require(releaseTimeoutMillis > 0)
+    }
+}
+
+class RrrSessionTransport(
+    private val device: Device,
+    private val sessionFactory: SecureRrrSessionFactory,
+    private val policy: RrrSessionPolicy = RrrSessionPolicy(),
+    private val secureRandom: SecureRandom = SecureRandom(),
+) : Transport, AutoCloseable {
+    private val stateMachine = ConnectionStateMachine()
+    override val state: StateFlow<ConnectionState> = stateMachine.state
+
+    private val rootJob = SupervisorJob()
+    private val scope = CoroutineScope(rootJob + Dispatchers.IO)
+    private val failures = Channel<SessionFailure>(Channel.CONFLATED)
+    private val sessionMutex = Mutex()
+    private val closed = AtomicBoolean(false)
+    private val currentInput = AtomicReference(neutralInput(device))
+    private val pendingPings = ConcurrentHashMap<List<Byte>, Long>()
+    private val lastPongAtMillis = AtomicLong()
+    private var target: Target? = null
+    @Volatile
+    private var activeSession: ActiveSession? = null
+    private var sessionWorker: Job? = null
+    @Volatile
+    private var disconnectRequested = false
+    @Volatile
+    private var recoveryAttempt: Job? = null
+
+    init {
+        scope.launch {
+            for (failure in failures) {
+                val attempt = launch { recover(failure) }
+                recoveryAttempt = attempt
+                attempt.join()
+                if (recoveryAttempt === attempt) {
+                    recoveryAttempt = null
+                }
+            }
+        }
+    }
+
+    override suspend fun connect(target: Target) {
+        sessionMutex.withLock {
+            check(!closed.get()) { "RRR session transport is closed" }
+            check(
+                state.value == ConnectionState.Disconnected ||
+                    state.value is ConnectionState.Error,
+            ) {
+                "RRR session transport is already connecting or connected"
+            }
+            transition(ConnectionState.Connecting)
+            this.target = target
+            disconnectRequested = false
+            currentInput.set(neutralInput(device))
+
+            try {
+                val session = openSession(target)
+                if (closed.get() || disconnectRequested) {
+                    disposeSession(session.established, sendRelease = false)
+                    throw CancellationException("RRR connection was cancelled")
+                }
+                activeSession = session
+                transition(ConnectionState.Connected)
+                startSessionWorker(session)
+            } catch (exception: kotlinx.coroutines.TimeoutCancellationException) {
+                if (!closed.get() && state.value == ConnectionState.Connecting) {
+                    transition(ConnectionState.Error(errorFor(exception)))
+                }
+                throw exception
+            } catch (exception: CancellationException) {
+                if (!closed.get() && state.value == ConnectionState.Connecting) {
+                    transition(ConnectionState.Disconnected)
+                }
+                throw exception
+            } catch (exception: Exception) {
+                if (!closed.get() && state.value == ConnectionState.Connecting) {
+                    transition(ConnectionState.Error(errorFor(exception)))
+                }
+                throw exception
+            }
+        }
+    }
+
+    override suspend fun send(input: InputState) {
+        check(state.value == ConnectionState.Connected) {
+            "RRR session is not connected"
+        }
+        RrrStateCodec.encode(device, input)
+        currentInput.set(snapshotInput(input))
+    }
+
+    override suspend fun disconnect() {
+        disconnectRequested = true
+        recoveryAttempt?.cancel()
+        sessionMutex.withLock {
+            val previousState = state.value
+            if (previousState != ConnectionState.Disconnected) {
+                transition(ConnectionState.Disconnected)
+            }
+            sessionWorker?.cancel()
+            val session = activeSession
+            activeSession = null
+            val cleanupFailure = session?.let {
+                disposeSession(it.established, sendRelease = true)
+            }
+            sessionWorker?.cancelAndJoin()
+            sessionWorker = null
+            currentInput.set(neutralInput(device))
+            if (cleanupFailure != null) {
+                throw cleanupFailure
+            }
+        }
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        disconnectRequested = true
+        sessionWorker?.cancel()
+        sessionWorker = null
+        val session = activeSession
+        activeSession = null
+        try {
+            session?.established?.channel?.close()
+        } finally {
+            session?.established?.cipher?.close()
+            if (state.value != ConnectionState.Disconnected) {
+                transition(ConnectionState.Disconnected)
+            }
+            failures.close()
+            scope.cancel()
+        }
+    }
+
+    private suspend fun openSession(target: Target): ActiveSession {
+        val established = withTimeout(policy.connectionAttemptTimeoutMillis) {
+            sessionFactory.establish(target)
+        }
+        try {
+            val openFrame = established.cipher.seal(
+                RrrMessageType.OPEN,
+                byteArrayOf(device.wireValue.toByte()),
+            )
+            established.channel.send(openFrame)
+
+            val retryDelays = if (established.channel.supportsDatagramRetransmission) {
+                policy.openRetryDelaysMillis
+            } else {
+                emptyList()
+            }
+            for (retryDelay in retryDelays) {
+                val response = receiveBefore(established.channel, retryDelay)
+                if (response != null) {
+                    validateReady(established, response)
+                    return ActiveSession(
+                        established = established,
+                        readyFrame = RrrFrameCodec.encodeUdp(response),
+                    )
+                }
+                established.channel.send(openFrame)
+            }
+
+            val finalResponse = receiveBefore(
+                established.channel,
+                policy.openFinalTimeoutMillis,
+            ) ?: throw SocketTimeoutException("RRR companion did not acknowledge OPEN")
+            validateReady(established, finalResponse)
+            return ActiveSession(
+                established = established,
+                readyFrame = RrrFrameCodec.encodeUdp(finalResponse),
+            )
+        } catch (exception: Exception) {
+            withContext(NonCancellable) {
+                disposeSession(established, sendRelease = false)?.let(exception::addSuppressed)
+            }
+            throw exception
+        }
+    }
+
+    private suspend fun receiveBefore(
+        channel: RrrFrameChannel,
+        timeoutMillis: Int,
+    ): RrrFrame? = try {
+        withTimeoutOrNull(timeoutMillis.toLong()) {
+            channel.receive(timeoutMillis)
+        }
+    } catch (exception: SocketTimeoutException) {
+        null
+    }
+
+    private fun validateReady(established: EstablishedRrrSession, frame: RrrFrame) {
+        if (
+            frame.type !in setOf(RrrMessageType.READY, RrrMessageType.ERROR) ||
+            frame.sequence != 0uL
+        ) {
+            throw RrrProtocolException("Invalid first protected session response")
+        }
+        val plaintext = established.cipher.open(frame)
+        when (frame.type) {
+            RrrMessageType.READY -> {
+                if (plaintext.isNotEmpty()) {
+                    throw RrrProtocolException("READY payload must be empty")
+                }
+            }
+            RrrMessageType.ERROR -> {
+                if (plaintext.size != Short.SIZE_BYTES) {
+                    throw RrrProtocolException("Malformed authenticated ERROR")
+                }
+                throw companionError(plaintext)
+            }
+            else -> throw RrrProtocolException("Expected READY or ERROR after OPEN")
+        }
+    }
+
+    private fun startSessionWorker(session: ActiveSession) {
+        pendingPings.clear()
+        lastPongAtMillis.set(monotonicMillis())
+        sessionWorker = scope.launch {
+            try {
+                kotlinx.coroutines.coroutineScope {
+                    launch { receiveLoop(session) }
+                    launch { heartbeatLoop(session) }
+                }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                if (activeSession === session && !disconnectRequested) {
+                    failures.trySend(SessionFailure(session, exception))
+                }
+            }
+        }
+    }
+
+    private suspend fun receiveLoop(session: ActiveSession) {
+        while (true) {
+            val frame = try {
+                session.established.channel.receive()
+            } catch (exception: SocketTimeoutException) {
+                continue
+            }
+
+            val encoded = RrrFrameCodec.encodeUdp(frame)
+            if (encoded.contentEquals(session.readyFrame)) {
+                continue
+            }
+
+            val plaintext = session.established.cipher.openIfFresh(frame) ?: continue
+            when (frame.type) {
+                RrrMessageType.PONG -> {
+                    if (plaintext.size != PING_TOKEN_SIZE) {
+                        throw RrrProtocolException("Malformed PONG")
+                    }
+                    if (pendingPings.remove(plaintext.toList()) != null) {
+                        lastPongAtMillis.set(monotonicMillis())
+                    }
+                }
+                RrrMessageType.ERROR -> {
+                    if (plaintext.size != Short.SIZE_BYTES) {
+                        throw RrrProtocolException("Malformed authenticated ERROR")
+                    }
+                    throw companionError(plaintext)
+                }
+                else -> throw RrrProtocolException("Unexpected ${frame.type} in an active session")
+            }
+        }
+    }
+
+    private suspend fun heartbeatLoop(session: ActiveSession) {
+        var nextPingAt = monotonicMillis() + policy.pingIntervalMillis
+        while (true) {
+            val now = monotonicMillis()
+            if (now - lastPongAtMillis.get() >= policy.peerTimeoutMillis) {
+                val timeout = SocketTimeoutException("RRR companion heartbeat timed out")
+                try {
+                    withTimeout(policy.releaseTimeoutMillis) {
+                        sendReleaseMessages(session.established, CLOSE_ABANDONED)
+                    }
+                } catch (exception: Exception) {
+                    timeout.addSuppressed(exception)
+                } finally {
+                    try {
+                        session.established.channel.close()
+                    } catch (exception: Exception) {
+                        timeout.addSuppressed(exception)
+                    }
+                }
+                throw timeout
+            }
+
+            val input = currentInput.get()
+            session.established.channel.send(
+                session.established.cipher.seal(
+                    RrrMessageType.STATE,
+                    RrrStateCodec.encode(device, input),
+                ),
+            )
+
+            if (now >= nextPingAt) {
+                val token = ByteArray(PING_TOKEN_SIZE).also(secureRandom::nextBytes)
+                pendingPings[token.toList()] = now
+                expireOldPings(now)
+                session.established.channel.send(
+                    session.established.cipher.seal(RrrMessageType.PING, token),
+                )
+                nextPingAt = now + policy.pingIntervalMillis
+            }
+
+            delay(policy.stateIntervalMillis)
+        }
+    }
+
+    private fun expireOldPings(now: Long) {
+        pendingPings.entries
+            .filter { now - it.value >= policy.peerTimeoutMillis }
+            .forEach { pendingPings.remove(it.key, it.value) }
+    }
+
+    private suspend fun recover(failure: SessionFailure) {
+        sessionMutex.withLock {
+            if (
+                disconnectRequested ||
+                state.value != ConnectionState.Connected ||
+                activeSession !== failure.session
+            ) {
+                return
+            }
+            transition(ConnectionState.Reconnecting)
+            sessionWorker?.cancel()
+            activeSession = null
+            withContext(NonCancellable) {
+                disposeSession(
+                    failure.session.established,
+                    sendRelease = true,
+                    closeReason = CLOSE_ABANDONED,
+                )
+                    ?.let(failure.cause::addSuppressed)
+            }
+            sessionWorker?.cancelAndJoin()
+            sessionWorker = null
+            currentInput.set(neutralInput(device))
+
+            if (!errorFor(failure.cause).retryable) {
+                transition(ConnectionState.Error(errorFor(failure.cause)))
+                return
+            }
+
+            val reconnectTarget = target
+            if (reconnectTarget == null) {
+                transition(ConnectionState.Error(errorFor(failure.cause)))
+                return
+            }
+
+            var lastFailure: Exception = failure.cause
+            for (backoff in policy.reconnectDelaysMillis) {
+                if (disconnectRequested) {
+                    transitionDisconnected()
+                    return
+                }
+                delay(backoff)
+                if (disconnectRequested) {
+                    transitionDisconnected()
+                    return
+                }
+                try {
+                    val replacement = openSession(reconnectTarget)
+                    if (disconnectRequested) {
+                        disposeSession(replacement.established, sendRelease = false)
+                        transitionDisconnected()
+                        return
+                    }
+                    activeSession = replacement
+                    currentInput.set(neutralInput(device))
+                    transition(ConnectionState.Connected)
+                    startSessionWorker(replacement)
+                    return
+                } catch (exception: CancellationException) {
+                    throw exception
+                } catch (exception: Exception) {
+                    lastFailure = exception
+                }
+            }
+            transition(ConnectionState.Error(errorFor(lastFailure)))
+        }
+    }
+
+    private suspend fun disposeSession(
+        session: EstablishedRrrSession,
+        sendRelease: Boolean,
+        closeReason: Byte = CLOSE_USER,
+    ): Exception? {
+        var failure: Exception? = null
+        if (sendRelease) {
+            try {
+                withTimeout(policy.releaseTimeoutMillis) {
+                    sendReleaseMessages(session, closeReason)
+                }
+            } catch (exception: Exception) {
+                failure = exception
+            }
+        }
+        try {
+            session.cipher.close()
+        } catch (exception: Exception) {
+            failure = failure?.also { it.addSuppressed(exception) } ?: exception
+        }
+        try {
+            session.channel.close()
+        } catch (exception: Exception) {
+            failure = failure?.also { it.addSuppressed(exception) } ?: exception
+        }
+        return failure
+    }
+
+    private suspend fun sendReleaseMessages(
+        session: EstablishedRrrSession,
+        closeReason: Byte,
+    ) {
+        val neutral = neutralize(device, currentInput.get())
+        session.channel.send(
+            session.cipher.seal(
+                RrrMessageType.STATE,
+                RrrStateCodec.encode(device, neutral),
+            ),
+        )
+        session.channel.send(
+            session.cipher.seal(RrrMessageType.CLOSE, byteArrayOf(closeReason)),
+        )
+    }
+
+    private fun transitionDisconnected() {
+        if (state.value != ConnectionState.Disconnected) {
+            transition(ConnectionState.Disconnected)
+        }
+    }
+
+    private fun transition(next: ConnectionState) {
+        check(stateMachine.transitionTo(next)) {
+            "Illegal RRR connection state transition: ${state.value} -> $next"
+        }
+    }
+
+    private fun errorFor(exception: Exception): RrrError {
+        if (exception is CompanionErrorException) {
+            val code = when (exception.remoteCode) {
+                0x0001, 0x0002 -> RrrErrorCode.MALFORMED_MESSAGE
+                0x0003, 0x0008 -> RrrErrorCode.DEVICE_MODE_UNSUPPORTED
+                0x0004 -> RrrErrorCode.PAIRING_REJECTED
+                0x0005 -> RrrErrorCode.AUTHENTICATION_FAILED
+                0x0006 -> RrrErrorCode.DRIVER_MISSING
+                else -> RrrErrorCode.COMPANION_UNREACHABLE
+            }
+            return RrrError(code, retryable = code == RrrErrorCode.COMPANION_UNREACHABLE)
+        }
+        val code = when (exception) {
+            is SecurityException -> RrrErrorCode.AUTHENTICATION_FAILED
+            is RrrProtocolException -> RrrErrorCode.MALFORMED_MESSAGE
+            is SocketTimeoutException -> RrrErrorCode.TIMEOUT
+            is kotlinx.coroutines.TimeoutCancellationException -> RrrErrorCode.TIMEOUT
+            else -> RrrErrorCode.COMPANION_UNREACHABLE
+        }
+        return RrrError(
+            code = code,
+            retryable = code == RrrErrorCode.TIMEOUT ||
+                code == RrrErrorCode.COMPANION_UNREACHABLE,
+        )
+    }
+
+    private fun companionError(payload: ByteArray): CompanionErrorException {
+        val code = ((payload[0].toInt() and 0xff) shl 8) or
+            (payload[1].toInt() and 0xff)
+        return CompanionErrorException(code)
+    }
+
+    private class CompanionErrorException(val remoteCode: Int) :
+        IOException("RRR companion returned error code 0x${remoteCode.toString(16)}")
+
+    private data class ActiveSession(
+        val established: EstablishedRrrSession,
+        val readyFrame: ByteArray,
+    )
+
+    private data class SessionFailure(
+        val session: ActiveSession,
+        val cause: Exception,
+    )
+
+    companion object {
+        private const val PING_TOKEN_SIZE = 8
+        private const val CLOSE_USER: Byte = 0
+        private const val CLOSE_ABANDONED: Byte = 3
+
+        private fun neutralInput(device: Device): InputState = when (device) {
+            Device.KEYBOARD -> KeyboardState(0, emptyList())
+            Device.MOUSE -> MouseState(0, 0, 0, 0, 0)
+            Device.XBOX, Device.PS4, Device.PS5 -> GamepadState(0, 0, 0, 0, 0, 0, 0, 0)
+            Device.PS3 -> throw IllegalArgumentException("PS3 input is not supported")
+        }
+
+        private fun neutralize(device: Device, input: InputState): InputState = when {
+            device == Device.MOUSE && input is MouseState ->
+                input.copy(buttons = 0)
+            else -> neutralInput(device)
+        }
+
+        private fun snapshotInput(input: InputState): InputState = when (input) {
+            is KeyboardState -> input.copy(usages = input.usages.toList())
+            is MouseState -> input.copy()
+            is GamepadState -> input.copy()
+        }
+
+        private val Device.wireValue: Int
+            get() = when (this) {
+                Device.KEYBOARD -> 0x01
+                Device.MOUSE -> 0x02
+                Device.XBOX -> 0x10
+                Device.PS4 -> 0x11
+                Device.PS5 -> 0x12
+                Device.PS3 -> throw IllegalArgumentException("PS3 is not supported by RRR")
+            }
+
+        private fun monotonicMillis(): Long = System.nanoTime() / 1_000_000L
+    }
+}

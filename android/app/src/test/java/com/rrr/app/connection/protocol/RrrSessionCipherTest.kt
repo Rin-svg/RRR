@@ -54,6 +54,24 @@ class RrrSessionCipherTest {
     }
 
     @Test
+    fun duplicateFramesCanBeIgnoredWithoutAdvancingSequence() {
+        val vector = cryptoVector()
+        val prk = vector.getString("prkHex").decodeHex()
+        val sessionId = vector.getString("sessionIdHex").decodeUnsignedInt()
+        val phone = RrrSessionCipher.fromPrk(prk, sessionId, SessionRole.PHONE)
+        val pc = RrrSessionCipher.fromPrk(prk, sessionId, SessionRole.PC)
+        val first = phone.seal(RrrMessageType.OPEN, byteArrayOf(1))
+        val second = phone.seal(RrrMessageType.STATE, byteArrayOf(2))
+
+        assertEquals(listOf(1.toByte()), pc.open(first).toList())
+        assertEquals(null, pc.openIfFresh(first))
+        assertEquals(listOf(2.toByte()), pc.openIfFresh(second)?.toList())
+
+        phone.close()
+        pc.close()
+    }
+
+    @Test
     fun usesIndependentKeysAndCountersForEachDirection() {
         val vector = cryptoVector()
         val prk = vector.getString("prkHex").decodeHex()

@@ -1,22 +1,32 @@
 package com.rrr.app.connection.protocol
 
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.EOFException
 import java.io.InputStream
+import java.io.IOException
 import java.io.OutputStream
+import java.net.SocketTimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 
 class RfcommStreamChannel(
     private val input: InputStream,
     private val output: OutputStream,
     private val owner: Closeable? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-) : Closeable {
+) : RrrFrameChannel {
+    override val supportsDatagramRetransmission: Boolean = false
+
     private val writeLock = Any()
 
-    suspend fun send(frame: RrrFrame) {
+    override suspend fun send(frame: RrrFrame) {
         val encoded = RrrFrameCodec.encodeRfcomm(frame)
         withContext(ioDispatcher) {
             synchronized(writeLock) {
@@ -26,7 +36,35 @@ class RfcommStreamChannel(
         }
     }
 
-    suspend fun receive(): RrrFrame = withContext(ioDispatcher) {
+    override suspend fun receive(timeoutMillis: Int?): RrrFrame {
+        require(timeoutMillis == null || timeoutMillis > 0) {
+            "Receive timeout must be positive"
+        }
+        if (timeoutMillis == null) {
+            return readFrame()
+        }
+
+        val timedOut = AtomicBoolean(false)
+        val timeoutCloser = CoroutineScope(currentCoroutineContext() + Dispatchers.IO).launch {
+            delay(timeoutMillis.toLong())
+            timedOut.set(true)
+            close()
+        }
+        try {
+            return readFrame()
+        } catch (exception: IOException) {
+            if (timedOut.get()) {
+                throw SocketTimeoutException("RFCOMM receive timed out").also {
+                    it.initCause(exception)
+                }
+            }
+            throw exception
+        } finally {
+            timeoutCloser.cancelAndJoin()
+        }
+    }
+
+    private suspend fun readFrame(): RrrFrame = withContext(ioDispatcher) {
         val high = input.readRequiredByte()
         val low = input.readRequiredByte()
         val messageSize = (high shl 8) or low

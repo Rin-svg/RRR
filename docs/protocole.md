@@ -10,7 +10,7 @@ Les termes **DOIT**, **NE DOIT PAS** et **DEVRAIT** expriment des exigences norm
 ## 1. Transports et limites
 
 - Wi-Fi et partage de connexion USB transportent un message RRR par datagramme UDP.
-- RFCOMM transporte les mêmes messages dans un flux : chaque message est préfixé par sa longueur non signée sur 2 octets, en big-endian. Cette longueur compte le message RRR, mais pas le préfixe.
+- RFCOMM transporte les mêmes messages dans un flux : chaque message est préfixé par sa longueur non signée sur 2 octets, en big-endian. Cette longueur compte le message RRR, mais pas le préfixe. L'UUID de service RFCOMM partagé est `29bfd374-9d37-44da-958b-1d2f9bd5b7ea`.
 - La taille maximale d'un message RRR est de **1 200 octets**, préfixe RFCOMM exclu. Un récepteur rejette tout message plus grand ou tronqué.
 - Les entiers multioctets sont en big-endian. Les champs signés utilisent le complément à deux.
 - Un message inconnu, mal formé ou incompatible avec l'état de la session est rejeté sans injection d'entrée.
@@ -99,6 +99,7 @@ L'application envoie l'état courant au moins toutes les **50 ms**, y compris lo
 - UDP peut perdre, dupliquer ou réordonner les messages. STATE n'est pas retransmis : l'état courant repart au prochain intervalle de 50 ms. HELLO, OPEN et l'étape PAIR en attente sont retransmis après 500 ms, 1 s puis 2 s, avec les mêmes octets ; après trois retransmissions sans réponse, la connexion échoue. Le récepteur traite les doublons exacts de HELLO/OPEN/PAIR de manière idempotente et renvoie la réponse déjà produite.
 - Le téléphone envoie PING chaque seconde ; les STATE périodiques servent de heartbeat. Les messages de contrôle RFCOMM ne sont pas retransmis au niveau protocole, le flux fiable signale la déconnexion.
 - Après **250 ms sans message valide**, le compagnon relâche toutes les touches et boutons, remet la souris à l'état neutre et détruit la session.
+- Le client Android traite l'absence de PONG correspondant pendant **3,5 s** comme une perte de session : il tente un état neutre et CLOSE, puis se reconnecte avec une nouvelle session et de nouvelles clés (attentes de 500 ms, 1 s et 2 s). Cela ne remplace pas le watchdog de 250 ms du compagnon.
 - Le PC n'injecte aucune entrée avant un OPEN valide et cesse toute injection à la fermeture ou à l'expiration de la session.
 
 ## 5. Cycle de session proposé
@@ -117,8 +118,7 @@ Une reconnexion ne reprend jamais une ancienne session cryptographique.
 Les formats de cette proposition sont suffisamment détaillés pour préparer les vecteurs de test, mais ne constituent pas encore un contrat figé. Les décisions suivantes doivent être validées avant l'implémentation :
 
 1. Confirmer avec Rayan et Rivaldo les usages clavier HID et le mapping des boutons de manette.
-2. Choisir et documenter l'UUID de service RFCOMM commun au téléphone et au compagnon.
-3. Relire ensemble les temporisations, l'idempotence et le relâchement 250 ms selon les contraintes d'injection Windows.
-4. Valider le profil cryptographique, les encodages et les vecteurs par revue croisée Kotlin/C# avant de figer v1.
+2. Relire ensemble les temporisations, l'idempotence et le relâchement 250 ms selon les contraintes d'injection Windows.
+3. Valider le profil cryptographique, les encodages et les vecteurs par revue croisée Kotlin/C# avant de figer v1.
 
 Toute modification du contrat doit être approuvée par Rafael et Rivaldo et accompagnée d'une mise à jour des vecteurs de test.

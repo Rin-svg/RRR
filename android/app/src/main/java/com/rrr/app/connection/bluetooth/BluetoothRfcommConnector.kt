@@ -17,7 +17,7 @@ import java.util.concurrent.Executors
 
 class BluetoothRfcommConnector(
     context: Context,
-    private val serviceUuid: UUID,
+    private val serviceUuid: UUID = RRR_RFCOMM_SERVICE_UUID,
     private val timeoutMillis: Long = DEFAULT_TIMEOUT_MILLIS,
 ) {
     private val appContext = context.applicationContext
@@ -91,6 +91,8 @@ class BluetoothRfcommConnector(
     }
 
     companion object {
+        val RRR_RFCOMM_SERVICE_UUID: UUID =
+            UUID.fromString("29bfd374-9d37-44da-958b-1d2f9bd5b7ea")
         private const val DEFAULT_TIMEOUT_MILLIS = 15_000L
     }
 }

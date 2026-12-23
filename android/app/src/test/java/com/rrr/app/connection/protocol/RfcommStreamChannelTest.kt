@@ -9,6 +9,8 @@ import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
+import java.net.SocketTimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 
 class RfcommStreamChannelTest {
     @Test
@@ -63,5 +65,27 @@ class RfcommStreamChannelTest {
             runBlocking { zeroLength.receive() }
         }
         zeroLength.close()
+    }
+
+    @Test
+    fun timedOutReceiveClosesTheStreamToUnblockItsReader() {
+        val input = PipedInputStream()
+        val pipeOutput = PipedOutputStream(input)
+        val output = ByteArrayOutputStream()
+        val ownerClosed = AtomicBoolean(false)
+        val channel = RfcommStreamChannel(
+            input = input,
+            output = output,
+            owner = java.io.Closeable {
+                ownerClosed.set(true)
+                input.close()
+                pipeOutput.close()
+            },
+        )
+
+        assertThrows(SocketTimeoutException::class.java) {
+            runBlocking { channel.receive(timeoutMillis = 20) }
+        }
+        assertEquals(true, ownerClosed.get())
     }
 }

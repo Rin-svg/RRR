@@ -4,7 +4,6 @@ import com.rrr.app.connection.Target
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.Closeable
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetSocketAddress
@@ -13,7 +12,9 @@ import java.net.InetSocketAddress
 class UdpDatagramChannel(
     private val receiveTimeoutMillis: Int = DEFAULT_RECEIVE_TIMEOUT_MILLIS,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-) : Closeable {
+) : RrrFrameChannel {
+    override val supportsDatagramRetransmission: Boolean = true
+
     @Volatile
     private var socket: DatagramSocket? = null
 
@@ -41,7 +42,7 @@ class UdpDatagramChannel(
         }
     }
 
-    suspend fun send(frame: RrrFrame) {
+    override suspend fun send(frame: RrrFrame) {
         val current = checkNotNull(socket) { "UDP channel is not connected" }
         val datagram = RrrFrameCodec.encodeUdp(frame)
         withContext(ioDispatcher) {
@@ -49,11 +50,12 @@ class UdpDatagramChannel(
         }
     }
 
-    suspend fun receive(timeoutMillis: Int = receiveTimeoutMillis): RrrFrame {
-        require(timeoutMillis > 0) { "Receive timeout must be positive" }
+    override suspend fun receive(timeoutMillis: Int?): RrrFrame {
+        val timeout = timeoutMillis ?: receiveTimeoutMillis
+        require(timeout > 0) { "Receive timeout must be positive" }
         val current = checkNotNull(socket) { "UDP channel is not connected" }
         return withContext(ioDispatcher) {
-            current.soTimeout = timeoutMillis
+            current.soTimeout = timeout
             val buffer = ByteArray(RrrFrameCodec.MAX_MESSAGE_SIZE + 1)
             val packet = DatagramPacket(buffer, buffer.size)
             current.receive(packet)
