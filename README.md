@@ -214,7 +214,7 @@ L'en-tête est authentifié (données associées AES-GCM). Les messages `HELLO`,
 
 | Type | Nom | Sens | Contenu |
 |---:|---|---|---|
-| `0x01` | HELLO | 📱→🖥️ | Versions supportées, nonce aléatoire |
+| `0x01` | HELLO | 📱→🖥️ | Versions supportées, identifiant d'appairage, nonce |
 | `0x02` | PAIR | ↔ | Étapes J-PAKE |
 | `0x03` | OPEN | 📱→🖥️ | Type de périphérique |
 | `0x04` | READY | 🖥️→📱 | Périphérique créé |
@@ -237,6 +237,8 @@ L'en-tête est authentifié (données associées AES-GCM). Les messages `HELLO`,
 ---
 
 ## 🔐 Sécurité
+
+Spécification de travail : [`docs/securite.md`](docs/securite.md) (proposition à valider avant implémentation).
 
 | Menace | Protection |
 |---|---|

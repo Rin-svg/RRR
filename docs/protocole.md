@@ -53,16 +53,16 @@ Les champs de charge utile ci-dessous sont inclus dans la charge chiffrée aprè
 
 ### HELLO et HELLO_ACK
 
-- `HELLO` a un en-tête avec Session ID `0`. Sa charge utile est : version minimale (1 octet), version maximale (1 octet), nonce aléatoire du client (16 octets). Pour cette proposition, les deux versions valent `0x01`.
-- `HELLO_ACK` porte le Session ID non nul nouvellement alloué par le PC. Sa charge utile est : version retenue (1 octet), état d'appairage (1 octet : `0x00` nouvel appairage requis, `0x01` téléphone déjà appairé).
-- Le téléphone ne transmet pas d'identifiant stable avant l'authentification.
+- `HELLO` a un en-tête avec Session ID `0`. Sa charge utile est : version minimale (1 octet), version maximale (1 octet), identifiant d'appairage aléatoire (16 octets), nonce aléatoire du client (16 octets). Pour cette proposition, les deux versions valent `0x01`. L'identifiant est propre à l'appairage avec ce PC ; ce n'est ni un identifiant Android ni une donnée personnelle.
+- `HELLO_ACK` porte le Session ID non nul nouvellement alloué par le PC. Sa charge utile est : version retenue (1 octet), état d'appairage (1 octet : `0x00` nouvel appairage requis, `0x01` identifiant connu), nonce aléatoire du PC (16 octets).
+- Un nouvel identifiant d'appairage est généré aléatoirement par le téléphone et conservé avec le secret partagé après réussite de l'appairage. L'identifiant est visible avant authentification et permet au PC de sélectionner le secret correspondant ; un observateur du réseau local peut donc reconnaître les connexions provenant du même appairage.
 - Une version non prise en charge ou un état d'appairage inconnu termine la négociation.
 - Le PC génère avec un générateur cryptographiquement sûr un Session ID aléatoire non nul, unique parmi ses sessions actives. HELLO et les réponses d'erreur pré-session utilisent le Session ID `0`.
 - HELLO et HELLO_ACK utilisent la séquence `0`. Les PAIR commencent à `0` dans chaque direction et incrémentent la séquence pour chaque nouvelle trame ; une retransmission reprend exactement les mêmes octets et le même numéro.
 
 ### PAIR
 
-Le Session ID alloué dans `HELLO_ACK` est repris dans les messages `PAIR`. L'encodage des étapes et des données cryptographiques est défini dans `securite.md`; jusqu'à cette définition, le format interne de `PAIR` reste **à spécifier** et ne doit pas être implémenté de façon indépendante côté Android et Windows.
+Le Session ID alloué dans `HELLO_ACK` est repris dans les messages `PAIR`. Le téléphone initie l'échange ; le PC répond ; le téléphone termine. Les étapes cryptographiques, leurs encodages binaires et la confirmation de clé sont définis dans `securite.md`. Les nouvelles étapes PAIR sont traitées dans l'ordre ; un doublon exact est reconnu comme retransmission, tandis qu'un contenu différent pour une étape déjà traitée termine la négociation.
 
 ### OPEN et READY
 
@@ -96,7 +96,7 @@ L'application envoie l'état courant au moins toutes les **50 ms**, y compris lo
 - Après établissement des clés, chaque direction possède son propre compteur de séquence, initialisé à zéro pour la session. Le compteur augmente de un pour chaque message protégé émis dans cette direction. Il ne revient jamais à zéro pendant une session.
 - Une session utilise un Session ID non nul et ne réutilise pas ses clés ni ses compteurs. Après reconnexion, une nouvelle session est établie.
 - Le récepteur n'accepte qu'un numéro strictement supérieur au dernier numéro accepté dans la direction concernée. Les messages rejoués, dupliqués ou plus anciens sont ignorés ; les trous sont permis pour tolérer la perte UDP.
-- UDP peut perdre, dupliquer ou réordonner les messages. STATE n'est pas retransmis : l'état courant repart au prochain intervalle de 50 ms. HELLO et OPEN sont retransmis après 500 ms, 1 s puis 2 s, avec les mêmes octets ; après trois retransmissions sans réponse, la connexion échoue. Le récepteur traite les doublons de HELLO/OPEN de manière idempotente et renvoie la réponse déjà produite.
+- UDP peut perdre, dupliquer ou réordonner les messages. STATE n'est pas retransmis : l'état courant repart au prochain intervalle de 50 ms. HELLO, OPEN et l'étape PAIR en attente sont retransmis après 500 ms, 1 s puis 2 s, avec les mêmes octets ; après trois retransmissions sans réponse, la connexion échoue. Le récepteur traite les doublons exacts de HELLO/OPEN/PAIR de manière idempotente et renvoie la réponse déjà produite.
 - Le téléphone envoie PING chaque seconde ; les STATE périodiques servent de heartbeat. Les messages de contrôle RFCOMM ne sont pas retransmis au niveau protocole, le flux fiable signale la déconnexion.
 - Après **250 ms sans message valide**, le compagnon relâche toutes les touches et boutons, remet la souris à l'état neutre et détruit la session.
 - Le PC n'injecte aucune entrée avant un OPEN valide et cesse toute injection à la fermeture ou à l'expiration de la session.
@@ -110,15 +110,14 @@ L'application envoie l'état courant au moins toutes les **50 ms**, y compris lo
 5. Le téléphone envoie des STATE complets et des PING ; le PC répond PONG.
 6. CLOSE, perte de connexion ou expiration provoque la libération de toutes les entrées.
 
-Le comportement exact de reprise après perte UDP et l'idempotence de OPEN restent à valider. Une reconnexion ne reprend jamais une ancienne session cryptographique.
+Une reconnexion ne reprend jamais une ancienne session cryptographique.
 
 ## 6. Décisions restantes avant implémentation
 
 Les formats de cette proposition sont suffisamment détaillés pour préparer les vecteurs de test, mais ne constituent pas encore un contrat figé. Les décisions suivantes doivent être validées avant l'implémentation :
 
-1. Confirmer les usages clavier HID, le mapping logique des boutons manette et les positions cumulées souris avec Rayan et Rivaldo.
-2. Définir le format d'échange PAIR, la dérivation de clé et le nonce GCM dans `securite.md`.
-3. Vérifier les temporisations, l'idempotence et le relâchement 250 ms contre les contraintes d'injection Windows.
-4. Faire valider les encodages et les vecteurs par Rivaldo.
+1. Confirmer avec Rayan et Rivaldo les usages clavier HID et le mapping des boutons de manette.
+2. Relire ensemble les temporisations, l'idempotence et le relâchement 250 ms selon les contraintes d'injection Windows.
+3. Valider le profil cryptographique, les encodages et les vecteurs par revue croisée Kotlin/C# avant de figer v1.
 
 Toute modification du contrat doit être approuvée par Rafael et Rivaldo et accompagnée d'une mise à jour des vecteurs de test.
