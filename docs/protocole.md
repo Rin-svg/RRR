@@ -117,7 +117,8 @@ Une reconnexion ne reprend jamais une ancienne session cryptographique.
 Les formats de cette proposition sont suffisamment détaillés pour préparer les vecteurs de test, mais ne constituent pas encore un contrat figé. Les décisions suivantes doivent être validées avant l'implémentation :
 
 1. Confirmer avec Rayan et Rivaldo les usages clavier HID et le mapping des boutons de manette.
-2. Relire ensemble les temporisations, l'idempotence et le relâchement 250 ms selon les contraintes d'injection Windows.
-3. Valider le profil cryptographique, les encodages et les vecteurs par revue croisée Kotlin/C# avant de figer v1.
+2. Choisir et documenter l'UUID de service RFCOMM commun au téléphone et au compagnon.
+3. Relire ensemble les temporisations, l'idempotence et le relâchement 250 ms selon les contraintes d'injection Windows.
+4. Valider le profil cryptographique, les encodages et les vecteurs par revue croisée Kotlin/C# avant de figer v1.
 
 Toute modification du contrat doit être approuvée par Rafael et Rivaldo et accompagnée d'une mise à jour des vecteurs de test.

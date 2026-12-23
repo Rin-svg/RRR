@@ -1,0 +1,72 @@
+package com.rrr.app.connection.hid
+
+import android.Manifest
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import com.rrr.app.connection.Target
+import com.rrr.app.connection.protocol.RfcommStreamChannel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import java.io.IOException
+import java.util.UUID
+
+class BluetoothRfcommConnector(
+    context: Context,
+    private val serviceUuid: UUID,
+    private val timeoutMillis: Long = DEFAULT_TIMEOUT_MILLIS,
+) {
+    private val appContext = context.applicationContext
+
+    init {
+        require(timeoutMillis > 0) { "RFCOMM timeout must be positive" }
+    }
+
+    suspend fun connect(target: Target): RfcommStreamChannel {
+        requireBluetoothConnectPermission()
+        val bluetoothManager = appContext.getSystemService(BluetoothManager::class.java)
+            ?: throw IOException("Bluetooth service is unavailable")
+        val adapter = bluetoothManager.adapter
+            ?: throw IOException("Bluetooth is unavailable on this phone")
+        if (!adapter.isEnabled) {
+            throw IOException("Bluetooth is disabled")
+        }
+        val remote = adapter.getRemoteDevice(target.address)
+        val socket = remote.createRfcommSocketToServiceRecord(serviceUuid)
+        var channelOwnsSocket = false
+        try {
+            withTimeout(timeoutMillis) {
+                withContext(Dispatchers.IO) {
+                    socket.connect()
+                }
+            }
+            val channel = RfcommStreamChannel(
+                input = socket.inputStream,
+                output = socket.outputStream,
+                owner = socket,
+            )
+            channelOwnsSocket = true
+            return channel
+        } finally {
+            if (!channelOwnsSocket) {
+                socket.close()
+            }
+        }
+    }
+
+    private fun requireBluetoothConnectPermission() {
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            appContext.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            throw SecurityException("BLUETOOTH_CONNECT permission has not been granted")
+        }
+    }
+
+    companion object {
+        private const val DEFAULT_TIMEOUT_MILLIS = 15_000L
+    }
+}

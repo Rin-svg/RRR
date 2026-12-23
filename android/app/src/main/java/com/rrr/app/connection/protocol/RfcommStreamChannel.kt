@@ -11,6 +11,7 @@ import java.io.OutputStream
 class RfcommStreamChannel(
     private val input: InputStream,
     private val output: OutputStream,
+    private val owner: Closeable? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : Closeable {
     private val writeLock = Any()
@@ -39,6 +40,10 @@ class RfcommStreamChannel(
     }
 
     override fun close() {
+        if (owner != null) {
+            owner.close()
+            return
+        }
         try {
             input.close()
         } finally {
