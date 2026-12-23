@@ -60,7 +60,10 @@
 | Code | Message affiché |
 |---|---|
 | `PS3_UNSUPPORTED` | « La manette PS3 n'est pas prise en charge. Choisissez PS4 ou PS5. » |
+| `DEVICE_MODE_UNSUPPORTED` | « Cette connexion ne prend pas en charge ce périphérique. » |
 | `BT_HID_UNAVAILABLE` | « Ce téléphone ne permet pas le clavier/souris Bluetooth direct. Utilisez le Wi-Fi ou l'USB. » |
+| `BLUETOOTH_UNAVAILABLE` | « Activez le Bluetooth du téléphone pour utiliser RFCOMM. » |
+| `WIFI_UNAVAILABLE` | « Le Wi-Fi n'est pas disponible sur ce téléphone. » |
 | `COMPANION_UNREACHABLE` | « Compagnon introuvable. Vérifiez qu'il est lancé sur le PC. » |
 | `USB_TETHERING_OFF` | « Activez le partage de connexion USB dans les réglages du téléphone. » |
 | `DRIVER_MISSING` | « Le pilote de manette virtuelle est absent sur le PC. » |
@@ -439,7 +442,7 @@ flowchart LR
 
 ## 🚀 Démarrage
 
-> Le code n'est pas encore écrit. Cette section décrit l'installation visée.
+> Le socle Gradle Android et les premiers contrats `connection` sont en place. Le compagnon Windows et les transports restent à implémenter.
 
 **Prérequis :** Android Studio, un téléphone Android 9 ou plus, le SDK .NET, Windows 10 ou 11, VIIPER et usbip-win2 pour les manettes.
 
@@ -448,10 +451,15 @@ flowchart LR
 cd android
 ./gradlew installDebug
 
+# Tests unitaires Android
+./gradlew testDebugUnitTest
+
 # Compagnon Windows
 cd windows
 dotnet run --project Rrr.Companion
 ```
+
+Sous PowerShell, utiliser `.\gradlew.bat` à la place de `./gradlew`.
 
 ---
 
