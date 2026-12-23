@@ -70,7 +70,7 @@ public sealed class JpakeParticipant
         uint sessionId,
         byte[] helloFrame,
         byte[] helloAckFrame,
-        byte[] secret,
+        string password,
         IJpakeScalarSource? scalars = null)
     {
         if (sessionId == 0)
@@ -78,9 +78,9 @@ public sealed class JpakeParticipant
             throw new RrrProtocolException("session id must be non-zero");
         }
 
-        if (secret is null || secret.Length == 0)
+        if (string.IsNullOrEmpty(password))
         {
-            throw new RrrProtocolException("missing secret");
+            throw new RrrProtocolException("missing password");
         }
 
         RrrFrame.Validate(helloFrame, RrrMessageType.Hello, 0, 0);
@@ -90,12 +90,32 @@ public sealed class JpakeParticipant
         _sessionId = sessionId;
         _helloFrame = (byte[])helloFrame.Clone();
         _helloAckFrame = (byte[])helloAckFrame.Clone();
-        _secret = new BigInteger(1, CryptoPrimitives.Sha256(secret))
-            .Mod(P256.Order.Subtract(BigInteger.One))
-            .Add(BigInteger.One);
+        _secret = DeriveSecretScalar(password);
         _scalars = scalars ?? new SecureJpakeScalarSource();
         _ownId = role == JpakeRole.Phone ? PhoneParticipantId : PcParticipantId;
         _peerId = role == JpakeRole.Phone ? PcParticipantId : PhoneParticipantId;
+    }
+
+    /// <summary>Représente le secret d'appairage de 32 octets par 64 caractères hexadécimaux minuscules ASCII.</summary>
+    public static string FormatPairingPassword(byte[] pairingMaster)
+    {
+        if (pairingMaster is null || pairingMaster.Length != 32)
+        {
+            throw new RrrProtocolException("invalid pairing secret");
+        }
+
+        return Convert.ToHexString(pairingMaster).ToLowerInvariant();
+    }
+
+    internal static BigInteger DeriveSecretScalar(string password)
+    {
+        BigInteger secret = new BigInteger(1, Encoding.UTF8.GetBytes(password)).Mod(P256.Order);
+        if (secret.SignValue == 0)
+        {
+            throw new RrrProtocolException("invalid password scalar");
+        }
+
+        return secret;
     }
 
     public byte[] CreateStage01()

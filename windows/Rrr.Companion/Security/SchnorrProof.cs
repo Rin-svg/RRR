@@ -53,15 +53,18 @@ internal readonly record struct SchnorrProof(ECPoint V, BigInteger R)
 
     private static BigInteger Challenge(ECPoint basePoint, ECPoint vPoint, ECPoint publicPoint, string userId)
     {
-        byte[] gb = P256.EncodePoint(basePoint);
-        byte[] vb = P256.EncodePoint(vPoint);
-        byte[] db = P256.EncodePoint(publicPoint);
+        byte[] gb = P256.EncodeCompressedPoint(basePoint);
+        byte[] vb = P256.EncodeCompressedPoint(vPoint);
+        byte[] db = P256.EncodeCompressedPoint(publicPoint);
         byte[] uid = Encoding.UTF8.GetBytes(userId);
         byte[] input = CryptoPrimitives.Concat(
             CryptoPrimitives.Len4(gb), gb,
             CryptoPrimitives.Len4(vb), vb,
             CryptoPrimitives.Len4(db), db,
             CryptoPrimitives.Len4(uid), uid);
-        return new BigInteger(1, CryptoPrimitives.Sha256(input));
+
+        // Bouncy Castle 1.80: the SHA-256 output is read as a signed big-endian
+        // two's-complement integer, then reduced modulo n.
+        return new BigInteger(CryptoPrimitives.Sha256(input)).Mod(P256.Order);
     }
 }

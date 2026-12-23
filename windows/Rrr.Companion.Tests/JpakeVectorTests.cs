@@ -1,4 +1,3 @@
-using System.Text;
 using Org.BouncyCastle.Math;
 using Rrr.Companion.Security;
 using Xunit;
@@ -13,10 +12,18 @@ public sealed class JpakeVectorTests
     public void VectorMetadata_MatchesCurveAndParticipantIds()
     {
         JpakeVector v = _vector;
+        Assert.Equal("1.80", v.BouncyCastleVersion);
         Assert.Equal(v.OrderHex, Convert.ToHexString(P256.ToFixed32(P256.Order)).ToLowerInvariant());
         Assert.Equal(v.GeneratorHex, Convert.ToHexString(P256.EncodePoint(P256.Generator)).ToLowerInvariant());
         Assert.Equal(JpakeParticipant.PhoneParticipantId, v.PhoneParticipantId);
         Assert.Equal(JpakeParticipant.PcParticipantId, v.PcParticipantId);
+
+        string pairingPassword = JpakeParticipant.FormatPairingPassword(v.Outputs.PairingMaster);
+        Assert.Equal(Convert.ToHexString(v.Outputs.PairingMaster).ToLowerInvariant(), pairingPassword);
+        Assert.Equal(64, pairingPassword.Length);
+        Assert.Equal(
+            v.Outputs.ReconnectPasswordScalar,
+            P256.EncodeScalar(JpakeParticipant.DeriveSecretScalar(pairingPassword)));
     }
 
     [Fact]
@@ -29,7 +36,7 @@ public sealed class JpakeVectorTests
             v.SessionId,
             v.Hello,
             v.HelloAck,
-            Encoding.UTF8.GetBytes(v.Code),
+            v.Code,
             scalars);
 
         Assert.Equal(v.PairStage01, phone.CreateStage01());
@@ -52,7 +59,7 @@ public sealed class JpakeVectorTests
             v.SessionId,
             v.Hello,
             v.HelloAck,
-            Encoding.UTF8.GetBytes(v.Code),
+            v.Code,
             scalars);
 
         Assert.Equal(v.PairStage02, pc.ProcessStage01AndCreateStage02(v.PairStage01));
@@ -69,34 +76,31 @@ public sealed class JpakeVectorTests
     {
         JpakeVector v = _vector;
 
+        Assert.Equal(
+            v.WrongCode.SHex,
+            Convert.ToHexString(P256.EncodeScalar(JpakeParticipant.DeriveSecretScalar(v.WrongCode.Code))).ToLowerInvariant());
+        Assert.Equal("pc-rejects-confirmation", v.WrongCode.Expected);
+
         JpakeParticipant phone = new(
             JpakeRole.Phone,
             v.SessionId,
             v.Hello,
             v.HelloAck,
-            Encoding.UTF8.GetBytes(v.WrongCode.Code),
+            v.WrongCode.Code,
             new FixedScalarSource(v.X1, v.X2, v.V1, v.V2, v.VA));
-        Assert.Equal(v.PairStage01, phone.CreateStage01());
-        byte[] wrongStage03 = phone.ProcessStage02(v.PairStage02);
-        Assert.Equal(v.WrongCode.PairStage03, wrongStage03);
-        byte[] wrongStage04 = phone.CreateStage04();
-        Assert.Equal(v.WrongCode.ConfirmPhone, phone.DerivedKeys.ConfirmPhone);
-        Assert.Equal(v.WrongCode.SharedSecretX, phone.DerivedKeys.SharedSecretX);
-        Assert.Equal(v.WrongCode.TranscriptHash, phone.DerivedKeys.TranscriptHash);
+        JpakeParticipant pc = CreatePc(v);
 
-        JpakeParticipant pc = new(
-            JpakeRole.Pc,
-            v.SessionId,
-            v.Hello,
-            v.HelloAck,
-            Encoding.UTF8.GetBytes(v.Code),
-            new FixedScalarSource(v.X3, v.X4, v.V3, v.V4, v.VB));
-        Assert.Equal(v.PairStage02, pc.ProcessStage01AndCreateStage02(v.PairStage01));
+        byte[] stage01 = phone.CreateStage01();
+        Assert.Equal(v.PairStage01, stage01);
+        Assert.Equal(v.PairStage02, pc.ProcessStage01AndCreateStage02(stage01));
+
+        byte[] wrongStage03 = phone.ProcessStage02(v.PairStage02);
+        Assert.False(wrongStage03.SequenceEqual(v.PairStage03));
+
         pc.ProcessStage03(wrongStage03);
         Assert.False(pc.DerivedKeys.SharedSecretX.SequenceEqual(phone.DerivedKeys.SharedSecretX));
-        Assert.Equal(v.WrongCode.TranscriptHash, pc.DerivedKeys.TranscriptHash);
-        Assert.False(pc.DerivedKeys.ConfirmPhone.SequenceEqual(phone.DerivedKeys.ConfirmPhone));
 
+        byte[] wrongStage04 = phone.CreateStage04();
         Assert.Throws<RrrProtocolException>(() => pc.VerifyStage04AndCreateStage05(wrongStage04));
         Assert.Throws<RrrProtocolException>(() => _ = pc.SessionKeys);
     }
@@ -123,7 +127,7 @@ public sealed class JpakeVectorTests
             v.SessionId,
             v.Hello,
             v.HelloAck,
-            Encoding.UTF8.GetBytes(v.Code),
+            v.Code,
             new FixedScalarSource(v.X3, v.X4, v.V3, v.V4, v.VB));
 
     private static void AssertKeysMatch(JpakeOutputs expected, JpakeSessionKeys actual)

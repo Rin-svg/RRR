@@ -26,6 +26,17 @@ internal static class P256
         return encoded;
     }
 
+    public static byte[] EncodeCompressedPoint(ECPoint point)
+    {
+        byte[] encoded = point.Normalize().GetEncoded(true);
+        if (encoded.Length != 33 || (encoded[0] != 0x02 && encoded[0] != 0x03))
+        {
+            throw new RrrProtocolException("invalid compressed point encoding");
+        }
+
+        return encoded;
+    }
+
     public static ECPoint DecodePoint(ReadOnlySpan<byte> encoded)
     {
         if (encoded.Length != PointSize || encoded[0] != 0x04)

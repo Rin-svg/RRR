@@ -11,18 +11,15 @@ internal sealed record JpakeOutputs(
     byte[] ConfirmPhone,
     byte[] ConfirmPc,
     byte[] PairingMaster,
+    byte[] ReconnectPasswordScalar,
     byte[] PhoneToPcKey,
     byte[] PcToPhoneKey);
 
-internal sealed record WrongCodeCase(
-    string Code,
-    byte[] PairStage03,
-    byte[] TranscriptHash,
-    byte[] SharedSecretX,
-    byte[] ConfirmPhone);
+internal sealed record WrongCodeCase(string Code, string SHex, string Expected);
 
 internal sealed class JpakeVector
 {
+    public required string BouncyCastleVersion { get; init; }
     public required string PhoneParticipantId { get; init; }
     public required string PcParticipantId { get; init; }
     public required string Code { get; init; }
@@ -61,6 +58,7 @@ internal sealed class JpakeVector
 
         return new JpakeVector
         {
+            BouncyCastleVersion = root.GetProperty("bouncyCastleVersion").GetString()!,
             PhoneParticipantId = root.GetProperty("phoneParticipantId").GetString()!,
             PcParticipantId = root.GetProperty("pcParticipantId").GetString()!,
             Code = root.GetProperty("code").GetString()!,
@@ -92,14 +90,13 @@ internal sealed class JpakeVector
                 Hex(outputs, "confirmPhoneHex"),
                 Hex(outputs, "confirmPcHex"),
                 Hex(outputs, "pairingMasterHex"),
+                Hex(outputs, "reconnectPasswordScalarHex"),
                 Hex(outputs, "phoneToPcKeyHex"),
                 Hex(outputs, "pcToPhoneKeyHex")),
             WrongCode = new WrongCodeCase(
                 wrong.GetProperty("code").GetString()!,
-                Hex(wrong, "pairStage03Hex"),
-                Hex(wrong, "transcriptSha256Hex"),
-                Hex(wrong, "sharedSecretXHex"),
-                Hex(wrong, "confirmPhoneHex")),
+                wrong.GetProperty("sHex").GetString()!,
+                wrong.GetProperty("expected").GetString()!),
         };
     }
 
