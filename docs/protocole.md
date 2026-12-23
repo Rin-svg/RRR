@@ -14,6 +14,7 @@ Les termes **DOIT**, **NE DOIT PAS** et **DEVRAIT** expriment des exigences norm
 - La taille maximale d'un message RRR est de **1 200 octets**, préfixe RFCOMM exclu. Un récepteur rejette tout message plus grand ou tronqué.
 - Les entiers multioctets sont en big-endian. Les champs signés utilisent le complément à deux.
 - Un message inconnu, mal formé ou incompatible avec l'état de la session est rejeté sans injection d'entrée.
+- Le compagnon écoute sur UDP `45800` (port proposé dans le README) ; le téléphone envoie HELLO à l'adresse choisie par l'utilisateur. La découverte automatique n'est pas définie par cette version.
 
 ## 2. En-tête et protection
 
@@ -56,6 +57,8 @@ Les champs de charge utile ci-dessous sont inclus dans la charge chiffrée aprè
 - `HELLO_ACK` porte le Session ID non nul nouvellement alloué par le PC. Sa charge utile est : version retenue (1 octet), état d'appairage (1 octet : `0x00` nouvel appairage requis, `0x01` téléphone déjà appairé).
 - Le téléphone ne transmet pas d'identifiant stable avant l'authentification.
 - Une version non prise en charge ou un état d'appairage inconnu termine la négociation.
+- Le PC génère avec un générateur cryptographiquement sûr un Session ID aléatoire non nul, unique parmi ses sessions actives. HELLO et les réponses d'erreur pré-session utilisent le Session ID `0`.
+- HELLO et HELLO_ACK utilisent la séquence `0`. Les PAIR commencent à `0` dans chaque direction et incrémentent la séquence pour chaque nouvelle trame ; une retransmission reprend exactement les mêmes octets et le même numéro.
 
 ### PAIR
 
@@ -70,22 +73,31 @@ Le Session ID alloué dans `HELLO_ACK` est repris dans les messages `PAIR`. L'en
 
 ### STATE
 
-`STATE` transporte un état complet, jamais un différentiel. Sa première version doit contenir un identifiant de schéma et un état propre au périphérique sélectionné dans `OPEN`. **Les encodages clavier, souris et manette restent à spécifier avant J1** : ils doivent préciser notamment les usages clavier, les bornes et signes des axes, les boutons, et les positions cumulées de la souris. Un STATE dont le périphérique ne correspond pas à OPEN est rejeté.
+`STATE` commence par un octet `schemaVersion` (`0x01` dans cette proposition), suivi de l'état complet du périphérique sélectionné dans `OPEN`. Aucun champ de périphérique n'est répété dans STATE. Les tailles ci-dessous excluent l'en-tête RRR, le tag GCM et l'octet de version du schéma.
+
+**Clavier** — `modifiers:u8`, `keyCount:u8`, puis `keyCount` codes d'usage HID clavier. Les bits 0 à 7 de `modifiers` représentent, dans l'ordre, Ctrl gauche, Shift gauche, Alt gauche, GUI gauche, Ctrl droit, Shift droit, Alt droit et GUI droit. `keyCount` est compris entre 0 et 32 ; les codes sont uniques, strictement croissants et compris entre `0x04` et `0xDF`. Un état tout à zéro relâche toutes les touches.
+
+**Souris** — `buttons:u8`, `x:i32`, `y:i32`, `wheelVertical:i32`, `wheelHorizontal:i32`. Les bits 0 à 4 de `buttons` désignent gauche, droite, milieu, arrière et avant ; les bits 5 à 7 doivent être nuls. `x`, `y` et les molettes sont des positions cumulées depuis OPEN, initialisées à zéro ; elles ne sont pas des deltas. Le compagnon calcule le déplacement à partir de la dernière position acceptée. Le téléphone ferme la session avant tout débordement signé 32 bits. Zéro pour tous les champs relâche les boutons et remet les molettes à leur position initiale.
+
+**Manette** (Xbox, PS4 ou PS5) — `buttons:u16`, `dpad:u8`, `leftX:i16`, `leftY:i16`, `rightX:i16`, `rightY:i16`, `leftTrigger:u8`, `rightTrigger:u8`. Les bits 0 à 10 de `buttons` sont A, B, X, Y, LB, RB, Back, Start, stick gauche cliqué, stick droit cliqué et Guide ; les bits 11 à 15 doivent être nuls. A/B/X/Y sont des boutons logiques XInput : sur PlayStation, Cross/Circle/Square/Triangle correspondent à A/B/X/Y. `dpad` vaut 0 (neutre), 1 (haut), 2 (haut-droite), 3 (droite), 4 (bas-droite), 5 (bas), 6 (bas-gauche), 7 (gauche) ou 8 (haut-gauche). Les axes vont de -32768 à 32767 ; X négatif signifie gauche et Y négatif signifie haut. Les gâchettes vont de 0 à 255. Un état tout à zéro est neutre.
+
+Tout champ réservé non nul, dénombrement incohérent, usage invalide ou STATE dont le périphérique ne correspond pas à OPEN est rejeté sans injection.
 
 L'application envoie l'état courant au moins toutes les **50 ms**, y compris lorsqu'il est inchangé. Le compagnon ignore tout état plus ancien que le dernier état accepté. Les champs cumulatifs de souris permettent de récupérer un mouvement après une perte UDP.
 
 ### PING, PONG, CLOSE et ERROR
 
 - `PING` contient un jeton opaque de 8 octets. `PONG` renvoie exactement le même jeton ; les horloges des deux machines ne sont pas comparées.
-- `CLOSE` contient un code de raison sur 1 octet. `0x00` signifie fermeture demandée par l'utilisateur ; les autres codes restent à définir.
-- `ERROR` contient un code d'erreur sur 2 octets. Les codes et leur correspondance avec les messages UI doivent être normalisés avec `securite.md` et les vecteurs de test.
+- `CLOSE` contient un code de raison sur 1 octet : `0x00` utilisateur, `0x01` fermeture de l'application, `0x02` changement de périphérique, `0x03` abandon de la connexion.
+- `ERROR` contient un code d'erreur sur 2 octets : `0x0001` version non prise en charge, `0x0002` message mal formé, `0x0003` périphérique non pris en charge, `0x0004` appairage refusé, `0x0005` authentification échouée, `0x0006` pilote manquant, `0x0007` création du périphérique échouée, `0x0008` périphérique incompatible avec OPEN. Tout autre code est réservé.
 
 ## 4. Séquences, pertes et arrêt de sécurité
 
-- Après établissement des clés, chaque direction possède son propre compteur de séquence, initialisé à zéro pour la session. Le compteur augmente de un pour chaque message protégé émis dans cette direction.
+- Après établissement des clés, chaque direction possède son propre compteur de séquence, initialisé à zéro pour la session. Le compteur augmente de un pour chaque message protégé émis dans cette direction. Il ne revient jamais à zéro pendant une session.
 - Une session utilise un Session ID non nul et ne réutilise pas ses clés ni ses compteurs. Après reconnexion, une nouvelle session est établie.
-- Les messages de session rejoués ou plus anciens sont ignorés ; les numéros de séquence ne bouclent pas.
-- UDP peut perdre, dupliquer ou réordonner les messages. Les états complets répétés rendent la perte d'un STATE récupérable. Les temporisations et la retransmission des messages de contrôle doivent être définies avant l'implémentation.
+- Le récepteur n'accepte qu'un numéro strictement supérieur au dernier numéro accepté dans la direction concernée. Les messages rejoués, dupliqués ou plus anciens sont ignorés ; les trous sont permis pour tolérer la perte UDP.
+- UDP peut perdre, dupliquer ou réordonner les messages. STATE n'est pas retransmis : l'état courant repart au prochain intervalle de 50 ms. HELLO et OPEN sont retransmis après 500 ms, 1 s puis 2 s, avec les mêmes octets ; après trois retransmissions sans réponse, la connexion échoue. Le récepteur traite les doublons de HELLO/OPEN de manière idempotente et renvoie la réponse déjà produite.
+- Le téléphone envoie PING chaque seconde ; les STATE périodiques servent de heartbeat. Les messages de contrôle RFCOMM ne sont pas retransmis au niveau protocole, le flux fiable signale la déconnexion.
 - Après **250 ms sans message valide**, le compagnon relâche toutes les touches et boutons, remet la souris à l'état neutre et détruit la session.
 - Le PC n'injecte aucune entrée avant un OPEN valide et cesse toute injection à la fermeture ou à l'expiration de la session.
 
@@ -102,11 +114,11 @@ Le comportement exact de reprise après perte UDP et l'idempotence de OPEN reste
 
 ## 6. Décisions restantes avant implémentation
 
-Ces décisions doivent être finalisées, documentées et couvertes par les mêmes vecteurs de test Kotlin et C# avant d'annoncer le protocole v1 comme figé :
+Les formats de cette proposition sont suffisamment détaillés pour préparer les vecteurs de test, mais ne constituent pas encore un contrat figé. Les décisions suivantes doivent être validées avant l'implémentation :
 
-1. Le format binaire de chaque STATE et les correspondances logiques des boutons de manette.
-2. Le format d'échange PAIR, les clés/nonce de session et les règles exactes de validation de séquence dans `securite.md`.
-3. Les codes d'erreur et de fermeture, ainsi que les règles de retransmission et d'idempotence.
-4. La validation par Rivaldo du contrat et des contraintes d'injection Windows.
+1. Confirmer les usages clavier HID, le mapping logique des boutons manette et les positions cumulées souris avec Rayan et Rivaldo.
+2. Définir le format d'échange PAIR, la dérivation de clé et le nonce GCM dans `securite.md`.
+3. Vérifier les temporisations, l'idempotence et le relâchement 250 ms contre les contraintes d'injection Windows.
+4. Faire valider les encodages et les vecteurs par Rivaldo.
 
 Toute modification du contrat doit être approuvée par Rafael et Rivaldo et accompagnée d'une mise à jour des vecteurs de test.
