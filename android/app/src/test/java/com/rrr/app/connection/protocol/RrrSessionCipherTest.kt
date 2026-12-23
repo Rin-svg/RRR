@@ -14,23 +14,23 @@ class RrrSessionCipherTest {
             vector.getString("sessionIdHex").decodeUnsignedInt(),
             SessionRole.PHONE,
         )
+        phone.use {
+            val sealed = it.seal(
+                RrrMessageType.OPEN,
+                vector.getString("plaintextHex").decodeHex(),
+            )
+            val header = RrrFrameCodec.encodeUdp(sealed).copyOf(RrrFrameCodec.HEADER_SIZE)
 
-        val sealed = phone.seal(
-            RrrMessageType.OPEN,
-            vector.getString("plaintextHex").decodeHex(),
-        )
-        val header = RrrFrameCodec.encodeUdp(sealed).copyOf(RrrFrameCodec.HEADER_SIZE)
-
-        assertEquals(0uL, sealed.sequence)
-        assertEquals(
-            vector.getString("sequenceZeroAadHeaderHex").decodeHex().toList(),
-            header.toList(),
-        )
-        assertEquals(
-            vector.getString("sequenceZeroCiphertextAndTagHex").decodeHex().toList(),
-            sealed.payload.toList(),
-        )
-        phone.close()
+            assertEquals(0uL, sealed.sequence)
+            assertEquals(
+                vector.getString("sequenceZeroAadHeaderHex").decodeHex().toList(),
+                header.toList(),
+            )
+            assertEquals(
+                vector.getString("sequenceZeroCiphertextAndTagHex").decodeHex().toList(),
+                sealed.payload.toList(),
+            )
+        }
     }
 
     @Test
@@ -78,9 +78,14 @@ class RrrSessionCipherTest {
         val prk = vector.getString("prkHex").decodeHex()
         val sessionId = vector.getString("sessionIdHex").decodeUnsignedInt()
 
-        assertThrows(IllegalArgumentException::class.java) {
-            RrrSessionCipher.fromPrk(prk, sessionId, SessionRole.PHONE)
-                .seal(RrrMessageType.HELLO, byteArrayOf())
+        val phone = RrrSessionCipher.fromPrk(prk, sessionId, SessionRole.PHONE)
+        phone.use {
+            assertThrows(IllegalArgumentException::class.java) {
+                it.seal(RrrMessageType.HELLO, byteArrayOf())
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                it.seal(RrrMessageType.READY, byteArrayOf())
+            }
         }
         assertThrows(IllegalArgumentException::class.java) {
             RrrSessionCipher.fromPrk(prk, 0, SessionRole.PHONE)

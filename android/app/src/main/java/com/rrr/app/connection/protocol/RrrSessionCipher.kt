@@ -29,7 +29,9 @@ class RrrSessionCipher private constructor(
     @Synchronized
     fun seal(type: RrrMessageType, plaintext: ByteArray): RrrFrame {
         checkOpen()
-        require(type in ENCRYPTED_MESSAGE_TYPES) { "Message type is not protected by a session key" }
+        require(type in outboundTypes()) {
+            "Message type is not allowed in this direction"
+        }
         check(!outboundExhausted) { "Session sequence number is exhausted" }
 
         val sequence = nextOutboundSequence
@@ -51,8 +53,8 @@ class RrrSessionCipher private constructor(
     @Synchronized
     fun open(frame: RrrFrame): ByteArray {
         checkOpen()
-        require(frame.type in ENCRYPTED_MESSAGE_TYPES) {
-            "Message type is not protected by a session key"
+        require(frame.type in inboundTypes()) {
+            "Message type is not allowed in this direction"
         }
         if (frame.sessionId != sessionId) {
             throw SecurityException("RRR frame belongs to another session")
@@ -92,6 +94,16 @@ class RrrSessionCipher private constructor(
         SessionRole.PC -> phoneToPcKey
     }
 
+    private fun outboundTypes() = when (role) {
+        SessionRole.PHONE -> PHONE_TO_PC_TYPES + BIDIRECTIONAL_TYPES
+        SessionRole.PC -> PC_TO_PHONE_TYPES + BIDIRECTIONAL_TYPES
+    }
+
+    private fun inboundTypes() = when (role) {
+        SessionRole.PHONE -> PC_TO_PHONE_TYPES + BIDIRECTIONAL_TYPES
+        SessionRole.PC -> PHONE_TO_PC_TYPES + BIDIRECTIONAL_TYPES
+    }
+
     private fun nonce(sequence: ULong): ByteArray =
         ByteBuffer.allocate(NONCE_SIZE)
             .order(ByteOrder.BIG_ENDIAN)
@@ -108,14 +120,18 @@ class RrrSessionCipher private constructor(
         private const val NONCE_SIZE = 12
         private const val KEY_SIZE = 32
 
-        private val ENCRYPTED_MESSAGE_TYPES = setOf(
+        private val PHONE_TO_PC_TYPES = setOf(
             RrrMessageType.OPEN,
-            RrrMessageType.READY,
             RrrMessageType.STATE,
             RrrMessageType.PING,
+        )
+        private val PC_TO_PHONE_TYPES = setOf(
+            RrrMessageType.READY,
             RrrMessageType.PONG,
-            RrrMessageType.CLOSE,
             RrrMessageType.ERROR,
+        )
+        private val BIDIRECTIONAL_TYPES = setOf(
+            RrrMessageType.CLOSE,
         )
 
         fun fromPrk(
