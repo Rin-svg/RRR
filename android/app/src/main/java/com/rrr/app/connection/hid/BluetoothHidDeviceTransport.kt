@@ -1,6 +1,7 @@
 package com.rrr.app.connection.hid
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothHidDevice
@@ -160,6 +161,7 @@ class BluetoothHidDeviceTransport(
         }
     }
 
+    @SuppressLint("MissingPermission")
     override suspend fun send(input: InputState) {
         check(mutableState.value == ConnectionState.Connected) {
             "Bluetooth HID transport is not connected"
@@ -177,6 +179,7 @@ class BluetoothHidDeviceTransport(
         reportEncoder.markSent(report)
     }
 
+    @SuppressLint("MissingPermission")
     override suspend fun disconnect() {
         requireBluetoothConnectPermission()
         val profile = hidDevice
@@ -219,9 +222,11 @@ class BluetoothHidDeviceTransport(
         }
     }
 
+    @SuppressLint("MissingPermission")
     override fun close() {
         if (closed.compareAndSet(false, true)) {
             try {
+                requireBluetoothConnectPermission()
                 val profile = hidDevice
                 val remote = remoteDevice
                 if (profile != null && remote != null) {

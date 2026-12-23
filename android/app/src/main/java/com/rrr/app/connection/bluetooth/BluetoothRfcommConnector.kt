@@ -1,6 +1,7 @@
 package com.rrr.app.connection.bluetooth
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
 import android.content.Context
@@ -25,6 +26,7 @@ class BluetoothRfcommConnector(
         require(timeoutMillis > 0) { "RFCOMM timeout must be positive" }
     }
 
+    @SuppressLint("MissingPermission")
     suspend fun connect(target: Target): RfcommStreamChannel {
         requireBluetoothConnectPermission()
         val bluetoothManager = appContext.getSystemService(BluetoothManager::class.java)
