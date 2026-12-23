@@ -49,9 +49,11 @@ class UdpDatagramChannel(
         }
     }
 
-    suspend fun receive(): RrrFrame {
+    suspend fun receive(timeoutMillis: Int = receiveTimeoutMillis): RrrFrame {
+        require(timeoutMillis > 0) { "Receive timeout must be positive" }
         val current = checkNotNull(socket) { "UDP channel is not connected" }
         return withContext(ioDispatcher) {
+            current.soTimeout = timeoutMillis
             val buffer = ByteArray(RrrFrameCodec.MAX_MESSAGE_SIZE + 1)
             val packet = DatagramPacket(buffer, buffer.size)
             current.receive(packet)

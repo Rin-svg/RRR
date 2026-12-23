@@ -165,7 +165,8 @@ sequenceDiagram
     participant P as Compagnon PC
     U->>A: Choisit périphérique, mode, PC
     A->>A: Vérifie la compatibilité
-    A->>P: HELLO (version)
+    A->>P: HELLO (version, appairage, nonce)
+    P-->>A: HELLO_ACK (version retenue, état d'appairage, nonce)
     P-->>U: Affiche un code à 6 chiffres (premier appairage)
     U->>A: Saisit le code
     A->>P: Échange J-PAKE
