@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -105,6 +106,16 @@ fun MouseControl(
     var wheelScrolling by remember { mutableStateOf(false) }
     var battery by remember { mutableIntStateOf(-1) }
 
+    val txCount by sender.txCount.collectAsState()
+    var txPulse by remember { mutableStateOf(false) }
+    LaunchedEffect(txCount) {
+        if (txCount > 0L) {
+            txPulse = true
+            delay(110)
+            txPulse = false
+        }
+    }
+
     LaunchedEffect(Unit) {
         while (true) {
             val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
@@ -163,10 +174,20 @@ fun MouseControl(
                     Column {
                         Text(cleanName, color = MsTextMain, fontSize = if (compact) 12.sp else 13.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Box(Modifier.size(6.dp).clip(CircleShape).background(if (connected) MsGreen else Color(0xFFF5B84B)))
+                            val dotCol = when {
+                                sender.isDemoMode -> Color(0xFFF5B84B)
+                                txPulse -> Color.White
+                                connected -> MsGreen
+                                else -> Color(0xFFF5B84B)
+                            }
+                            Box(Modifier.size(if (txPulse) 8.dp else 6.dp).clip(CircleShape).background(dotCol))
                             Text(
-                                if (connected) "CONNECTED" else "CONNECTING",
-                                color = if (connected) MsGreen else Color(0xFFF5B84B),
+                                when {
+                                    sender.isDemoMode -> "APERÇU · PC NON CONNECTÉ"
+                                    connected -> "CONNECTED"
+                                    else -> "CONNECTING"
+                                },
+                                color = if (sender.isDemoMode) Color(0xFFF5B84B) else MsGreen,
                                 fontSize = if (compact) 8.sp else 9.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )
