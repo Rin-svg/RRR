@@ -2,8 +2,10 @@ package com.rrr.app.ui.control
 
 import android.content.Context
 import android.os.BatteryManager
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,11 +33,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,6 +58,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rrr.app.compatibility.Mode
@@ -75,10 +81,11 @@ enum class KeyboardLayout(val label: String) { QWERTY("QWERTY"), AZERTY("AZERTY"
 
 private val KbCyan = Color(0xFF3FD2FF)
 private val KbCyanGlow = Color(0xFF1F6E8C)
+private val KbCyanAccent = Color(0xFF00E5FF)
 private val KbGreen = Color(0xFF34D885)
 private val KbRed = Color(0xFFE05252)
-private val KbTextMain = Color(0xFFEFF4FA)
-private val KbTextDim = Color(0xFF8C9EB5)
+private val KbTextMain = Color(0xFFFFFFFF)
+private val KbTextDim = Color(0xFF94A3B8)
 private val KbKeyTop = Color(0xFF232B38)
 private val KbKeyBot = Color(0xFF141922)
 private val KbKeyBorder = Color(0xFF354255)
@@ -88,6 +95,7 @@ private val KbAccentBot = Color(0xFF12202E)
 private data class KeyCap(
     val label: String,
     val subLabel: String? = null,
+    val altGrLabel: String? = null,
     val key: KeyboardKey,
     val weight: Float = 1f,
     val accent: Boolean = false,
@@ -97,7 +105,7 @@ private data class KeyCap(
 
 /**
  * Full-screen dark-neon mechanical Keyboard (QWERTY / AZERTY) + integrated dotted
- * Multitouch Trackpad matching the uploaded reference renders.
+ * Multitouch Trackpad with high-legibility legends for accessibility.
  */
 @Composable
 fun KeyboardControl(
@@ -115,14 +123,31 @@ fun KeyboardControl(
     val mouse = remember { MouseEmulator() }
     val context = androidx.compose.ui.platform.LocalContext.current
     val haptics = rememberRrrHaptics()
-    val density = LocalDensity.current
     val layoutDir = LocalLayoutDirection.current
 
     var pressedKeys by remember { mutableStateOf<Set<KeyboardKey>>(emptySet()) }
     var mouseButtons by remember { mutableStateOf<Set<MouseButton>>(emptySet()) }
     var layout by remember { mutableStateOf(KeyboardLayout.QWERTY) }
     var scrollHeld by remember { mutableStateOf(false) }
+    var fnActive by remember { mutableStateOf(false) }
+    var capsLocked by remember { mutableStateOf(false) }
+    var oneShotShift by remember { mutableStateOf(false) }
     var battery by remember { mutableIntStateOf(-1) }
+
+    // Suivi pour double-tap Shift et mode coup par coup (one-shot)
+    var lastShiftTapTime by remember { mutableLongStateOf(0L) }
+    var shiftHoldTime by remember { mutableLongStateOf(0L) }
+    var shiftHoldHadOtherKeys by remember { mutableStateOf(false) }
+
+    val txCount by sender.txCount.collectAsState()
+    var txPulse by remember { mutableStateOf(false) }
+    LaunchedEffect(txCount) {
+        if (txCount > 0L) {
+            txPulse = true
+            delay(110)
+            txPulse = false
+        }
+    }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -136,16 +161,87 @@ fun KeyboardControl(
     val padL = cutout.calculateLeftPadding(layoutDir).coerceAtLeast(8.dp)
     val padR = cutout.calculateRightPadding(layoutDir).coerceAtLeast(8.dp)
 
+    fun resolveKey(key: KeyboardKey): KeyboardKey = if (!fnActive) key else when (key) {
+        KeyboardKey.ARROW_LEFT -> KeyboardKey.HOME
+        KeyboardKey.ARROW_RIGHT -> KeyboardKey.END
+        KeyboardKey.ARROW_UP -> KeyboardKey.PAGE_UP
+        KeyboardKey.ARROW_DOWN -> KeyboardKey.PAGE_DOWN
+        KeyboardKey.DELETE -> KeyboardKey.INSERT
+        else -> key
+    }
+
+    val activeKeyByLogical = remember { mutableMapOf<KeyboardKey, KeyboardKey>() }
+
+    // État actif global des couches modificateurs
+    val isShiftHeld = KeyboardKey.LEFT_SHIFT in pressedKeys || KeyboardKey.RIGHT_SHIFT in pressedKeys
+    val isShiftActive = isShiftHeld || oneShotShift || capsLocked
+    val isAltGrActive = KeyboardKey.RIGHT_ALT in pressedKeys ||
+        (KeyboardKey.LEFT_CTRL in pressedKeys && KeyboardKey.LEFT_ALT in pressedKeys)
+
     fun keyDown(key: KeyboardKey) {
-        if (key == KeyboardKey.FN) return
-        val state = keyboard.apply(KeyboardEvent.Press(key)) as InputState.Keyboard
+        if (key == KeyboardKey.FN) {
+            fnActive = !fnActive
+            return
+        }
+        if (key == KeyboardKey.CAPS_LOCK) {
+            capsLocked = !capsLocked
+            if (!capsLocked) oneShotShift = false
+            return
+        }
+
+        if (key == KeyboardKey.LEFT_SHIFT || key == KeyboardKey.RIGHT_SHIFT) {
+            shiftHoldTime = System.currentTimeMillis()
+            shiftHoldHadOtherKeys = false
+        } else {
+            if (isShiftHeld) {
+                shiftHoldHadOtherKeys = true
+            }
+        }
+
+        val mapped = resolveKey(key)
+        activeKeyByLogical[key] = mapped
+
+        val finalEvents = mutableListOf<KeyboardEvent>()
+        if (oneShotShift && key != KeyboardKey.LEFT_SHIFT && key != KeyboardKey.RIGHT_SHIFT) {
+            finalEvents.add(KeyboardEvent.Press(KeyboardKey.LEFT_SHIFT))
+        }
+        finalEvents.add(KeyboardEvent.Press(mapped))
+
+        var state: InputState.Keyboard = keyboard.apply(KeyboardEvent.Press(mapped)) as InputState.Keyboard
+        for (ev in finalEvents) {
+            state = keyboard.apply(ev) as InputState.Keyboard
+        }
         pressedKeys = state.pressedKeys
         sender.submit(state)
     }
 
     fun keyUp(key: KeyboardKey) {
         if (key == KeyboardKey.FN) return
-        val state = keyboard.apply(KeyboardEvent.Release(key)) as InputState.Keyboard
+        if (key == KeyboardKey.CAPS_LOCK) return
+
+        if (key == KeyboardKey.LEFT_SHIFT || key == KeyboardKey.RIGHT_SHIFT) {
+            val duration = System.currentTimeMillis() - shiftHoldTime
+            val now = System.currentTimeMillis()
+
+            if (duration < 250L && !shiftHoldHadOtherKeys) {
+                if (now - lastShiftTapTime < 300L) {
+                    capsLocked = !capsLocked
+                    oneShotShift = false
+                } else {
+                    oneShotShift = !oneShotShift
+                }
+                lastShiftTapTime = now
+            }
+        }
+
+        val mapped = activeKeyByLogical.remove(key) ?: resolveKey(key)
+        var state = keyboard.apply(KeyboardEvent.Release(mapped)) as InputState.Keyboard
+
+        if (oneShotShift && key != KeyboardKey.LEFT_SHIFT && key != KeyboardKey.RIGHT_SHIFT) {
+            state = keyboard.apply(KeyboardEvent.Release(KeyboardKey.LEFT_SHIFT)) as InputState.Keyboard
+            oneShotShift = false
+        }
+
         pressedKeys = state.pressedKeys
         sender.submit(state)
     }
@@ -178,49 +274,65 @@ fun KeyboardControl(
         modifier = modifier
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(Color(0xFF0E1219), Color(0xFF0A0D13), Color(0xFF07090D))))
-            .padding(start = padL, end = padR, top = 5.dp, bottom = 3.dp),
+            .padding(start = padL, end = padR, top = 4.dp, bottom = 2.dp),
     ) {
         val compact = maxHeight < 375.dp
-        val keyFont = if (compact) 10.5.sp else 12.5.sp
-        val subFont = if (compact) 6.5.sp else 7.5.sp
-        val rowGap = if (compact) 2.5.dp else 3.5.dp
-        val topBarH = if (compact) 30.dp else 34.dp
-        val btnRowH = if (compact) 26.dp else 32.dp
+        // Tailles de polices augmentées pour une lisibilité maximale pour tous les utilisateurs
+        val keyFont = if (compact) 14.5.sp else 17.5.sp
+        val subFont = if (compact) 10.2.sp else 12.0.sp
+        val rowGap = if (compact) 2.dp else 3.dp
+        val topBarH = if (compact) 32.dp else 36.dp
+        val btnRowH = if (compact) 26.dp else 30.dp
 
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 4.dp)) {
-            // ── Top Floating Status & QWERTY/AZERTY Pill ─────────────────────
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 3.dp)) {
+            // ── Top Floating Status & QWERTY/AZERTY Switch ─────────────────────
             Box(
-                modifier = Modifier.fillMaxWidth().height(topBarH),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(topBarH)
+                    .padding(bottom = 1.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Row(
                     modifier = Modifier
+                        .fillMaxHeight()
                         .clip(RoundedCornerShape(50))
                         .background(Brush.verticalGradient(listOf(Color(0xFF1A202B), Color(0xFF11161F))))
                         .border(1.dp, Color(0xFF364254), RoundedCornerShape(50))
-                        .padding(horizontal = 12.dp, vertical = 3.dp),
+                        .padding(horizontal = 14.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
                 ) {
-                    Text(cleanName, color = KbTextMain, fontSize = if (compact) 10.sp else 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Box(Modifier.size(6.dp).clip(CircleShape).background(if (connected) KbGreen else Color(0xFFF5B84B)))
+                    Text(cleanName, color = KbTextMain, fontSize = if (compact) 11.sp else 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val dotCol = when {
+                            sender.isDemoMode -> Color(0xFFF5B84B)
+                            txPulse -> Color.White
+                            connected -> KbGreen
+                            else -> Color(0xFFF5B84B)
+                        }
+                        Box(Modifier.size(if (txPulse) 8.dp else 6.dp).clip(CircleShape).background(dotCol))
                         Text(
-                            if (connected) "CONNECTED" else "CONNECTING",
-                            color = if (connected) KbGreen else Color(0xFFF5B84B),
-                            fontSize = if (compact) 7.5.sp else 8.5.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            when {
+                                sender.isDemoMode -> "APERÇU · DÉMO"
+                                connected -> "CONNECTED"
+                                else -> "CONNECTING"
+                            },
+                            color = if (sender.isDemoMode) Color(0xFFF5B84B) else KbGreen,
+                            fontSize = if (compact) 8.5.sp else 9.5.sp,
+                            fontWeight = FontWeight.Bold,
                             maxLines = 1,
                         )
                     }
-                    Box(Modifier.width(1.dp).height(14.dp).background(Color(0xFF303B4D)))
+                    Box(Modifier.width(1.dp).height(15.dp).background(Color(0xFF303B4D)))
                     Text(
                         "$modeLabel · $linkLabel ($latencyText)",
                         color = KbTextDim,
-                        fontSize = if (compact) 8.sp else 9.sp,
+                        fontSize = if (compact) 9.sp else 10.sp,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                     )
-                    // Interactive QWERTY / AZERTY pill switch
+                    // Selecteur QWERTY / AZERTY
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
@@ -244,52 +356,56 @@ fun KeyboardControl(
                                         haptics.buttonPress()
                                         layout = item
                                     }
-                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                    .padding(horizontal = 9.dp, vertical = 2.dp),
+                                contentAlignment = Alignment.Center,
                             ) {
                                 Text(
                                     text = item.label,
                                     color = if (selected) Color.White else KbTextDim,
-                                    fontSize = if (compact) 7.5.sp else 8.5.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    fontSize = if (compact) 8.5.sp else 9.5.sp,
+                                    lineHeight = if (compact) 9.5.sp else 10.5.sp,
+                                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Bold,
                                     maxLines = 1,
                                 )
                             }
                         }
                     }
-                    Box(Modifier.width(1.dp).height(14.dp).background(Color(0xFF303B4D)))
+                    Box(Modifier.width(1.dp).height(15.dp).background(Color(0xFF303B4D)))
                     Text(
                         "BATTERY $batteryText",
                         color = KbTextDim,
-                        fontSize = if (compact) 7.5.sp else 8.5.sp,
+                        fontSize = if (compact) 8.5.sp else 9.5.sp,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                     )
-                    // Compact tab jump to Souris / Manette
                     Text(
                         "SOURIS",
                         color = KbCyan,
-                        fontSize = if (compact) 7.5.sp else 8.5.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = if (compact) 9.sp else 10.sp,
+                        fontWeight = FontWeight.Bold,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(6.dp))
                             .clickable { onSelectTab(ControlTab.MOUSE) }
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
                     )
                     Text(
                         "MANETTE",
                         color = KbTextDim,
-                        fontSize = if (compact) 7.5.sp else 8.5.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontSize = if (compact) 9.sp else 10.sp,
+                        fontWeight = FontWeight.SemiBold,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(4.dp))
+                            .clip(RoundedCornerShape(6.dp))
                             .clickable { onSelectTab(ControlTab.GAMEPAD) }
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
                     )
                 }
             }
 
-            // ── 6-Row Mechanical Dark-Neon Keyboard ──────────────────────────
+            Spacer(Modifier.height(1.dp))
+
+            // ── Clavier mécanique à 6 rangées avec grande lisibilité ─────────
             Column(
-                modifier = Modifier.fillMaxWidth().weight(2.05f),
+                modifier = Modifier.fillMaxWidth().weight(2.35f),
                 verticalArrangement = Arrangement.spacedBy(rowGap),
             ) {
                 rows.forEach { row ->
@@ -300,28 +416,40 @@ fun KeyboardControl(
                         row.forEach { cap ->
                             if (cap.isStackedArrows) {
                                 Column(
-                                    modifier = Modifier.weight(cap.weight).fillMaxHeight(),
-                                    verticalArrangement = Arrangement.spacedBy(1.5.dp),
+                                    modifier = Modifier.weight(cap.weight * 1.15f).fillMaxHeight(),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     MechanicalKey(
-                                        label = "▲",
-                                        subLabel = null,
-                                        pressed = KeyboardKey.ARROW_UP in pressedKeys,
-                                        accent = false,
-                                        isSpace = false,
-                                        fontSize = if (compact) 7.sp else 8.sp,
+                                        cap = KeyCap(
+                                            label = if (fnActive) "PgUp" else "▲",
+                                            key = if (fnActive) KeyboardKey.PAGE_UP else KeyboardKey.ARROW_UP,
+                                        ),
+                                        displayLabel = if (fnActive) "PgUp" else "▲",
+                                        pressed = (if (fnActive) KeyboardKey.PAGE_UP else KeyboardKey.ARROW_UP) in pressedKeys,
+                                        accent = fnActive,
+                                        isShiftActive = isShiftActive,
+                                        isAltGrActive = isAltGrActive,
+                                        isCapsLocked = capsLocked,
+                                        isOneShotShift = oneShotShift,
+                                        fontSize = if (fnActive) (if (compact) 8.5.sp else 9.5.sp) else (if (compact) 11.sp else 13.sp),
                                         subFontSize = subFont,
                                         modifier = Modifier.fillMaxWidth().weight(1f),
                                         onPress = { keyDown(KeyboardKey.ARROW_UP) },
                                         onRelease = { keyUp(KeyboardKey.ARROW_UP) },
                                     )
                                     MechanicalKey(
-                                        label = "▼",
-                                        subLabel = null,
-                                        pressed = KeyboardKey.ARROW_DOWN in pressedKeys,
-                                        accent = false,
-                                        isSpace = false,
-                                        fontSize = if (compact) 7.sp else 8.sp,
+                                        cap = KeyCap(
+                                            label = if (fnActive) "PgDn" else "▼",
+                                            key = if (fnActive) KeyboardKey.PAGE_DOWN else KeyboardKey.ARROW_DOWN,
+                                        ),
+                                        displayLabel = if (fnActive) "PgDn" else "▼",
+                                        pressed = (if (fnActive) KeyboardKey.PAGE_DOWN else KeyboardKey.ARROW_DOWN) in pressedKeys,
+                                        accent = fnActive,
+                                        isShiftActive = isShiftActive,
+                                        isAltGrActive = isAltGrActive,
+                                        isCapsLocked = capsLocked,
+                                        isOneShotShift = oneShotShift,
+                                        fontSize = if (fnActive) (if (compact) 8.5.sp else 9.5.sp) else (if (compact) 11.sp else 13.sp),
                                         subFontSize = subFont,
                                         modifier = Modifier.fillMaxWidth().weight(1f),
                                         onPress = { keyDown(KeyboardKey.ARROW_DOWN) },
@@ -329,13 +457,42 @@ fun KeyboardControl(
                                     )
                                 }
                             } else {
+                                val displayLabel = when {
+                                    fnActive && cap.key == KeyboardKey.ARROW_LEFT -> "Home"
+                                    fnActive && cap.key == KeyboardKey.ARROW_RIGHT -> "End"
+                                    fnActive && cap.key == KeyboardKey.DELETE -> "Ins"
+                                    else -> cap.label
+                                }
+                                val isModifierKey = cap.key in setOf(
+                                    KeyboardKey.LEFT_SHIFT, KeyboardKey.RIGHT_SHIFT,
+                                    KeyboardKey.CAPS_LOCK, KeyboardKey.LEFT_ALT,
+                                    KeyboardKey.RIGHT_ALT, KeyboardKey.LEFT_CTRL,
+                                    KeyboardKey.RIGHT_CTRL, KeyboardKey.FN, KeyboardKey.LEFT_GUI,
+                                )
+                                val isLatched =
+                                    (cap.key == KeyboardKey.FN && fnActive) ||
+                                    (cap.key == KeyboardKey.CAPS_LOCK && capsLocked) ||
+                                    ((cap.key == KeyboardKey.LEFT_SHIFT || cap.key == KeyboardKey.RIGHT_SHIFT) && (isShiftHeld || oneShotShift || capsLocked)) ||
+                                    ((cap.key == KeyboardKey.RIGHT_ALT) && isAltGrActive)
+
+                                val mappedKey = resolveKey(cap.key)
                                 MechanicalKey(
-                                    label = cap.label,
-                                    subLabel = cap.subLabel,
-                                    pressed = cap.key in pressedKeys,
-                                    accent = cap.accent,
-                                    isSpace = cap.isSpace,
-                                    fontSize = if (cap.label.length > 2) (keyFont.value * 0.80f).sp else keyFont,
+                                    cap = cap,
+                                    displayLabel = displayLabel,
+                                    pressed = isLatched || (!isModifierKey && mappedKey in pressedKeys),
+                                    accent = cap.accent || isLatched,
+                                    isShiftActive = isShiftActive,
+                                    isAltGrActive = isAltGrActive,
+                                    isCapsLocked = capsLocked,
+                                    isOneShotShift = oneShotShift,
+                                    fontSize = when {
+                                        displayLabel == "◀" || displayLabel == "▶" -> if (compact) 12.sp else 14.sp
+                                        displayLabel.startsWith("F") && displayLabel.length in 2..3 && displayLabel[1].isDigit() ->
+                                            (keyFont.value * 0.88f).sp
+                                        displayLabel.length > 3 -> (keyFont.value * 0.76f).sp
+                                        displayLabel.length == 3 -> (keyFont.value * 0.84f).sp
+                                        else -> keyFont
+                                    },
                                     subFontSize = subFont,
                                     modifier = Modifier.weight(cap.weight).fillMaxHeight(),
                                     onPress = { keyDown(cap.key) },
@@ -347,9 +504,9 @@ fun KeyboardControl(
                 }
             }
 
-            // ── Integrated Dotted Multitouch Trackpad + Right Scroll Rail ────
+            // ── Pavé tactile multi-touch + Rail de défilement ────────────────
             TouchpadSurface(
-                modifier = Modifier.fillMaxWidth().weight(0.95f),
+                modifier = Modifier.fillMaxWidth().weight(0.80f),
                 showDots = true,
                 showScrollRail = true,
                 scrollRailWidth = if (compact) 26.dp else 32.dp,
@@ -372,13 +529,14 @@ fun KeyboardControl(
                     text = if (scrollHeld) "MODE SCROLL ACTIF — glissez sur le pavé"
                     else if (layout == KeyboardLayout.AZERTY) "PAVÉ TACTILE MULTITOUCH (Tap : Clic, 2 doigts : Scroll)"
                     else "MULTITOUCH TRACKPAD (Tap to Click, Two-Finger Scroll)",
-                    color = if (scrollHeld) KbCyan else KbTextDim.copy(alpha = 0.55f),
-                    fontSize = if (compact) 7.5.sp else 8.5.sp,
-                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 4.dp),
+                    color = if (scrollHeld) KbCyan else KbTextDim.copy(alpha = 0.70f),
+                    fontSize = if (compact) 8.sp else 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 3.dp),
                 )
             }
 
-            // ── 3 Mouse Buttons Row (LEFT / MIDDLE-SCROLL / RIGHT) ───────────
+            // ── Boutons de souris ───────────────────────────────────────────
             Row(
                 modifier = Modifier.fillMaxWidth().height(btnRowH),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -387,16 +545,15 @@ fun KeyboardControl(
                     label = if (layout == KeyboardLayout.AZERTY) "CLIC GAUCHE" else "LEFT CLICK",
                     pressed = MouseButton.LEFT in mouseButtons,
                     highlight = true,
-                    fontSize = if (compact) 9.sp else 10.sp,
+                    fontSize = if (compact) 9.5.sp else 10.5.sp,
                     modifier = Modifier.weight(1.25f).fillMaxHeight(),
                     onPress = { mouseEvent(MouseEvent.ButtonDown(MouseButton.LEFT)) },
                     onRelease = { mouseEvent(MouseEvent.ButtonUp(MouseButton.LEFT)) },
                 )
-                // Gesture 3: Hold center pill + drag on trackpad = smooth scroll; quick tap = real middle click!
                 MiddleScrollPillButton(
                     label = if (layout == KeyboardLayout.AZERTY) "SCROLL" else "MIDDLE / SCROLL",
                     active = scrollHeld || MouseButton.MIDDLE in mouseButtons,
-                    fontSize = if (compact) 8.5.sp else 9.5.sp,
+                    fontSize = if (compact) 9.sp else 10.sp,
                     modifier = Modifier.weight(0.9f).fillMaxHeight(),
                     onHoldStart = { scrollHeld = true },
                     onHoldEnd = { scrollHeld = false },
@@ -409,14 +566,14 @@ fun KeyboardControl(
                     label = if (layout == KeyboardLayout.AZERTY) "CLIC DROIT" else "RIGHT CLICK",
                     pressed = MouseButton.RIGHT in mouseButtons,
                     highlight = false,
-                    fontSize = if (compact) 9.sp else 10.sp,
+                    fontSize = if (compact) 9.5.sp else 10.5.sp,
                     modifier = Modifier.weight(1.25f).fillMaxHeight(),
                     onPress = { mouseEvent(MouseEvent.ButtonDown(MouseButton.RIGHT)) },
                     onRelease = { mouseEvent(MouseEvent.ButtonUp(MouseButton.RIGHT)) },
                 )
             }
 
-            // ── Footer Telemetry Strip ───────────────────────────────────────
+            // ── Pied de page ────────────────────────────────────────────────
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.Center,
@@ -427,12 +584,12 @@ fun KeyboardControl(
                 } else {
                     "INPUT: KEYBOARD & MOUSE · LOW LATENCY $latencyText · "
                 }
-                Text(info, color = KbTextDim, fontSize = if (compact) 7.5.sp else 8.5.sp, maxLines = 1)
+                Text(info, color = KbTextDim, fontSize = if (compact) 8.sp else 9.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                 Text(
-                    text = if (layout == KeyboardLayout.AZERTY) "Disconnect" else "DISCONNECT",
+                    text = if (layout == KeyboardLayout.AZERTY) "Déconnexion" else "DISCONNECT",
                     color = KbRed,
-                    fontSize = if (compact) 7.5.sp else 8.5.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = if (compact) 8.sp else 9.sp,
+                    fontWeight = FontWeight.Bold,
                     modifier = Modifier
                         .clip(RoundedCornerShape(4.dp))
                         .clickable { onDisconnect() }
@@ -444,21 +601,23 @@ fun KeyboardControl(
 }
 
 /**
- * Individual mechanical key with:
- * - Zero-latency awaitEachGesture + awaitFirstDown(requireUnconsumed = false)
- * - 0.87f compression + micro 3D tilt (up to 8 deg) toward exact finger touch point
- * - Snappy spring(dampingRatio = 0.48f, stiffness = 900f) rebound on release
- * - Double-level haptics (crisp press + lighter release tick)
+ * Touche mécanique à haute lisibilité pour l'accessibilité :
+ * - Légendes agrandies et contrastées (#FFFFFF brillant vs #94A3B8 gris ardoise vs #00E5FF cyan néon)
+ * - Agencement aéré (Shift en Haut-Gauche, Normal en Bas-Gauche, Alt Gr en Bas-Droite)
+ * - Animation ultra-rapide (80 ms) des opacités et couleurs
  */
 @Composable
 private fun MechanicalKey(
-    label: String,
-    subLabel: String?,
+    cap: KeyCap,
+    displayLabel: String,
     pressed: Boolean,
     accent: Boolean,
-    isSpace: Boolean,
-    fontSize: androidx.compose.ui.unit.TextUnit,
-    subFontSize: androidx.compose.ui.unit.TextUnit,
+    isShiftActive: Boolean,
+    isAltGrActive: Boolean,
+    isCapsLocked: Boolean,
+    isOneShotShift: Boolean,
+    fontSize: TextUnit,
+    subFontSize: TextUnit,
     modifier: Modifier = Modifier,
     onPress: () -> Unit,
     onRelease: () -> Unit,
@@ -469,7 +628,41 @@ private fun MechanicalKey(
     val rotX = remember { Animatable(0f) }
     val rotY = remember { Animatable(0f) }
     val density = LocalDensity.current.density
+    val latestOnPress = rememberUpdatedState(onPress)
+    val latestOnRelease = rememberUpdatedState(onRelease)
     val shape = RoundedCornerShape(6.dp)
+
+    val hasMultiCaps = cap.subLabel != null || cap.altGrLabel != null
+
+    // Palette haute lisibilité pour les yeux fatigués ou malvoyants
+    val normalTargetColor = when {
+        isAltGrActive -> Color(0x7394A3B8) // 0.45f opacité
+        isShiftActive && cap.subLabel != null -> Color(0xB394A3B8) // 0.70f opacité
+        else -> Color(0xFFFFFFFF) // 100% Blanc pur brillant
+    }
+
+    val shiftTargetColor = when {
+        isAltGrActive -> Color(0x7394A3B8) // 0.45f opacité
+        isShiftActive -> Color(0xFFFFFFFF) // 100% Blanc pur brillant
+        else -> Color(0xCC94A3B8) // 0.80f opacité (Gris ardoise très lisible)
+    }
+
+    val altGrTargetColor = when {
+        isAltGrActive -> KbCyanAccent // Cyan néon électrique (#00E5FF)
+        else -> Color(0xCC94A3B8) // 0.80f opacité
+    }
+
+    // Animation 80ms réactive
+    val normalColor by animateColorAsState(normalTargetColor, tween(80), label = "normalCol")
+    val shiftColor by animateColorAsState(shiftTargetColor, tween(80), label = "shiftCol")
+    val altGrColor by animateColorAsState(altGrTargetColor, tween(80), label = "altGrCol")
+
+    val isModifierKey = cap.key in setOf(
+        KeyboardKey.LEFT_SHIFT, KeyboardKey.RIGHT_SHIFT,
+        KeyboardKey.CAPS_LOCK, KeyboardKey.LEFT_ALT,
+        KeyboardKey.RIGHT_ALT, KeyboardKey.LEFT_CTRL,
+        KeyboardKey.RIGHT_CTRL, KeyboardKey.FN, KeyboardKey.LEFT_GUI,
+    )
 
     Box(
         modifier = modifier
@@ -491,10 +684,10 @@ private fun MechanicalKey(
                 ),
             )
             .border(
-                width = if (pressed || accent) 1.1.dp else 0.9.dp,
+                width = if (pressed || accent) 1.2.dp else 0.9.dp,
                 color = when {
                     pressed -> KbCyan
-                    accent -> KbCyan.copy(alpha = 0.58f)
+                    accent -> KbCyan.copy(alpha = 0.65f)
                     else -> KbKeyBorder
                 },
                 shape = shape,
@@ -505,30 +698,33 @@ private fun MechanicalKey(
                     down.consume()
                     val nx = ((down.position.x / size.width.coerceAtLeast(1)) - 0.5f) * 2f
                     val ny = ((down.position.y / size.height.coerceAtLeast(1)) - 0.5f) * 2f
+                    val releaseAction = latestOnRelease.value
                     haptics.buttonPress()
-                    onPress()
-                    scope.launch { scale.snapTo(0.87f) }
+                    latestOnPress.value()
+                    scope.launch { scale.snapTo(0.86f) }
                     scope.launch { rotX.snapTo(-ny * 8f) }
                     scope.launch { rotY.snapTo(nx * 8f) }
-                    do {
-                        val ev = awaitPointerEvent()
-                        ev.changes.forEach { it.consume() }
-                    } while (ev.changes.any { it.pressed })
-                    onRelease()
-                    haptics.buttonRelease()
-                    scope.launch { scale.animateTo(1f, spring(dampingRatio = 0.48f, stiffness = 900f)) }
-                    scope.launch { rotX.animateTo(0f, spring(dampingRatio = 0.48f, stiffness = 900f)) }
-                    scope.launch { rotY.animateTo(0f, spring(dampingRatio = 0.48f, stiffness = 900f)) }
+                    try {
+                        do {
+                            val ev = awaitPointerEvent()
+                            ev.changes.forEach { it.consume() }
+                        } while (ev.changes.any { it.pressed })
+                    } finally {
+                        releaseAction()
+                        haptics.buttonRelease()
+                        scope.launch { scale.animateTo(1f, spring(dampingRatio = 0.48f, stiffness = 900f)) }
+                        scope.launch { rotX.animateTo(0f, spring(dampingRatio = 0.48f, stiffness = 900f)) }
+                        scope.launch { rotY.animateTo(0f, spring(dampingRatio = 0.48f, stiffness = 900f)) }
+                    }
                 }
             },
         contentAlignment = Alignment.Center,
     ) {
-        if (isSpace) {
-            // Signature subtle cyan bottom lightbar under Spacebar
+        if (cap.isSpace) {
             Canvas(Modifier.fillMaxSize()) {
                 drawLine(
                     brush = Brush.horizontalGradient(
-                        colors = listOf(Color.Transparent, KbCyan.copy(alpha = if (pressed) 0.95f else 0.55f), Color.Transparent),
+                        colors = listOf(Color.Transparent, KbCyan.copy(alpha = if (pressed) 0.95f else 0.65f), Color.Transparent),
                         startX = size.width * 0.16f,
                         endX = size.width * 0.84f,
                     ),
@@ -538,17 +734,80 @@ private fun MechanicalKey(
                 )
             }
         }
-        if (subLabel != null) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                Text(subLabel, color = KbTextDim, fontSize = subFontSize, maxLines = 1, lineHeight = subFontSize)
-                Text(label, color = if (pressed) Color.White else KbTextMain, fontSize = (fontSize.value * 0.88f).sp, fontWeight = FontWeight.SemiBold, maxLines = 1, lineHeight = fontSize)
+
+        // Voyant LED témoin lumineux
+        if ((cap.key == KeyboardKey.CAPS_LOCK && isCapsLocked) ||
+            ((cap.key == KeyboardKey.LEFT_SHIFT || cap.key == KeyboardKey.RIGHT_SHIFT) && (isCapsLocked || isOneShotShift))
+        ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(3.dp)
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(if (isCapsLocked) KbCyan else KbCyanAccent),
+            )
+        }
+
+        if (hasMultiCaps) {
+            // Disposition multi-caractères avec lisibilité renforcée
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            ) {
+                // Caractère secondaire (Shift - Haut Gauche)
+                cap.subLabel?.let { sub ->
+                    Text(
+                        text = sub,
+                        color = shiftColor,
+                        fontSize = subFontSize,
+                        fontWeight = if (isShiftActive && !isAltGrActive) FontWeight.ExtraBold else FontWeight.Bold,
+                        maxLines = 1,
+                        modifier = Modifier.align(Alignment.TopStart),
+                    )
+                }
+
+                // Caractère principal (Normal - Bas Gauche)
+                Text(
+                    text = displayLabel,
+                    color = normalColor,
+                    fontSize = (fontSize.value * 0.95f).sp,
+                    fontWeight = if (!isShiftActive && !isAltGrActive) FontWeight.ExtraBold else FontWeight.Bold,
+                    maxLines = 1,
+                    modifier = Modifier.align(Alignment.BottomStart),
+                )
+
+                // Caractère tertiaire (Alt Gr - Bas Droite)
+                cap.altGrLabel?.let { alt ->
+                    Text(
+                        text = alt,
+                        color = altGrColor,
+                        fontSize = subFontSize,
+                        fontWeight = if (isAltGrActive) FontWeight.ExtraBold else FontWeight.Bold,
+                        maxLines = 1,
+                        modifier = Modifier.align(Alignment.BottomEnd),
+                    )
+                }
             }
         } else {
+            // Touche simple ou lettre unicamérale
+            val isLetter = cap.label.length == 1 && cap.label[0].isLetter()
+            val textToShow = if (isLetter && isShiftActive) displayLabel.uppercase() else displayLabel
+
+            val singleKeyColor = when {
+                pressed -> Color.White
+                accent -> Color(0xFFE2F3FF)
+                isModifierKey -> KbTextMain
+                else -> normalColor
+            }
+
             Text(
-                text = label,
-                color = if (pressed) Color.White else if (accent) Color(0xFFD6EEFF) else KbTextMain,
+                text = textToShow,
+                color = singleKeyColor,
                 fontSize = fontSize,
-                fontWeight = if (accent) FontWeight.SemiBold else FontWeight.Medium,
+                lineHeight = fontSize,
+                fontWeight = if (accent || textToShow.length == 1) FontWeight.ExtraBold else FontWeight.Bold,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Clip,
@@ -562,7 +821,7 @@ internal fun MouseBarButton(
     label: String,
     pressed: Boolean,
     highlight: Boolean,
-    fontSize: androidx.compose.ui.unit.TextUnit,
+    fontSize: TextUnit,
     modifier: Modifier = Modifier,
     onPress: () -> Unit,
     onRelease: () -> Unit,
@@ -624,21 +883,16 @@ internal fun MouseBarButton(
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             MiniMouseIcon(pressed || highlight, leftFill = label.contains("LEFT") || label.contains("GAUCHE"), rightFill = label.contains("RIGHT") || label.contains("DROIT"))
-            Text(label, color = if (pressed) Color.White else KbTextMain, fontSize = fontSize, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text(label, color = if (pressed) Color.White else KbTextMain, fontSize = fontSize, fontWeight = FontWeight.ExtraBold, maxLines = 1)
         }
     }
 }
 
-/**
- * Center MIDDLE / SCROLL pill implementing Gesture 3:
- * - Hold down + drag another finger on the dotted trackpad -> smooth scroll!
- * - Short tap -> real MouseButton.MIDDLE click (e.g., open link in new tab)!
- */
 @Composable
 private fun MiddleScrollPillButton(
     label: String,
     active: Boolean,
-    fontSize: androidx.compose.ui.unit.TextUnit,
+    fontSize: TextUnit,
     modifier: Modifier = Modifier,
     onHoldStart: () -> Unit,
     onHoldEnd: () -> Unit,
@@ -688,7 +942,7 @@ private fun MiddleScrollPillButton(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             MiniMouseIcon(active, leftFill = false, rightFill = false, middleFill = true)
-            Text(label, color = if (active) Color.White else KbTextMain, fontSize = fontSize, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text(label, color = if (active) Color.White else KbTextMain, fontSize = fontSize, fontWeight = FontWeight.ExtraBold, maxLines = 1)
         }
     }
 }
@@ -718,7 +972,7 @@ internal fun MiniMouseIcon(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Full 6-Row QWERTY & AZERTY Layouts matching the uploaded reference images
+// Dispositions QWERTY & AZERTY avec lisibilité renforcée pour l'accessibilité
 // ─────────────────────────────────────────────────────────────────────────────
 
 private fun qwertyRows(): List<List<KeyCap>> = listOf(
@@ -734,39 +988,39 @@ private fun qwertyRows(): List<List<KeyCap>> = listOf(
         KeyCap("Del", key = KeyboardKey.DELETE, weight = 1.0f),
     ),
     listOf(
-        KeyCap("`", "~", KeyboardKey.GRAVE),
-        KeyCap("1", "!", KeyboardKey.DIGIT_1), KeyCap("2", "@", KeyboardKey.DIGIT_2),
-        KeyCap("3", "#", KeyboardKey.DIGIT_3), KeyCap("4", "$", KeyboardKey.DIGIT_4),
-        KeyCap("5", "%", KeyboardKey.DIGIT_5), KeyCap("6", "^", KeyboardKey.DIGIT_6),
-        KeyCap("7", "&", KeyboardKey.DIGIT_7), KeyCap("8", "*", KeyboardKey.DIGIT_8),
-        KeyCap("9", "(", KeyboardKey.DIGIT_9), KeyCap("0", ")", KeyboardKey.DIGIT_0),
-        KeyCap("-", "_", KeyboardKey.MINUS), KeyCap("=", "+", KeyboardKey.EQUAL),
+        KeyCap("`", "~", key = KeyboardKey.GRAVE),
+        KeyCap("1", "!", key = KeyboardKey.DIGIT_1), KeyCap("2", "@", key = KeyboardKey.DIGIT_2),
+        KeyCap("3", "#", key = KeyboardKey.DIGIT_3), KeyCap("4", "$", key = KeyboardKey.DIGIT_4),
+        KeyCap("5", "%", key = KeyboardKey.DIGIT_5), KeyCap("6", "^", key = KeyboardKey.DIGIT_6),
+        KeyCap("7", "&", key = KeyboardKey.DIGIT_7), KeyCap("8", "*", key = KeyboardKey.DIGIT_8),
+        KeyCap("9", "(", key = KeyboardKey.DIGIT_9), KeyCap("0", ")", key = KeyboardKey.DIGIT_0),
+        KeyCap("-", "_", key = KeyboardKey.MINUS), KeyCap("=", "+", key = KeyboardKey.EQUAL),
         KeyCap("← Backspace", key = KeyboardKey.BACKSPACE, weight = 2.0f),
     ),
     listOf(
         KeyCap("Tab", key = KeyboardKey.TAB, weight = 1.45f),
-        KeyCap("Q", key = KeyboardKey.Q), KeyCap("W", key = KeyboardKey.W), KeyCap("E", key = KeyboardKey.E),
-        KeyCap("R", key = KeyboardKey.R), KeyCap("T", key = KeyboardKey.T), KeyCap("Y", key = KeyboardKey.Y),
-        KeyCap("U", key = KeyboardKey.U), KeyCap("I", key = KeyboardKey.I), KeyCap("O", key = KeyboardKey.O),
-        KeyCap("P", key = KeyboardKey.P),
-        KeyCap("[", "{", KeyboardKey.LEFT_BRACKET), KeyCap("]", "}", KeyboardKey.RIGHT_BRACKET),
-        KeyCap("\\", "|", KeyboardKey.BACKSLASH, weight = 1.55f),
+        KeyCap("q", "Q", key = KeyboardKey.Q), KeyCap("w", "W", key = KeyboardKey.W), KeyCap("e", "E", key = KeyboardKey.E),
+        KeyCap("r", "R", key = KeyboardKey.R), KeyCap("t", "T", key = KeyboardKey.T), KeyCap("y", "Y", key = KeyboardKey.Y),
+        KeyCap("u", "U", key = KeyboardKey.U), KeyCap("i", "I", key = KeyboardKey.I), KeyCap("o", "O", key = KeyboardKey.O),
+        KeyCap("p", "P", key = KeyboardKey.P),
+        KeyCap("[", "{", key = KeyboardKey.LEFT_BRACKET), KeyCap("]", "}", key = KeyboardKey.RIGHT_BRACKET),
+        KeyCap("\\", "|", key = KeyboardKey.BACKSLASH, weight = 1.55f),
     ),
     listOf(
         KeyCap("Caps", key = KeyboardKey.CAPS_LOCK, weight = 1.75f),
-        KeyCap("A", key = KeyboardKey.A), KeyCap("S", key = KeyboardKey.S), KeyCap("D", key = KeyboardKey.D),
-        KeyCap("F", key = KeyboardKey.F), KeyCap("G", key = KeyboardKey.G), KeyCap("H", key = KeyboardKey.H),
-        KeyCap("J", key = KeyboardKey.J), KeyCap("K", key = KeyboardKey.K), KeyCap("L", key = KeyboardKey.L),
-        KeyCap(";", ":", KeyboardKey.SEMICOLON), KeyCap("'", "\"", KeyboardKey.APOSTROPHE),
+        KeyCap("a", "A", key = KeyboardKey.A), KeyCap("s", "S", key = KeyboardKey.S), KeyCap("d", "D", key = KeyboardKey.D),
+        KeyCap("f", "F", key = KeyboardKey.F), KeyCap("g", "G", key = KeyboardKey.G), KeyCap("h", "H", key = KeyboardKey.H),
+        KeyCap("j", "J", key = KeyboardKey.J), KeyCap("k", "K", key = KeyboardKey.K), KeyCap("l", "L", key = KeyboardKey.L),
+        KeyCap(";", ":", key = KeyboardKey.SEMICOLON), KeyCap("'", "\"", key = KeyboardKey.APOSTROPHE),
         KeyCap("↵ Enter", key = KeyboardKey.ENTER, weight = 2.25f, accent = true),
     ),
     listOf(
         KeyCap("⇧ Shift", key = KeyboardKey.LEFT_SHIFT, weight = 2.2f, accent = true),
-        KeyCap("Z", key = KeyboardKey.Z), KeyCap("X", key = KeyboardKey.X), KeyCap("C", key = KeyboardKey.C),
-        KeyCap("V", key = KeyboardKey.V), KeyCap("B", key = KeyboardKey.B), KeyCap("N", key = KeyboardKey.N),
-        KeyCap("M", key = KeyboardKey.M),
-        KeyCap(",", "<", KeyboardKey.COMMA), KeyCap(".", ">", KeyboardKey.PERIOD),
-        KeyCap("/", "?", KeyboardKey.SLASH),
+        KeyCap("z", "Z", key = KeyboardKey.Z), KeyCap("x", "X", key = KeyboardKey.X), KeyCap("c", "C", key = KeyboardKey.C),
+        KeyCap("v", "V", key = KeyboardKey.V), KeyCap("b", "B", key = KeyboardKey.B), KeyCap("n", "N", key = KeyboardKey.N),
+        KeyCap("m", "M", key = KeyboardKey.M),
+        KeyCap(",", "<", key = KeyboardKey.COMMA), KeyCap(".", ">", key = KeyboardKey.PERIOD),
+        KeyCap("/", "?", key = KeyboardKey.SLASH),
         KeyCap("⇧ Shift", key = KeyboardKey.RIGHT_SHIFT, weight = 2.8f, accent = true),
     ),
     listOf(
@@ -797,39 +1051,48 @@ private fun azertyRows(): List<List<KeyCap>> = listOf(
     ),
     listOf(
         KeyCap("²", key = KeyboardKey.GRAVE),
-        KeyCap("&", "1", KeyboardKey.DIGIT_1), KeyCap("é", "2", KeyboardKey.DIGIT_2),
-        KeyCap("\"", "3", KeyboardKey.DIGIT_3), KeyCap("'", "4", KeyboardKey.DIGIT_4),
-        KeyCap("(", "5", KeyboardKey.DIGIT_5), KeyCap("-", "6", KeyboardKey.DIGIT_6),
-        KeyCap("è", "7", KeyboardKey.DIGIT_7), KeyCap("_", "8", KeyboardKey.DIGIT_8),
-        KeyCap("ç", "9", KeyboardKey.DIGIT_9), KeyCap("à", "0", KeyboardKey.DIGIT_0),
-        KeyCap(")", "°", KeyboardKey.MINUS), KeyCap("=", "+", KeyboardKey.EQUAL),
+        KeyCap("&", "1", key = KeyboardKey.DIGIT_1),
+        KeyCap("é", "2", "~", KeyboardKey.DIGIT_2),
+        KeyCap("\"", "3", "#", KeyboardKey.DIGIT_3),
+        KeyCap("'", "4", "{", KeyboardKey.DIGIT_4),
+        KeyCap("(", "5", "[", KeyboardKey.DIGIT_5),
+        KeyCap("-", "6", "|", KeyboardKey.DIGIT_6),
+        KeyCap("è", "7", "`", KeyboardKey.DIGIT_7),
+        KeyCap("_", "8", "\\", KeyboardKey.DIGIT_8),
+        KeyCap("ç", "9", "^", KeyboardKey.DIGIT_9),
+        KeyCap("à", "0", "@", KeyboardKey.DIGIT_0),
+        KeyCap(")", "°", "]", KeyboardKey.MINUS),
+        KeyCap("=", "+", "}", KeyboardKey.EQUAL),
         KeyCap("⊗ Retour", key = KeyboardKey.BACKSPACE, weight = 2.0f),
     ),
     listOf(
         KeyCap("Tab ⇥", key = KeyboardKey.TAB, weight = 1.45f),
-        KeyCap("A", key = KeyboardKey.Q), KeyCap("Z", key = KeyboardKey.W), KeyCap("E", key = KeyboardKey.E),
-        KeyCap("R", key = KeyboardKey.R), KeyCap("T", key = KeyboardKey.T), KeyCap("Y", key = KeyboardKey.Y),
-        KeyCap("U", key = KeyboardKey.U), KeyCap("I", key = KeyboardKey.I), KeyCap("O", key = KeyboardKey.O),
-        KeyCap("P", key = KeyboardKey.P),
-        KeyCap("^", "¨", KeyboardKey.LEFT_BRACKET), KeyCap("$", "£", KeyboardKey.RIGHT_BRACKET),
+        KeyCap("a", "A", key = KeyboardKey.Q), KeyCap("z", "Z", key = KeyboardKey.W),
+        KeyCap("e", "E", "€", KeyboardKey.E),
+        KeyCap("r", "R", key = KeyboardKey.R), KeyCap("t", "T", key = KeyboardKey.T), KeyCap("y", "Y", key = KeyboardKey.Y),
+        KeyCap("u", "U", key = KeyboardKey.U), KeyCap("i", "I", key = KeyboardKey.I), KeyCap("o", "O", key = KeyboardKey.O),
+        KeyCap("p", "P", key = KeyboardKey.P),
+        KeyCap("^", "¨", key = KeyboardKey.LEFT_BRACKET),
+        KeyCap("$", "£", "¤", KeyboardKey.RIGHT_BRACKET),
         KeyCap("↵ Entrée", key = KeyboardKey.ENTER, weight = 1.55f, accent = true),
     ),
     listOf(
         KeyCap("Verr Maj", key = KeyboardKey.CAPS_LOCK, weight = 1.75f),
-        KeyCap("Q", key = KeyboardKey.A), KeyCap("S", key = KeyboardKey.S), KeyCap("D", key = KeyboardKey.D),
-        KeyCap("F", key = KeyboardKey.F), KeyCap("G", key = KeyboardKey.G), KeyCap("H", key = KeyboardKey.H),
-        KeyCap("J", key = KeyboardKey.J), KeyCap("K", key = KeyboardKey.K), KeyCap("L", key = KeyboardKey.L),
-        KeyCap("M", key = KeyboardKey.SEMICOLON), KeyCap("ù", "%", KeyboardKey.APOSTROPHE),
-        KeyCap("*", "µ", KeyboardKey.BACKSLASH, weight = 1.25f),
+        KeyCap("q", "Q", key = KeyboardKey.A), KeyCap("s", "S", key = KeyboardKey.S), KeyCap("d", "D", key = KeyboardKey.D),
+        KeyCap("f", "F", key = KeyboardKey.F), KeyCap("g", "G", key = KeyboardKey.G), KeyCap("h", "H", key = KeyboardKey.H),
+        KeyCap("j", "J", key = KeyboardKey.J), KeyCap("k", "K", key = KeyboardKey.K), KeyCap("l", "L", key = KeyboardKey.L),
+        KeyCap("m", "M", key = KeyboardKey.SEMICOLON),
+        KeyCap("ù", "%", key = KeyboardKey.APOSTROPHE),
+        KeyCap("*", "µ", key = KeyboardKey.BACKSLASH, weight = 1.25f),
         KeyCap("↵", key = KeyboardKey.ENTER, weight = 1.0f, accent = true),
     ),
     listOf(
         KeyCap("⇧ Shift", key = KeyboardKey.LEFT_SHIFT, weight = 1.55f, accent = true),
-        KeyCap("<", ">", KeyboardKey.NON_US_BACKSLASH),
-        KeyCap("W", key = KeyboardKey.Z), KeyCap("X", key = KeyboardKey.X), KeyCap("C", key = KeyboardKey.C),
-        KeyCap("V", key = KeyboardKey.V), KeyCap("B", key = KeyboardKey.B), KeyCap("N", key = KeyboardKey.N),
-        KeyCap(",", "?", KeyboardKey.M), KeyCap(";", ".", KeyboardKey.COMMA),
-        KeyCap(":", "/", KeyboardKey.PERIOD), KeyCap("!", "§", KeyboardKey.SLASH),
+        KeyCap("<", ">", key = KeyboardKey.NON_US_BACKSLASH),
+        KeyCap("w", "W", key = KeyboardKey.Z), KeyCap("x", "X", key = KeyboardKey.X), KeyCap("c", "C", key = KeyboardKey.C),
+        KeyCap("v", "V", key = KeyboardKey.V), KeyCap("b", "B", key = KeyboardKey.B), KeyCap("n", "N", key = KeyboardKey.N),
+        KeyCap(",", "?", key = KeyboardKey.M), KeyCap(";", ".", key = KeyboardKey.COMMA),
+        KeyCap(":", "/", key = KeyboardKey.PERIOD), KeyCap("!", "§", key = KeyboardKey.SLASH),
         KeyCap("⇧ Shift", key = KeyboardKey.RIGHT_SHIFT, weight = 2.45f, accent = true),
     ),
     listOf(
