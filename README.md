@@ -40,7 +40,7 @@
 
 ---
 
-## 🧩 Compatibilité
+## 🧩 Compatibilité cible
 
 | Périphérique | 🔵 Bluetooth | 📶 Wi-Fi (UDP) | 🔌 USB (partage de connexion) |
 |---|:---:|:---:|:---:|
@@ -50,6 +50,8 @@
 | 🎮 PS4 | ✅ RFCOMM | ✅ | ✅ |
 | 🎮 PS5 | ✅ RFCOMM | ✅ | ✅ |
 | 🎮 PS3 | ❌ | ❌ | ❌ |
+
+> **État réel du compagnon Windows :** UDP `45800`, appairage J-PAKE, AES-256-GCM et injection `SendInput` clavier/souris sont implémentés. Le compagnon refuse les manettes avec `DRIVER_MISSING` : aucun pilote de manette virtuelle n'est intégré. RFCOMM côté Windows et les essais avec un téléphone réel restent à faire ; les coches ci-dessus décrivent la cible, pas une validation matérielle.
 
 - **HID direct** : sans compagnon. Le téléphone doit prendre en charge le profil HID Device.
 - **RFCOMM, Wi-Fi, USB** : le compagnon est obligatoire.
@@ -443,9 +445,9 @@ flowchart LR
 
 ## 🚀 Démarrage
 
-> Le socle Gradle Android et les premiers contrats `connection` sont en place. Le compagnon Windows et les transports restent à implémenter.
+> Le compagnon Windows accepte actuellement les sessions RRR v1 en UDP. L'interopérabilité avec un téléphone réel et RFCOMM Windows ne sont pas encore validés.
 
-**Prérequis :** Android Studio, un téléphone Android 9 ou plus, le SDK .NET, Windows 10 ou 11, VIIPER et usbip-win2 pour les manettes.
+**Prérequis :** Android Studio, un téléphone Android 9 ou plus, .NET 10 et Windows 10 ou 11. Les manettes nécessitent encore un pilote/backend virtuel qui n'est pas fourni.
 
 ```bash
 # Application Android
@@ -455,10 +457,12 @@ cd android
 # Tests unitaires Android
 ./gradlew testDebugUnitTest
 
-# Compagnon Windows
-cd windows
-dotnet run --project Rrr.Companion
+# Compagnon Windows — depuis la racine du dépôt
+dotnet run --project windows/Rrr.Companion
+dotnet test windows/Rrr.Companion.Tests
 ```
+
+Le compagnon écoute sur UDP `45800`. Autorisez ce port uniquement sur un réseau privé de confiance si le pare-feu Windows le bloque. Au premier appairage, saisissez dans l'application le code affiché localement par le compagnon (valable 60 secondes). Pour les contrôles clavier/souris, sélectionnez l'adresse IP du PC dans l'application. Les manettes seront refusées tant qu'un backend de pilote n'est pas installé.
 
 Sous PowerShell, utiliser `.\gradlew.bat` à la place de `./gradlew`.
 

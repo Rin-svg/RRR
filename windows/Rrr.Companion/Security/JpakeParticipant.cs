@@ -16,7 +16,7 @@ public enum JpakeRole
 /// J-PAKE elliptique P-256 avec preuves Schnorr RFC 8235, confirmation et dérivation de clés RRR v1.
 /// Les primitives EC, SHA-256, HMAC et HKDF viennent de Bouncy Castle.
 /// </summary>
-public sealed class JpakeParticipant
+public sealed class JpakeParticipant : IDisposable
 {
     internal const string PhoneParticipantId = "RRR-phone-v1";
     internal const string PcParticipantId = "RRR-pc-v1";
@@ -355,6 +355,25 @@ public sealed class JpakeParticipant
         ? _keys
         : throw new RrrProtocolException("keys not confirmed");
 
+    public void Dispose()
+    {
+        Clear(_frame01);
+        Clear(_frame02);
+        Clear(_frame03);
+        if (_keys is not null)
+        {
+            Clear(_keys.SharedSecretX);
+            Clear(_keys.TranscriptHash);
+            Clear(_keys.Prk);
+            Clear(_keys.KeyConfirmKey);
+            Clear(_keys.ConfirmPhone);
+            Clear(_keys.ConfirmPc);
+            Clear(_keys.PairingMaster);
+            Clear(_keys.PhoneToPcKey);
+            Clear(_keys.PcToPhoneKey);
+        }
+    }
+
     private byte[] BuildFrame(byte stage, ulong sequence, byte[] content)
     {
         byte[] payload = CryptoPrimitives.Concat(new byte[] { stage }, content);
@@ -432,6 +451,14 @@ public sealed class JpakeParticipant
         if (_step != expected)
         {
             throw new RrrProtocolException("unexpected step order");
+        }
+    }
+
+    private static void Clear(byte[]? value)
+    {
+        if (value is not null)
+        {
+            CryptographicOperations.ZeroMemory(value);
         }
     }
 }

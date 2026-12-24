@@ -98,7 +98,8 @@ L'application envoie l'état courant au moins toutes les **50 ms**, y compris lo
 - Le récepteur n'accepte qu'un numéro strictement supérieur au dernier numéro accepté dans la direction concernée. Les messages rejoués, dupliqués ou plus anciens sont ignorés ; les trous sont permis pour tolérer la perte UDP.
 - UDP peut perdre, dupliquer ou réordonner les messages. STATE n'est pas retransmis : l'état courant repart au prochain intervalle de 50 ms. HELLO, OPEN et l'étape PAIR en attente sont retransmis après 500 ms, 1 s puis 2 s, avec les mêmes octets ; après trois retransmissions sans réponse, la connexion échoue. Le récepteur traite les doublons exacts de HELLO/OPEN/PAIR de manière idempotente et renvoie la réponse déjà produite.
 - Le téléphone envoie PING chaque seconde ; les STATE périodiques servent de heartbeat. Les messages de contrôle RFCOMM ne sont pas retransmis au niveau protocole, le flux fiable signale la déconnexion.
-- Après **250 ms sans message valide**, le compagnon relâche toutes les touches et boutons, remet la souris à l'état neutre et détruit la session.
+- Avant le premier `STATE` valide après l'appairage, le compagnon laisse **10 s** à l'ouverture et à ses retransmissions UDP (`OPEN` après 500 ms, 1 s et 2 s) ; à l'expiration, il relâche les entrées et détruit la session. Cette fenêtre permet de récupérer un `READY` perdu.
+- Après le premier `STATE` valide, **250 ms sans message valide** font relâcher toutes les touches et boutons, remettre la souris à l'état neutre et détruire la session.
 - Le client Android traite l'absence de PONG correspondant pendant **3,5 s** comme une perte de session : il tente un état neutre et CLOSE, puis se reconnecte avec une nouvelle session et de nouvelles clés (attentes de 500 ms, 1 s et 2 s). Cela ne remplace pas le watchdog de 250 ms du compagnon.
 - Le PC n'injecte aucune entrée avant un OPEN valide et cesse toute injection à la fermeture ou à l'expiration de la session.
 
