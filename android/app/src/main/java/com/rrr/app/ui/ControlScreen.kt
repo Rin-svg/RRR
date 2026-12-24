@@ -1,0 +1,166 @@
+package com.rrr.app.ui
+
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ExperimentalAnimationApi
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.rrr.app.compatibility.Device
+import com.rrr.app.compatibility.Mode
+import com.rrr.app.connection.ConnectionState
+import com.rrr.app.connection.Target
+import com.rrr.app.connection.Transport
+import com.rrr.app.ui.components.NeonBackground
+import com.rrr.app.ui.control.ControlTab
+import com.rrr.app.ui.control.GamepadControl
+import com.rrr.app.ui.control.KeyboardControl
+import com.rrr.app.ui.control.MouseControl
+import kotlinx.coroutines.launch
+
+/**
+ * Full-screen control host switching smoothly between Manette, Clavier, and Souris
+ * with choreographed 200ms FastOutSlowInEasing + scaleIn(0.94f) transitions.
+ */
+@OptIn(ExperimentalAnimationApi::class)
+@Composable
+fun ControlScreen(
+    initialDevice: Device,
+    mode: Mode,
+    target: Target,
+    transport: Transport,
+    latencyMs: Double?,
+    onDisconnect: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val sender = remember(transport) { ControlSender(transport, scope) }
+    LaunchedEffect(sender) { sender.resendLoop() }
+    val connectionState by transport.state.collectAsState()
+    val connected = connectionState is ConnectionState.Connected
+
+    var activeTab by remember { mutableStateOf(initialDevice.toControlTab()) }
+    val gamepadDevice = remember {
+        if (initialDevice == Device.XBOX || initialDevice == Device.PS4 || initialDevice == Device.PS5) initialDevice else Device.XBOX
+    }
+
+    val handleDisconnect: () -> Unit = {
+        scope.launch {
+            transport.disconnect()
+            onDisconnect()
+        }
+    }
+
+    LockLandscape()
+
+    NeonBackground {
+        AnimatedContent(
+            targetState = activeTab,
+            transitionSpec = {
+                val forward = targetState.ordinal >= initialState.ordinal
+                val enter = fadeIn(tween(200, easing = FastOutSlowInEasing)) +
+                    scaleIn(initialScale = 0.94f, animationSpec = tween(200, easing = FastOutSlowInEasing)) +
+                    slideInHorizontally(tween(200, easing = FastOutSlowInEasing)) { width -> if (forward) width / 18 else -width / 18 }
+                val exit = fadeOut(tween(130, easing = FastOutSlowInEasing)) +
+                    scaleOut(targetScale = 0.96f, animationSpec = tween(130, easing = FastOutSlowInEasing)) +
+                    slideOutHorizontally(tween(130, easing = FastOutSlowInEasing)) { width -> if (forward) -width / 22 else width / 22 }
+                enter togetherWith exit
+            },
+            modifier = Modifier.fillMaxSize(),
+            label = "controlTabs",
+        ) { tab ->
+            when (tab) {
+                ControlTab.GAMEPAD -> GamepadControl(
+                    device = gamepadDevice,
+                    sender = sender,
+                    targetName = target.name,
+                    mode = mode,
+                    latencyMs = latencyMs,
+                    connected = connected,
+                    onOpenKeyboard = { activeTab = ControlTab.KEYBOARD },
+                    onDisconnect = handleDisconnect,
+                    modifier = Modifier.fillMaxSize(),
+                )
+
+                ControlTab.KEYBOARD -> KeyboardControl(
+                    transport = transport,
+                    sender = sender,
+                    targetName = target.name,
+                    mode = mode,
+                    latencyMs = latencyMs,
+                    connected = connected,
+                    onSelectTab = { activeTab = it },
+                    onDisconnect = handleDisconnect,
+                    modifier = Modifier.fillMaxSize(),
+                )
+
+                ControlTab.MOUSE -> MouseControl(
+                    transport = transport,
+                    sender = sender,
+                    targetName = target.name,
+                    mode = mode,
+                    latencyMs = latencyMs,
+                    connected = connected,
+                    onSelectTab = { activeTab = it },
+                    onDisconnect = handleDisconnect,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+    }
+}
+
+private fun Device.toControlTab(): ControlTab = when (this) {
+    Device.KEYBOARD -> ControlTab.KEYBOARD
+    Device.MOUSE -> ControlTab.MOUSE
+    Device.XBOX, Device.PS3, Device.PS4, Device.PS5 -> ControlTab.GAMEPAD
+}
+
+@Composable
+private fun LockLandscape() {
+    val activity = LocalContext.current.findActivity() ?: return
+    val view = LocalView.current
+    DisposableEffect(activity, view) {
+        val previous = activity.requestedOrientation
+        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        val controller = WindowCompat.getInsetsController(activity.window, view)
+        val previousBehavior = controller.systemBarsBehavior
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+            controller.systemBarsBehavior = previousBehavior
+            activity.requestedOrientation = previous
+        }
+    }
+}
+
+tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}

@@ -78,6 +78,10 @@ data class GamepadState(
     val rightTrigger: Int,
 ) : InputState
 
+interface PcDiscovery {
+    suspend fun findTargets(): List<Target>
+}
+
 interface Transport {
     val state: StateFlow<ConnectionState>
 

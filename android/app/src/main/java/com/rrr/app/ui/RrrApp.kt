@@ -1,0 +1,225 @@
+package com.rrr.app.ui
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ExperimentalAnimationApi
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import com.rrr.app.compatibility.CompatibilityMatrix
+import com.rrr.app.compatibility.CompatibilityResult
+import com.rrr.app.compatibility.Device
+import com.rrr.app.compatibility.Mode
+import com.rrr.app.connection.PcDiscovery
+import com.rrr.app.connection.PlaceholderPcDiscovery
+import com.rrr.app.connection.PlaceholderTransport
+import com.rrr.app.connection.Target
+import com.rrr.app.connection.Transport
+import com.rrr.app.ui.components.NeonBackground
+import com.rrr.app.ui.screens.ConnectingScreen
+import com.rrr.app.ui.screens.DeviceSelectScreen
+import com.rrr.app.ui.screens.ModeSelectScreen
+import com.rrr.app.ui.screens.TargetSelectScreen
+import com.rrr.app.ui.theme.RrrCyan
+import com.rrr.app.ui.theme.RrrSurface
+import com.rrr.app.ui.theme.RrrText
+import com.rrr.app.ui.theme.RrrTextDim
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalAnimationApi::class)
+@Composable
+fun RrrApp(
+    checker: CompatibilityMatrix = remember { CompatibilityMatrix() },
+    transport: Transport = remember { PlaceholderTransport() },
+    discovery: PcDiscovery = remember { PlaceholderPcDiscovery() },
+) {
+    val context = LocalContext.current
+    val capabilities = remember { PhoneCapabilitiesDetector.detect(context) }
+    val scope = rememberCoroutineScope()
+
+    var route by remember { mutableStateOf<Route>(Route.DeviceSelect) }
+    var incompatibility by remember { mutableStateOf<CompatibilityResult.Incompatible?>(null) }
+    var activeSessionTransport by remember { mutableStateOf<Transport>(transport) }
+    var pendingConnect by remember { mutableStateOf<Triple<Device, Mode, Target>?>(null) }
+    val latencyMs: Double? = null
+
+    fun closeOwnedTransportIfNeeded(old: Transport) {
+        if (old !== transport && old is AutoCloseable) {
+            runCatching { old.close() }
+        }
+    }
+
+    fun startSession(device: Device, mode: Mode, target: Target) {
+        val previous = activeSessionTransport
+        val next = TransportProvider.create(context, device, mode, target, transport)
+        activeSessionTransport = next
+        if (previous !== next) {
+            closeOwnedTransportIfNeeded(previous)
+        }
+        route = Route.Connecting(device, mode, target)
+    }
+
+    val btPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) {
+        val pending = pendingConnect ?: return@rememberLauncherForActivityResult
+        pendingConnect = null
+        startSession(pending.first, pending.second, pending.third)
+    }
+
+    fun requestConnect(device: Device, mode: Mode, target: Target) {
+        val needsBtConnect =
+            mode == Mode.BLUETOOTH &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) !=
+                PackageManager.PERMISSION_GRANTED
+        if (needsBtConnect) {
+            pendingConnect = Triple(device, mode, target)
+            btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+            startSession(device, mode, target)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            closeOwnedTransportIfNeeded(activeSessionTransport)
+        }
+    }
+
+    fun goBack() {
+        route = when (val current = route) {
+            Route.DeviceSelect -> Route.DeviceSelect
+            is Route.ModeSelect -> Route.DeviceSelect
+            is Route.TargetSelect -> Route.ModeSelect(current.device)
+            is Route.Connecting -> {
+                scope.launch { activeSessionTransport.disconnect() }
+                Route.TargetSelect(current.device, current.mode)
+            }
+            is Route.Control -> {
+                scope.launch { activeSessionTransport.disconnect() }
+                closeOwnedTransportIfNeeded(activeSessionTransport)
+                activeSessionTransport = transport
+                Route.DeviceSelect
+            }
+        }
+    }
+
+    BackHandler(enabled = route != Route.DeviceSelect) { goBack() }
+
+    NeonBackground {
+        AnimatedContent(
+            targetState = route,
+            transitionSpec = {
+                (fadeIn(tween(160)) + slideInHorizontally(tween(190)) { it / 16 }) togetherWith fadeOut(tween(110))
+            },
+            modifier = Modifier.fillMaxSize(),
+            label = "routes",
+        ) { current ->
+            when (current) {
+                Route.DeviceSelect -> DeviceSelectScreen(
+                    capabilities = capabilities,
+                    onSelect = { device -> route = Route.ModeSelect(device) },
+                )
+
+                is Route.ModeSelect -> ModeSelectScreen(
+                    device = current.device,
+                    capabilities = capabilities,
+                    checker = checker,
+                    onBack = { route = Route.DeviceSelect },
+                    onContinue = { mode -> route = Route.TargetSelect(current.device, mode) },
+                )
+
+                is Route.TargetSelect -> TargetSelectScreen(
+                    device = current.device,
+                    mode = current.mode,
+                    discovery = discovery,
+                    onBack = { route = Route.ModeSelect(current.device) },
+                    onSelect = { target ->
+                        when (val result = checker.check(current.device, current.mode, capabilities)) {
+                            CompatibilityResult.Compatible -> requestConnect(current.device, current.mode, target)
+                            is CompatibilityResult.Incompatible -> incompatibility = result
+                        }
+                    },
+                )
+
+                is Route.Connecting -> ConnectingScreen(
+                    device = current.device,
+                    mode = current.mode,
+                    target = current.target,
+                    transport = activeSessionTransport,
+                    onBack = {
+                        scope.launch { activeSessionTransport.disconnect() }
+                        closeOwnedTransportIfNeeded(activeSessionTransport)
+                        activeSessionTransport = transport
+                        route = Route.TargetSelect(current.device, current.mode)
+                    },
+                    onConnected = { route = Route.Control(current.device, current.mode, current.target) },
+                )
+
+                is Route.Control -> ControlScreen(
+                    initialDevice = current.device,
+                    mode = current.mode,
+                    target = current.target,
+                    transport = activeSessionTransport,
+                    latencyMs = latencyMs,
+                    onDisconnect = {
+                        scope.launch {
+                            activeSessionTransport.disconnect()
+                            closeOwnedTransportIfNeeded(activeSessionTransport)
+                            activeSessionTransport = transport
+                            route = Route.DeviceSelect
+                        }
+                    },
+                )
+            }
+        }
+
+        incompatibility?.let { result ->
+            AlertDialog(
+                onDismissRequest = {
+                    incompatibility = null
+                    (route as? Route.TargetSelect)?.let { route = Route.ModeSelect(it.device) }
+                },
+                containerColor = RrrSurface,
+                title = {
+                    Text(text = "Connexion impossible", color = RrrText, fontWeight = FontWeight.Bold)
+                },
+                text = {
+                    Text(text = result.message, color = RrrTextDim, fontSize = 14.sp)
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        incompatibility = null
+                        (route as? Route.TargetSelect)?.let { route = Route.ModeSelect(it.device) }
+                    }) {
+                        Text(text = "Choisir un autre mode", color = RrrCyan, fontWeight = FontWeight.SemiBold)
+                    }
+                },
+            )
+        }
+    }
+}
