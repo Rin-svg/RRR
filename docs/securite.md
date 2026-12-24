@@ -41,6 +41,8 @@ Le type RRR `PAIR` transporte un octet `stage`, suivi d'un contenu de taille fix
 
 Les identifiants de participant, utilisés par les preuves J-PAKE, sont les chaînes UTF-8 constantes `RRR-phone-v1` et `RRR-pc-v1`. Ils sont liés aux rôles et ne sont pas fournis par le pair.
 
+Le profil v1 est celui de `ECJPAKEParticipant` de Bouncy Castle 1.80 avec SHA-256. Les points transmis sur le réseau restent SEC1 non compressés, mais le défi Schnorr est calculé par la bibliothèque sur les encodages SEC1 compressés : `len4be(Gc)||Gc||len4be(Vc)||Vc||len4be(Dc)||Dc||len4be(UserID)||UserID`, où chaque point compressé fait 33 octets. L'encodage du défi est distinct de celui des points PAIR sur le fil et ne doit pas être substitué. Après SHA-256, l'entier est lu comme un entier signé big-endian Java, puis réduit modulo `n`, conformément à Bouncy Castle.
+
 | Stage | Sens | Contenu après l'octet `stage` |
 |---:|---|---|
 | `0x01` | Téléphone → PC | `G1, V1, r1, G2, V2, r2` (324 octets) |
@@ -51,7 +53,7 @@ Les identifiants de participant, utilisés par les preuves J-PAKE, sont les cha�
 
 `G1` à `G4`, `A` et `B` sont les points J-PAKE ; chaque `V` et `r` forme la preuve Schnorr associée, dans l'ordre spécifié par RFC 8236. Toute taille incorrecte, valeur hors plage, point à l'infini, point hors courbe, preuve invalide ou stage reçu dans le mauvais ordre fait échouer et détruire la négociation. Les retransmissions UDP exactes reprennent le même stage, numéro de séquence et octets ; un doublon exact reçoit la réponse mise en cache, mais un contenu différent pour un stage déjà traité termine l'échange.
 
-Le secret fourni à J-PAKE est converti en scalaire non nul ainsi : `s = 1 + (OS2IP(SHA-256(secret)) mod (n - 1))`, où `n` est l'ordre du générateur P-256 et OS2IP interprète les octets comme un entier non signé big-endian. Pour le premier appairage, `secret` est le code ASCII à six chiffres ; pour les connexions suivantes, c'est le secret d'appairage de 32 octets.
+Le mot de passe fourni à `ECJPAKEParticipant` est converti en scalaire ainsi : `s = OS2IP(UTF8(password)) mod n`, où `n` est l'ordre du générateur P-256 ; une valeur nulle est refusée. Pour le premier appairage, `password` est le code ASCII à six chiffres. Pour les connexions suivantes, le secret d'appairage de 32 octets est représenté par ses 64 caractères hexadécimaux minuscules ASCII avant d'être fourni à la bibliothèque ; les octets binaires du secret ne sont jamais convertis directement en `char[]`.
 
 ## 5. Confirmation, dérivation et chiffrement
 
