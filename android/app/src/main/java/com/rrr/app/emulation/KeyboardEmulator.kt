@@ -29,7 +29,7 @@ enum class KeyboardKey(val usage: Int, val modifierBit: Int = 0) {
     BACKSLASH(0x31), SEMICOLON(0x33), APOSTROPHE(0x34), GRAVE(0x35),
     COMMA(0x36), PERIOD(0x37), SLASH(0x38), CAPS_LOCK(0x39),
 
-    DELETE(0x4C),
+    INSERT(0x49), HOME(0x4A), PAGE_UP(0x4B), DELETE(0x4C), END(0x4D), PAGE_DOWN(0x4E),
     PRINT_SCREEN(0x46),
     NON_US_BACKSLASH(0x64),
     FN(0, 0),

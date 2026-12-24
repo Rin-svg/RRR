@@ -5,18 +5,24 @@ import com.rrr.app.connection.GamepadState
 import com.rrr.app.connection.InputState as ConnectionInputState
 import com.rrr.app.connection.KeyboardState
 import com.rrr.app.connection.MouseState
+import com.rrr.app.connection.PlaceholderTransport
 import com.rrr.app.connection.Transport
 import com.rrr.app.emulation.GamepadButton
 import com.rrr.app.emulation.InputState as EmulationInputState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
  * Envoie chaque changement d'état au transport, et renvoie le dernier état complet
  * toutes les 50 ms (protocole RRR : STATE toutes les 50 ms, watchdog 250 ms côté PC).
+ *
+ * Expose [isDemoMode] et [txCount] pour afficher un retour d'état réel à l'écran.
  */
 @Stable
 class ControlSender(
@@ -24,9 +30,14 @@ class ControlSender(
     private val scope: CoroutineScope,
 ) {
     private var latest: EmulationInputState? = null
+    private val _txCount = MutableStateFlow(0L)
+    val txCount: StateFlow<Long> = _txCount.asStateFlow()
+
+    val isDemoMode: Boolean = transport is PlaceholderTransport
 
     fun submit(state: EmulationInputState) {
         latest = state
+        _txCount.value = _txCount.value + 1L
         scope.launch { transport.send(toConnection(state)) }
     }
 
