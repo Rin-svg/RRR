@@ -8,6 +8,8 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.PipedInputStream
+import java.io.PipedOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -57,7 +59,43 @@ class RrrHelloClientTest {
                     "0123456789abcdeffedcba9876543210".decodeHex().toList(),
                     response.serverNonce.toList(),
                 )
+                val transcriptFrames = response.transcriptFrames()
+                assertEquals(hello.toList(), transcriptFrames[0].toList())
+                assertEquals(helloAck.toList(), transcriptFrames[1].toList())
             }
+        }
+    }
+
+    @Test
+    fun sendsHelloOverPreconnectedRfcommWithoutDatagramRetransmission() = runBlocking {
+        val pairingId = "00112233445566778899aabbccddeeff".decodeHex()
+        val clientNonce = "ffeeddccbbaa99887766554433221100".decodeHex()
+        val hello = vector("hello-new-pairing-udp").getString("messageHex").decodeHex()
+        val helloAck = vector("hello-ack-known-pairing").getString("messageHex").decodeHex()
+        val clientToServerInput = PipedInputStream(4096)
+        val clientToServerOutput = PipedOutputStream(clientToServerInput)
+        val serverToClientInput = PipedInputStream(4096)
+        val serverToClientOutput = PipedOutputStream(serverToClientInput)
+        val client = RfcommStreamChannel(serverToClientInput, clientToServerOutput)
+        val server = RfcommStreamChannel(clientToServerInput, serverToClientOutput)
+        val serverJob = async(Dispatchers.IO) {
+            val request = server.receive()
+            assertEquals(hello.toList(), RrrFrameCodec.encodeUdp(request).toList())
+            server.send(RrrFrameCodec.decodeUdp(helloAck))
+        }
+
+        try {
+            val response = RrrHelloClient(client, FixedSecureRandom(clientNonce))
+                .begin(pairingId)
+            serverJob.await()
+
+            assertEquals(0x11223344L, response.sessionId)
+            val transcriptFrames = response.transcriptFrames()
+            assertEquals(hello.toList(), transcriptFrames[0].toList())
+            assertEquals(helloAck.toList(), transcriptFrames[1].toList())
+        } finally {
+            client.close()
+            server.close()
         }
     }
 

@@ -13,10 +13,15 @@ data class RrrHelloAck(
     val version: Int,
     val pairingKnown: Boolean,
     val serverNonce: ByteArray,
-)
+    private val encodedHelloFrame: ByteArray,
+    private val encodedHelloAckFrame: ByteArray,
+) {
+    fun transcriptFrames(): List<ByteArray> =
+        listOf(encodedHelloFrame.copyOf(), encodedHelloAckFrame.copyOf())
+}
 
 class RrrHelloClient(
-    private val channel: UdpDatagramChannel,
+    private val channel: RrrFrameChannel,
     private val secureRandom: SecureRandom = SecureRandom(),
 ) {
     suspend fun begin(
@@ -24,8 +29,14 @@ class RrrHelloClient(
         pairingId: ByteArray,
         port: Int = UdpDatagramChannel.DEFAULT_PORT,
     ): RrrHelloAck {
+        val udpChannel = channel as? UdpDatagramChannel
+            ?: throw IllegalStateException("Target-based HELLO is available only for UDP channels")
+        udpChannel.connect(target, port)
+        return begin(pairingId)
+    }
+
+    suspend fun begin(pairingId: ByteArray): RrrHelloAck {
         require(pairingId.size == PAIRING_ID_SIZE) { "Pairing ID must be 16 bytes" }
-        channel.connect(target, port)
 
         val clientNonce = ByteArray(NONCE_SIZE).also(secureRandom::nextBytes)
         val hello = RrrFrame(
@@ -40,19 +51,25 @@ class RrrHelloClient(
                 .put(clientNonce)
                 .array(),
         )
+        val encodedHello = RrrFrameCodec.encodeUdp(hello)
         channel.send(hello)
 
-        RETRY_DELAYS_MILLIS.forEach { timeoutMillis ->
+        val retryDelays = if (channel.supportsDatagramRetransmission) {
+            RETRY_DELAYS_MILLIS
+        } else {
+            emptyList()
+        }
+        retryDelays.forEach { timeoutMillis ->
             val reply = tryReceive(timeoutMillis)
             if (reply != null) {
-                return parseReply(reply)
+                return parseReply(reply, encodedHello)
             }
             channel.send(hello)
         }
 
         val finalReply = tryReceive(FINAL_REPLY_TIMEOUT_MILLIS)
             ?: throw SocketTimeoutException("RRR companion did not answer HELLO")
-        return parseReply(finalReply)
+        return parseReply(finalReply, encodedHello)
     }
 
     fun newPairingId(): ByteArray = ByteArray(PAIRING_ID_SIZE).also(secureRandom::nextBytes)
@@ -65,7 +82,7 @@ class RrrHelloClient(
         throw exception
     }
 
-    private fun parseReply(frame: RrrFrame): RrrHelloAck {
+    private fun parseReply(frame: RrrFrame, encodedHello: ByteArray): RrrHelloAck {
         if (frame.type != RrrMessageType.HELLO_ACK) {
             throw RrrProtocolException("Expected HELLO_ACK from RRR companion")
         }
@@ -86,6 +103,8 @@ class RrrHelloClient(
             version = version,
             pairingKnown = pairingState == PAIRING_KNOWN,
             serverNonce = serverNonce,
+            encodedHelloFrame = encodedHello.copyOf(),
+            encodedHelloAckFrame = RrrFrameCodec.encodeUdp(frame),
         )
     }
 

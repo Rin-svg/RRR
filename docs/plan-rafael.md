@@ -14,7 +14,7 @@ Le vecteur `test-vectors/jpake-v1.json` suit maintenant les encodages de preuve 
 ## Android — Connexion et sécurité
 
 - [x] Créer le socle Android et le module `connection` avec les contrats typés de transport, session, cible, états et erreurs.
-- [ ] Implémenter le cycle de vie, les états, la reconnexion, les timeouts et la libération de toutes les entrées. Le transport de session Android fournit heartbeat, reconnexion sur nouvelle session, timeout et tentative de libération. Le pont UI accepte maintenant le code à six chiffres pour un transport qui demande l'appairage ; le provider utilise encore le transport de démonstration tant que la factory sécurisée n'est pas validée.
+- [ ] Implémenter le cycle de vie, les états, la reconnexion, les timeouts et la libération de toutes les entrées. Le transport de session Android fournit heartbeat, reconnexion sur nouvelle session, timeout et tentative de libération. HELLO fonctionne désormais sur un canal RRR préconnecté, conserve les octets exacts pour le transcript et ne retransmet que sur UDP. Le pont UI accepte le code à six chiffres pour un transport qui demande l'appairage ; le provider utilise encore le transport de démonstration tant que la factory sécurisée n'est pas validée.
 - [ ] Implémenter UDP pour Wi-Fi et partage USB, puis valider les vecteurs et les pertes de paquets. Le gestionnaire Android chiffre OPEN/READY/STATE/PING/PONG/CLOSE et des tests loopback couvrent pertes et reconnexion ; la factory HELLO/PAIR et l'intégration Windows restent à faire.
 - [ ] Implémenter l'appairage, J-PAKE, AES-GCM, le stockage protégé et les tests négatifs. Le stockage peut maintenant associer atomiquement un Pairing ID et son secret à l'adresse de la cible (adresse hachée pour la clé locale). **Bloqué** sur le décodage PAIR avec Bouncy Castle 1.80 ; voir la décision requise ci-dessus. Ne pas remplacer l'API manquante par une preuve cryptographique maison.
 - [ ] Implémenter RFCOMM et le transport HID Device direct, avec détection de compatibilité et tests. L'UUID partagé choisi est `29bfd374-9d37-44da-958b-1d2f9bd5b7ea` ; essais matériels encore requis.
@@ -23,6 +23,7 @@ Le vecteur `test-vectors/jpake-v1.json` suit maintenant les encodages de preuve 
 
 - [x] Rejouer les tests loopback de perte UDP, PONG invalide/réjoué, épuisement/annulation de reconnexion et relâchement des états clavier, souris et manette après chaque changement de session.
 - [x] Rejouer la session RFCOMM en boucle locale : OPEN/READY, STATE/PING/PONG, absence de retransmission des contrôles, délai de lecture et relâchement des trois types d'entrée.
+- [x] Émettre HELLO sur UDP et un flux RFCOMM préconnecté ; vérifier les octets partagés et conserver les trames HELLO/HELLO_ACK pour le transcript.
 - [ ] Sur un appareil réel avec le compagnon correspondant, vérifier l'autorisation Bluetooth refusée/révoquée, connexion HID et RFCOMM avec l'UUID commun, maintien d'une touche/bouton puis coupure brutale, relâchement côté PC en moins de 250 ms, reconnexion avec nouvelles clés et absence de réutilisation d'entrées de l'ancienne session.
 - [ ] Répéter les scénarios sur Wi-Fi et partage USB : perte, doublons et réordonnancement UDP, heartbeat expiré, nouvel OPEN et reprise après reconnexion.
 
