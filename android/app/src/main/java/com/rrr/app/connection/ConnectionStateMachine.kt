@@ -29,6 +29,7 @@ class ConnectionStateMachine {
                 next == ConnectionState.Disconnected ||
                 next is ConnectionState.Error
         ConnectionState.Pairing ->
+                next == ConnectionState.Connecting ||
             next == ConnectionState.Connected ||
                 next == ConnectionState.Disconnected ||
                 next is ConnectionState.Error

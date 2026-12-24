@@ -4,17 +4,22 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import com.rrr.app.connection.Target
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.security.KeyStore
+import java.security.MessageDigest
+import java.util.Locale
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 interface PairingSecretStore {
+    fun pairingIdFor(target: Target): ByteArray?
     fun load(pairingId: ByteArray): ByteArray?
     fun save(pairingId: ByteArray, secret: ByteArray)
+    fun saveForTarget(target: Target, pairingId: ByteArray, secret: ByteArray)
     fun remove(pairingId: ByteArray)
 }
 
@@ -23,6 +28,17 @@ class AndroidPairingSecretStore(context: Context) : PairingSecretStore {
         PREFERENCES_NAME,
         Context.MODE_PRIVATE,
     )
+
+    @Synchronized
+    override fun pairingIdFor(target: Target): ByteArray? {
+        val encoded = preferences.getString(targetPreferenceKey(target), null) ?: return null
+        if (encoded.length != PAIRING_ID_SIZE * 2 || encoded.any { it.digitToIntOrNull(16) == null }) {
+            throw IllegalStateException("Stored pairing ID has an invalid format")
+        }
+        return ByteArray(PAIRING_ID_SIZE) { index ->
+            encoded.substring(index * 2, index * 2 + 2).toInt(16).toByte()
+        }
+    }
 
     @Synchronized
     override fun load(pairingId: ByteArray): ByteArray? {
@@ -52,10 +68,45 @@ class AndroidPairingSecretStore(context: Context) : PairingSecretStore {
     @Synchronized
     override fun save(pairingId: ByteArray, secret: ByteArray) {
         requirePairingId(pairingId)
+        val envelope = encryptSecret(pairingId, secret)
+        if (!preferences.edit().putString(preferenceKey(pairingId), envelope).commit()) {
+            throw IOException("Could not persist the pairing secret")
+        }
+    }
+
+    @Synchronized
+    override fun saveForTarget(target: Target, pairingId: ByteArray, secret: ByteArray) {
+        requirePairingId(pairingId)
+        val envelope = encryptSecret(pairingId, secret)
+        val pairingIdHex = pairingId.toHex()
+        if (
+            !preferences.edit()
+                .putString(preferenceKey(pairingId), envelope)
+                .putString(targetPreferenceKey(target), pairingIdHex)
+                .commit()
+        ) {
+            throw IOException("Could not persist the target pairing")
+        }
+    }
+
+    @Synchronized
+    override fun remove(pairingId: ByteArray) {
+        requirePairingId(pairingId)
+        val pairingIdHex = pairingId.toHex()
+        val editor = preferences.edit().remove(preferenceKey(pairingId))
+        preferences.all
+            .filter { (key, value) -> key.startsWith(TARGET_PREFIX) && value == pairingIdHex }
+            .keys
+            .forEach(editor::remove)
+        if (!editor.commit()) {
+            throw IOException("Could not remove the pairing secret")
+        }
+    }
+
+    private fun encryptSecret(pairingId: ByteArray, secret: ByteArray): String {
         require(secret.size == PAIRING_SECRET_SIZE) {
             "Pairing secret must be $PAIRING_SECRET_SIZE bytes"
         }
-
         val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
         cipher.updateAAD(pairingId)
@@ -67,18 +118,7 @@ class AndroidPairingSecretStore(context: Context) : PairingSecretStore {
             .put(iv)
             .put(ciphertext)
             .array()
-        val stored = Base64.encodeToString(envelope, Base64.NO_WRAP)
-        if (!preferences.edit().putString(preferenceKey(pairingId), stored).commit()) {
-            throw IOException("Could not persist the pairing secret")
-        }
-    }
-
-    @Synchronized
-    override fun remove(pairingId: ByteArray) {
-        requirePairingId(pairingId)
-        if (!preferences.edit().remove(preferenceKey(pairingId)).commit()) {
-            throw IOException("Could not remove the pairing secret")
-        }
+        return Base64.encodeToString(envelope, Base64.NO_WRAP)
     }
 
     private fun getOrCreateKey(): SecretKey {
@@ -111,11 +151,23 @@ class AndroidPairingSecretStore(context: Context) : PairingSecretStore {
     private fun preferenceKey(pairingId: ByteArray): String =
         PREFERENCE_PREFIX + pairingId.joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
+    private fun targetPreferenceKey(target: Target): String {
+        val address = target.address.trim().lowercase(Locale.ROOT)
+        require(address.isNotEmpty()) { "Target address must not be empty" }
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(address.toByteArray(Charsets.UTF_8))
+        return TARGET_PREFIX + digest.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+
+    private fun ByteArray.toHex(): String =
+        joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
     companion object {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val CIPHER_TRANSFORMATION = "AES/GCM/NoPadding"
         private const val PREFERENCES_NAME = "rrr_pairings"
         private const val PREFERENCE_PREFIX = "pairing."
+        private const val TARGET_PREFIX = "target."
         private const val KEY_ALIAS = "rrr.pairing.master.v1"
         private const val KEY_SIZE_BITS = 256
         private const val PAIRING_ID_SIZE = 16

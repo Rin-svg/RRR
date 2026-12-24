@@ -34,6 +34,7 @@ import com.rrr.app.compatibility.CompatibilityResult
 import com.rrr.app.compatibility.Device
 import com.rrr.app.compatibility.Mode
 import com.rrr.app.connection.PcDiscovery
+import com.rrr.app.connection.PairingCodeReceiver
 import com.rrr.app.connection.PlaceholderPcDiscovery
 import com.rrr.app.connection.PlaceholderTransport
 import com.rrr.app.connection.Target
@@ -177,6 +178,10 @@ fun RrrApp(
                         activeSessionTransport = transport
                         route = Route.TargetSelect(current.device, current.mode)
                     },
+                    onSubmitPairingCode =
+                        (activeSessionTransport as? PairingCodeReceiver)?.let { receiver ->
+                            receiver::submitPairingCode
+                        },
                     onConnected = { route = Route.Control(current.device, current.mode, current.target) },
                 )
 

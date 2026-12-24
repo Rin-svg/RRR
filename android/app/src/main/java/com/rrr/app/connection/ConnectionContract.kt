@@ -89,3 +89,7 @@ interface Transport {
     suspend fun send(input: InputState)
     suspend fun disconnect()
 }
+
+interface PairingCodeReceiver {
+    fun submitPairingCode(code: String): Boolean
+}

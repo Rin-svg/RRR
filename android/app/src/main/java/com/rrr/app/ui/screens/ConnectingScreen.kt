@@ -47,6 +47,7 @@ import com.rrr.app.ui.theme.RrrRed
 import com.rrr.app.ui.theme.RrrSurface
 import com.rrr.app.ui.theme.RrrText
 import com.rrr.app.ui.theme.RrrTextDim
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 /** Traduit tous les codes d'erreur réseau/protocole de Rafael en messages clairs en français. */
@@ -73,7 +74,7 @@ fun ConnectingScreen(
     transport: Transport,
     onBack: () -> Unit,
     onConnected: () -> Unit,
-    onSubmitPairingCode: ((String) -> Unit)? = null,
+    onSubmitPairingCode: ((String) -> Boolean)? = null,
     modifier: Modifier = Modifier,
 ) {
     var attempt by remember { mutableIntStateOf(0) }
@@ -81,8 +82,21 @@ fun ConnectingScreen(
     var secondsLeft by remember { mutableIntStateOf(60) }
     val state by transport.state.collectAsState()
 
-    LaunchedEffect(attempt) { transport.connect(target) }
+    LaunchedEffect(attempt) {
+        try {
+            transport.connect(target)
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            if (transport.state.value !is ConnectionState.Error) {
+                throw exception
+            }
+        }
+    }
     LaunchedEffect(state) {
+        if (state !is ConnectionState.Pairing) {
+            pairingCode = ""
+        }
         if (state is ConnectionState.Connected) onConnected()
         if (state is ConnectionState.Pairing) {
             secondsLeft = 60
@@ -146,7 +160,7 @@ fun ConnectingScreen(
                 OutlinedTextField(
                     value = pairingCode,
                     onValueChange = { value ->
-                        pairingCode = value.filter { it.isDigit() }.take(6)
+                        pairingCode = value.filter { it in '0'..'9' }.take(6)
                     },
                     label = { Text("Code d'appairage (6 chiffres)") },
                     singleLine = true,
@@ -169,10 +183,12 @@ fun ConnectingScreen(
                         label = "Valider",
                         modifier = Modifier.width(130.dp).height(42.dp),
                         fontSize = 13.sp,
-                        active = pairingCode.length == 6,
+                        active = pairingCode.length == 6 && onSubmitPairingCode != null,
                         onPress = {
                             if (pairingCode.length == 6) {
-                                onSubmitPairingCode?.invoke(pairingCode)
+                                if (onSubmitPairingCode?.invoke(pairingCode) == true) {
+                                    pairingCode = ""
+                                }
                             }
                         },
                     )

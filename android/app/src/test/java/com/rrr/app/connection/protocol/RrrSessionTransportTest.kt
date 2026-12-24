@@ -12,6 +12,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -29,6 +30,60 @@ import java.net.SocketTimeoutException
 import java.util.concurrent.atomic.AtomicInteger
 
 class RrrSessionTransportTest {
+    @Test
+    fun requestsAndAcceptsOnlySixDigitPairingCodes() = runBlocking {
+        val prk = ByteArray(32) { (it + 1).toByte() }
+        val sessionId = 0x111L
+        val channel = PairingPromptChannel(
+            RrrSessionCipher.fromPrk(prk, sessionId, SessionRole.PC),
+        )
+        val submittedCode = CompletableDeferred<String>()
+        val transport = RrrSessionTransport(
+            device = Device.KEYBOARD,
+            sessionFactory = SecureRrrSessionFactory { _, requestPairingCode ->
+                val code = requestPairingCode()
+                try {
+                    submittedCode.complete(code.concatToString())
+                } finally {
+                    code.fill('\u0000')
+                }
+                EstablishedRrrSession(
+                    channel,
+                    RrrSessionCipher.fromPrk(prk, sessionId, SessionRole.PHONE),
+                )
+            },
+            policy = RrrSessionPolicy(
+                openRetryDelaysMillis = emptyList(),
+                openFinalTimeoutMillis = 100,
+                stateIntervalMillis = 1000,
+                pingIntervalMillis = 1000,
+                peerTimeoutMillis = 3500,
+                reconnectDelaysMillis = listOf(20),
+                releaseTimeoutMillis = 100,
+            ),
+        )
+        val connection = async {
+            transport.connect(Target("loopback", "127.0.0.1"))
+        }
+
+        try {
+            withTimeout(1000) {
+                transport.state.first { it == ConnectionState.Pairing }
+            }
+            assertFalse(transport.submitPairingCode("12345"))
+            assertFalse(transport.submitPairingCode("12a456"))
+            assertTrue(transport.submitPairingCode("123456"))
+            connection.await()
+
+            assertEquals("123456", submittedCode.await())
+            assertEquals(ConnectionState.Connected, transport.state.value)
+            transport.disconnect()
+        } finally {
+            transport.close()
+            connection.cancelAndJoin()
+        }
+    }
+
     @Test
     fun retriesIdenticalOpenAndSurvivesDroppedStateDatagram() = runBlocking {
         val loopback = InetAddress.getByName("127.0.0.1")
@@ -102,7 +157,7 @@ class RrrSessionTransportTest {
 
             val transport = RrrSessionTransport(
                 device = Device.KEYBOARD,
-                sessionFactory = SecureRrrSessionFactory { target ->
+                sessionFactory = SecureRrrSessionFactory { target, _ ->
                     val channel = UdpDatagramChannel(receiveTimeoutMillis = 2000)
                     channel.connect(target, server.localPort)
                     EstablishedRrrSession(
@@ -196,7 +251,7 @@ class RrrSessionTransportTest {
 
             val transport = RrrSessionTransport(
                 device = Device.KEYBOARD,
-                sessionFactory = SecureRrrSessionFactory { target ->
+                sessionFactory = SecureRrrSessionFactory { target, _ ->
                     val attempt = establishmentCount.incrementAndGet()
                     val prk = ByteArray(32) { attempt.toByte() }
                     val sessionId = 0x100L + attempt
@@ -270,7 +325,7 @@ class RrrSessionTransportTest {
 
             val transport = RrrSessionTransport(
                 device = Device.KEYBOARD,
-                sessionFactory = SecureRrrSessionFactory { target ->
+                sessionFactory = SecureRrrSessionFactory { target, _ ->
                     if (establishmentCount.incrementAndGet() > 1) {
                         throw IOException("Test companion is unavailable")
                     }
@@ -347,7 +402,7 @@ class RrrSessionTransportTest {
 
             val transport = RrrSessionTransport(
                 device = Device.KEYBOARD,
-                sessionFactory = SecureRrrSessionFactory { target ->
+                sessionFactory = SecureRrrSessionFactory { target, _ ->
                     check(establishmentCount.incrementAndGet() == 1) {
                         "Manual disconnect must cancel the retry"
                     }
@@ -468,7 +523,7 @@ class RrrSessionTransportTest {
         }
         val transport = RrrSessionTransport(
             device = inputCase.device,
-            sessionFactory = SecureRrrSessionFactory {
+            sessionFactory = SecureRrrSessionFactory { _, _ ->
                 assertFalse(phoneChannel.supportsDatagramRetransmission)
                 EstablishedRrrSession(phoneChannel, phoneCipher)
             },
@@ -495,6 +550,36 @@ class RrrSessionTransportTest {
             transport.close()
             pcChannel.close()
             serverJob.cancelAndJoin()
+        }
+    }
+
+    private class PairingPromptChannel(
+        private val cipher: RrrSessionCipher,
+    ) : RrrFrameChannel {
+        private val incoming = Channel<RrrFrame>(Channel.UNLIMITED)
+
+        override val supportsDatagramRetransmission: Boolean = false
+
+        override suspend fun send(frame: RrrFrame) {
+            when (frame.type) {
+                RrrMessageType.OPEN -> {
+                    cipher.open(frame)
+                    incoming.send(cipher.seal(RrrMessageType.READY, byteArrayOf()))
+                }
+                else -> cipher.openIfFresh(frame)
+            }
+        }
+
+        override suspend fun receive(timeoutMillis: Int?): RrrFrame =
+            if (timeoutMillis == null) {
+                incoming.receive()
+            } else {
+                withTimeout(timeoutMillis.toLong()) { incoming.receive() }
+            }
+
+        override fun close() {
+            incoming.close()
+            cipher.close()
         }
     }
 

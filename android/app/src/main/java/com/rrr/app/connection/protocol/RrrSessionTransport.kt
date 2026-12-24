@@ -7,11 +7,13 @@ import com.rrr.app.connection.GamepadState
 import com.rrr.app.connection.InputState
 import com.rrr.app.connection.KeyboardState
 import com.rrr.app.connection.MouseState
+import com.rrr.app.connection.PairingCodeReceiver
 import com.rrr.app.connection.RrrError
 import com.rrr.app.connection.RrrErrorCode
 import com.rrr.app.connection.Target
 import com.rrr.app.connection.Transport
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -41,7 +43,10 @@ import java.util.concurrent.atomic.AtomicReference
  * The implementation must not reuse a session ID, PRK, or cipher after reconnecting.
  */
 fun interface SecureRrrSessionFactory {
-    suspend fun establish(target: Target): EstablishedRrrSession
+    suspend fun establish(
+        target: Target,
+        requestPairingCode: suspend () -> CharArray,
+    ): EstablishedRrrSession
 }
 
 data class EstablishedRrrSession(
@@ -56,7 +61,7 @@ data class EstablishedRrrSession(
 }
 
 data class RrrSessionPolicy(
-    val connectionAttemptTimeoutMillis: Long = 30_000,
+    val connectionAttemptTimeoutMillis: Long = 90_000,
     val openRetryDelaysMillis: List<Int> = listOf(500, 1000, 2000),
     val openFinalTimeoutMillis: Int = 2000,
     val stateIntervalMillis: Long = 50,
@@ -82,7 +87,7 @@ class RrrSessionTransport(
     private val sessionFactory: SecureRrrSessionFactory,
     private val policy: RrrSessionPolicy = RrrSessionPolicy(),
     private val secureRandom: SecureRandom = SecureRandom(),
-) : Transport, AutoCloseable {
+) : Transport, PairingCodeReceiver, AutoCloseable {
     private val stateMachine = ConnectionStateMachine()
     override val state: StateFlow<ConnectionState> = stateMachine.state
 
@@ -92,6 +97,7 @@ class RrrSessionTransport(
     private val sessionMutex = Mutex()
     private val closed = AtomicBoolean(false)
     private val currentInput = AtomicReference(neutralInput(device))
+    private val pendingPairingCode = AtomicReference<CompletableDeferred<CharArray>?>(null)
     private val pendingPings = ConcurrentHashMap<List<Byte>, Long>()
     private val lastPongAtMillis = AtomicLong()
     private var target: Target? = null
@@ -140,17 +146,26 @@ class RrrSessionTransport(
                 transition(ConnectionState.Connected)
                 startSessionWorker(session)
             } catch (exception: kotlinx.coroutines.TimeoutCancellationException) {
-                if (!closed.get() && state.value == ConnectionState.Connecting) {
+                if (
+                    !closed.get() &&
+                    (state.value == ConnectionState.Connecting || state.value == ConnectionState.Pairing)
+                ) {
                     transition(ConnectionState.Error(errorFor(exception)))
                 }
                 throw exception
             } catch (exception: CancellationException) {
-                if (!closed.get() && state.value == ConnectionState.Connecting) {
+                if (
+                    !closed.get() &&
+                    (state.value == ConnectionState.Connecting || state.value == ConnectionState.Pairing)
+                ) {
                     transition(ConnectionState.Disconnected)
                 }
                 throw exception
             } catch (exception: Exception) {
-                if (!closed.get() && state.value == ConnectionState.Connecting) {
+                if (
+                    !closed.get() &&
+                    (state.value == ConnectionState.Connecting || state.value == ConnectionState.Pairing)
+                ) {
                     transition(ConnectionState.Error(errorFor(exception)))
                 }
                 throw exception
@@ -168,6 +183,7 @@ class RrrSessionTransport(
 
     override suspend fun disconnect() {
         disconnectRequested = true
+        pendingPairingCode.getAndSet(null)?.cancel()
         recoveryAttempt?.cancel()
         sessionMutex.withLock {
             val previousState = state.value
@@ -192,6 +208,7 @@ class RrrSessionTransport(
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         disconnectRequested = true
+        pendingPairingCode.getAndSet(null)?.cancel()
         sessionWorker?.cancel()
         sessionWorker = null
         val session = activeSession
@@ -210,7 +227,7 @@ class RrrSessionTransport(
 
     private suspend fun openSession(target: Target): ActiveSession {
         val established = withTimeout(policy.connectionAttemptTimeoutMillis) {
-            sessionFactory.establish(target)
+            sessionFactory.establish(target, ::requestPairingCode)
         }
         try {
             val openFrame = established.cipher.seal(
@@ -250,6 +267,40 @@ class RrrSessionTransport(
                 disposeSession(established, sendRelease = false)?.let(exception::addSuppressed)
             }
             throw exception
+        }
+    }
+
+    override fun submitPairingCode(code: String): Boolean {
+        if (code.length != PAIRING_CODE_LENGTH || code.any { it !in '0'..'9' }) {
+            return false
+        }
+        val request = pendingPairingCode.get() ?: return false
+        val value = code.toCharArray()
+        if (request.complete(value)) {
+            return true
+        }
+        value.fill('\u0000')
+        return false
+    }
+
+    private suspend fun requestPairingCode(): CharArray {
+        check(state.value == ConnectionState.Connecting) {
+            "A new pairing code can only be requested while connecting"
+        }
+        val request = CompletableDeferred<CharArray>()
+        check(pendingPairingCode.compareAndSet(null, request)) {
+            "A pairing code request is already active"
+        }
+        try {
+            transition(ConnectionState.Pairing)
+            return withTimeout(PAIRING_CODE_TIMEOUT_MILLIS) {
+                request.await()
+            }
+        } finally {
+            pendingPairingCode.compareAndSet(request, null)
+            if (state.value == ConnectionState.Pairing) {
+                transition(ConnectionState.Connecting)
+            }
         }
     }
 
@@ -561,6 +612,8 @@ class RrrSessionTransport(
     )
 
     companion object {
+        private const val PAIRING_CODE_LENGTH = 6
+        private const val PAIRING_CODE_TIMEOUT_MILLIS = 60_000L
         private const val PING_TOKEN_SIZE = 8
         private const val CLOSE_USER: Byte = 0
         private const val CLOSE_ABANDONED: Byte = 3
