@@ -9,14 +9,14 @@ Cette checklist suit le périmètre Rafael défini dans le README. Les tâches t
 - [x] Ajouter les premiers vecteurs JSON partagés pour Kotlin et C# (`test-vectors/`).
 - [ ] Faire relire et valider le protocole et la sécurité par Rivaldo ; incorporer les décisions avant de figer v1.
 
-Le vecteur `test-vectors/jpake-v1.json` suit maintenant les encodages de preuve et la dérivation du mot de passe de Bouncy Castle 1.80 ; `JpakeVectorCompatibilityTest` vérifie les deux côtés, les trames, le transcript et les clés dérivées. La factory HELLO/PAIR et sa revue croisée Kotlin/C# restent à réaliser.
+Le vecteur `test-vectors/jpake-v1.json` suit maintenant les encodages de preuve et la dérivation du mot de passe de Bouncy Castle 1.80 ; `JpakeVectorCompatibilityTest` vérifie les deux côtés, les trames, le transcript et les clés dérivées. La factory HELLO/PAIR est bloquée : l'API publique de `ECJPAKEParticipant` 1.80 consomme des objets de payload, mais n'expose pas de parseur de payload réseau ; le constructeur de `ECSchnorrZKP` nécessaire pour les créer est inaccessible hors de Bouncy Castle. Contourner cette limite par réflexion ou réimplémenter les preuves serait contraire au contrat de sécurité. Il faut une décision de Rivaldo sur une API/provider compatible avant de poursuivre ; aucun secret ne doit être enregistré avant confirmation mutuelle.
 
 ## Android — Connexion et sécurité
 
 - [x] Créer le socle Android et le module `connection` avec les contrats typés de transport, session, cible, états et erreurs.
 - [ ] Implémenter le cycle de vie, les états, la reconnexion, les timeouts et la libération de toutes les entrées. Le transport de session Android fournit désormais heartbeat, reconnexion sur nouvelle session, timeout et tentative de libération ; il reste à brancher une factory d'appairage validée et à intégrer l'UI.
 - [ ] Implémenter UDP pour Wi-Fi et partage USB, puis valider les vecteurs et les pertes de paquets. Le gestionnaire Android chiffre OPEN/READY/STATE/PING/PONG/CLOSE et des tests loopback couvrent pertes et reconnexion ; la factory HELLO/PAIR et l'intégration Windows restent à faire.
-- [ ] Implémenter l'appairage, J-PAKE, AES-GCM, le stockage protégé et les tests négatifs.
+- [ ] Implémenter l'appairage, J-PAKE, AES-GCM, le stockage protégé et les tests négatifs. **Bloqué** sur le décodage PAIR avec Bouncy Castle 1.80 ; voir la décision requise ci-dessus. Ne pas remplacer l'API manquante par une preuve cryptographique maison.
 - [ ] Implémenter RFCOMM et le transport HID Device direct, avec détection de compatibilité et tests. L'UUID partagé choisi est `29bfd374-9d37-44da-958b-1d2f9bd5b7ea` ; essais matériels encore requis.
 
 ## Tests préparatoires hors revue
