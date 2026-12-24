@@ -21,6 +21,7 @@ enum class ConnectionMode {
 data class Target(
     val name: String,
     val address: String,
+    val isDemo: Boolean = false,
 )
 
 sealed interface ConnectionState {

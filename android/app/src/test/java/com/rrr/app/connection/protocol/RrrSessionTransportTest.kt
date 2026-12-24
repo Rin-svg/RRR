@@ -31,6 +31,53 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class RrrSessionTransportTest {
     @Test
+    fun ignoresExactDuplicatePairConfirmationBeforeAndDuringSession() = runBlocking {
+        val sessionId = 0x110L
+        val prk = ByteArray(32) { (it + 3).toByte() }
+        val duplicateConfirmation = RrrFrame(
+            RrrMessageType.PAIR,
+            sessionId,
+            1uL,
+            byteArrayOf(0x05) + ByteArray(32) { it.toByte() },
+        )
+        val replayBytes = RrrFrameCodec.encodeUdp(duplicateConfirmation)
+        val channel = PairReplayChannel(
+            RrrSessionCipher.fromPrk(prk, sessionId, SessionRole.PC),
+            duplicateConfirmation,
+        )
+        val transport = RrrSessionTransport(
+            device = Device.KEYBOARD,
+            sessionFactory = SecureRrrSessionFactory { _, _ ->
+                EstablishedRrrSession(
+                    channel,
+                    RrrSessionCipher.fromPrk(prk, sessionId, SessionRole.PHONE),
+                    ignoredHandshakeFrames = listOf(replayBytes),
+                )
+            },
+            policy = RrrSessionPolicy(
+                openRetryDelaysMillis = emptyList(),
+                openFinalTimeoutMillis = 100,
+                stateIntervalMillis = 10,
+                pingIntervalMillis = 1000,
+                peerTimeoutMillis = 3500,
+                reconnectDelaysMillis = listOf(20),
+                releaseTimeoutMillis = 100,
+            ),
+        )
+
+        try {
+            transport.connect(Target("loopback", "127.0.0.1"))
+            assertEquals(ConnectionState.Connected, transport.state.value)
+            channel.replayConfirmation()
+            channel.awaitStateAfterReplay()
+            assertEquals(ConnectionState.Connected, transport.state.value)
+            transport.disconnect()
+        } finally {
+            transport.close()
+        }
+    }
+
+    @Test
     fun requestsAndAcceptsOnlySixDigitPairingCodes() = runBlocking {
         val prk = ByteArray(32) { (it + 1).toByte() }
         val sessionId = 0x111L
@@ -576,6 +623,52 @@ class RrrSessionTransportTest {
             } else {
                 withTimeout(timeoutMillis.toLong()) { incoming.receive() }
             }
+
+        override fun close() {
+            incoming.close()
+            cipher.close()
+        }
+    }
+
+    private class PairReplayChannel(
+        private val cipher: RrrSessionCipher,
+        private val confirmation: RrrFrame,
+    ) : RrrFrameChannel {
+        private val incoming = Channel<RrrFrame>(Channel.UNLIMITED)
+        private val stateAfterReplay = CompletableDeferred<Unit>()
+        @Volatile
+        private var replayRequested = false
+
+        override val supportsDatagramRetransmission: Boolean = false
+
+        override suspend fun send(frame: RrrFrame) {
+            if (frame.type == RrrMessageType.OPEN) {
+                cipher.open(frame)
+                incoming.send(confirmation)
+                incoming.send(cipher.seal(RrrMessageType.READY, byteArrayOf()))
+            } else {
+                cipher.openIfFresh(frame)
+                if (frame.type == RrrMessageType.STATE && replayRequested) {
+                    stateAfterReplay.complete(Unit)
+                }
+            }
+        }
+
+        override suspend fun receive(timeoutMillis: Int?): RrrFrame =
+            if (timeoutMillis == null) {
+                incoming.receive()
+            } else {
+                withTimeout(timeoutMillis.toLong()) { incoming.receive() }
+            }
+
+        suspend fun replayConfirmation() {
+            replayRequested = true
+            incoming.send(confirmation)
+        }
+
+        suspend fun awaitStateAfterReplay() {
+            withTimeout(500) { stateAfterReplay.await() }
+        }
 
         override fun close() {
             incoming.close()

@@ -3,7 +3,7 @@
 **Version :** 1 (proposition J0)  
 **Statut :** brouillon à valider avec le protocole et les vecteurs de test.
 
-Ce document complète [`protocole.md`](protocole.md). Toute cryptographie doit utiliser une bibliothèque éprouvée (Bouncy Castle côté Android et compagnon) ; aucune primitive, preuve ou construction cryptographique ne doit être réimplémentée par l'équipe.
+Ce document complète [`protocole.md`](protocole.md). Les opérations cryptographiques doivent s'appuyer sur Bouncy Castle côté Android et compagnon. Par décision de Rivaldo, confirmée par Rafael, le protocole J-PAKE et les preuves Schnorr du profil ci-dessous sont assemblés par un adaptateur RRR utilisant les primitives EC, SHA-256, HMAC et HKDF de Bouncy Castle ; l'API ECJPAKEParticipant 1.80 ne permet pas de décoder les payloads PAIR du réseau. Cette dérogation ne permet pas de remplacer ou d'implémenter soi-même une courbe, un digest, un MAC, un KDF ou un chiffrement.
 
 ## 1. Objectifs et limites
 
@@ -23,6 +23,8 @@ La proposition utilise :
 
 Les mêmes paramètres, encodages canoniques et vecteurs doivent être utilisés en Kotlin et C#. Une implémentation ne doit pas accepter silencieusement une autre courbe, un autre digest, un encodage alternatif ou un mode sans authentification.
 
+L'adaptateur RRR implémente uniquement l'assemblage défini par RFC 8236/8235 : opérations de points et scalaires via Bouncy Castle, challenge Schnorr selon les octets du profil v1 ci-dessous, et les étapes J-PAKE déterminées par le protocole. Toute modification de ces équations ou encodages nécessite un vecteur partagé mis à jour et une revue croisée Kotlin/C# avant intégration.
+
 ## 3. Code initial et appairage
 
 1. Le PC génère uniformément un code de `000000` à `999999` avec un générateur cryptographiquement sûr, l'affiche localement et démarre une expiration monotone de **60 secondes**.
@@ -37,7 +39,7 @@ Un identifiant déjà connu utilise le secret d'appairage enregistré comme secr
 
 ## 4. Format des messages PAIR
 
-Le type RRR `PAIR` transporte un octet `stage`, suivi d'un contenu de taille fixe. Les points sont encodés en SEC1 non compressé (65 octets : `0x04 || X[32] || Y[32]`) ; les scalaires sont des entiers non signés de 32 octets en big-endian.
+Le type RRR `PAIR` transporte un octet `stage`, suivi d'un contenu de taille fixe. Les points sont encodés en SEC1 non compressé (65 octets : `0x04 || X[32] || Y[32]`) ; les réponses Schnorr `r` sont des entiers non signés de 32 octets en big-endian dans `[1, n-1]`, conformément à l'implémentation C# de référence.
 
 Les identifiants de participant, utilisés par les preuves J-PAKE, sont les chaînes UTF-8 constantes `RRR-phone-v1` et `RRR-pc-v1`. Ils sont liés aux rôles et ne sont pas fournis par le pair.
 

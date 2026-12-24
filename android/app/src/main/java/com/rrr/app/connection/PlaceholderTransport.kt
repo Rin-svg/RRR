@@ -36,6 +36,6 @@ class PlaceholderPcDiscovery(
 ) : PcDiscovery {
     override suspend fun findTargets(): List<Target> {
         delay(delayMs)
-        return listOf(Target(name = "PC Windows (demo)", address = "192.168.1.42"))
+        return listOf(Target(name = "PC Windows (demo)", address = "192.168.1.42", isDemo = true))
     }
 }

@@ -7,6 +7,11 @@ import com.rrr.app.connection.Device as ConnectionDevice
 import com.rrr.app.connection.PlaceholderTransport
 import com.rrr.app.connection.Target
 import com.rrr.app.connection.Transport
+import com.rrr.app.connection.bluetooth.BluetoothRfcommConnector
+import com.rrr.app.connection.protocol.BcSecureRrrSessionFactory
+import com.rrr.app.connection.protocol.RrrSessionTransport
+import com.rrr.app.connection.protocol.UdpDatagramChannel
+import com.rrr.app.connection.security.AndroidPairingSecretStore
 import com.rrr.app.connection.hid.BluetoothHidDeviceTransport
 
 /** Conversion entre l'enum Device des écrans et celui du module connection de Rafael. */
@@ -31,8 +36,8 @@ private val MAC_REGEX = Regex("^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
 /**
  * Sélectionne le transport adapté entre le module connection de Rafael et le mode démo :
  * - Clavier/Souris + Bluetooth + adresse MAC réelle -> [BluetoothHidDeviceTransport] (HID direct, sans compagnon).
- * - Autres cas (Wi-Fi/USB/RFCOMM ou cible démo) -> [PlaceholderTransport] tant que la
- *   [com.rrr.app.connection.protocol.SecureRrrSessionFactory] J-PAKE n'est pas branchée.
+ * - Cible démo -> transport de démonstration.
+ * - Autres cas -> session RRR sécurisée sur UDP (Wi-Fi/USB) ou RFCOMM.
  */
 object TransportProvider {
     fun create(
@@ -42,18 +47,36 @@ object TransportProvider {
         target: Target,
         fallbackTransport: Transport,
     ): Transport {
+        if (target.isDemo) {
+            return fallbackTransport
+        }
+
         val useDirectHid =
             mode == Mode.BLUETOOTH &&
                 (device == UiDevice.KEYBOARD || device == UiDevice.MOUSE) &&
                 isBluetoothMacAddress(target.address)
 
-        return if (useDirectHid) {
-            BluetoothHidDeviceTransport(
+        if (useDirectHid) {
+            return BluetoothHidDeviceTransport(
                 context = context.applicationContext,
                 deviceType = device.toConnectionDevice(),
             )
-        } else {
-            fallbackTransport
         }
+
+        val applicationContext = context.applicationContext
+        val sessionFactory = BcSecureRrrSessionFactory(
+            channelProvider = { selectedTarget ->
+                if (mode == Mode.BLUETOOTH) {
+                    BluetoothRfcommConnector(applicationContext).connect(selectedTarget)
+                } else {
+                    UdpDatagramChannel().also { it.connect(selectedTarget) }
+                }
+            },
+            pairingSecretStore = AndroidPairingSecretStore(applicationContext),
+        )
+        return RrrSessionTransport(
+            device = device.toConnectionDevice(),
+            sessionFactory = sessionFactory,
+        )
     }
 }

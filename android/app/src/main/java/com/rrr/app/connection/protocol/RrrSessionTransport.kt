@@ -52,6 +52,7 @@ fun interface SecureRrrSessionFactory {
 data class EstablishedRrrSession(
     val channel: RrrFrameChannel,
     val cipher: RrrSessionCipher,
+    val ignoredHandshakeFrames: List<ByteArray> = emptyList(),
 ) {
     init {
         require(cipher.role == SessionRole.PHONE) {
@@ -242,7 +243,11 @@ class RrrSessionTransport(
                 emptyList()
             }
             for (retryDelay in retryDelays) {
-                val response = receiveBefore(established.channel, retryDelay)
+                val response = receiveBefore(
+                    established.channel,
+                    retryDelay,
+                    established.ignoredHandshakeFrames,
+                )
                 if (response != null) {
                     validateReady(established, response)
                     return ActiveSession(
@@ -256,6 +261,7 @@ class RrrSessionTransport(
             val finalResponse = receiveBefore(
                 established.channel,
                 policy.openFinalTimeoutMillis,
+                established.ignoredHandshakeFrames,
             ) ?: throw SocketTimeoutException("RRR companion did not acknowledge OPEN")
             validateReady(established, finalResponse)
             return ActiveSession(
@@ -307,12 +313,25 @@ class RrrSessionTransport(
     private suspend fun receiveBefore(
         channel: RrrFrameChannel,
         timeoutMillis: Int,
-    ): RrrFrame? = try {
-        withTimeoutOrNull(timeoutMillis.toLong()) {
-            channel.receive(timeoutMillis)
+        ignoredFrames: List<ByteArray>,
+    ): RrrFrame? {
+        val deadline = System.nanoTime() + timeoutMillis * NANOS_PER_MILLI
+        while (true) {
+            val remainingMillis = ((deadline - System.nanoTime() + NANOS_PER_MILLI - 1) /
+                NANOS_PER_MILLI).toInt()
+            if (remainingMillis <= 0) return null
+            val frame = try {
+                withTimeoutOrNull(remainingMillis.toLong()) {
+                    channel.receive(remainingMillis)
+                }
+            } catch (exception: SocketTimeoutException) {
+                null
+            } ?: return null
+            val encoded = RrrFrameCodec.encodeUdp(frame)
+            if (ignoredFrames.none { it.contentEquals(encoded) }) {
+                return frame
+            }
         }
-    } catch (exception: SocketTimeoutException) {
-        null
     }
 
     private fun validateReady(established: EstablishedRrrSession, frame: RrrFrame) {
@@ -367,6 +386,9 @@ class RrrSessionTransport(
             }
 
             val encoded = RrrFrameCodec.encodeUdp(frame)
+            if (session.established.ignoredHandshakeFrames.any { it.contentEquals(encoded) }) {
+                continue
+            }
             if (encoded.contentEquals(session.readyFrame)) {
                 continue
             }
@@ -614,6 +636,7 @@ class RrrSessionTransport(
     companion object {
         private const val PAIRING_CODE_LENGTH = 6
         private const val PAIRING_CODE_TIMEOUT_MILLIS = 60_000L
+        private const val NANOS_PER_MILLI = 1_000_000L
         private const val PING_TOKEN_SIZE = 8
         private const val CLOSE_USER: Byte = 0
         private const val CLOSE_ABANDONED: Byte = 3

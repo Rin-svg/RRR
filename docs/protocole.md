@@ -1,7 +1,7 @@
 # Protocole RRR
 
 **Version :** 1 (proposition J0)  
-**Statut :** brouillon à valider par Rafael et Rivaldo avant implémentation.
+**Statut :** proposition v1 utilisée pour le portage Android ; validation croisée par Rafael et Rivaldo requise avant de figer le contrat.
 
 Ce document est la référence pour les échanges entre l'application Android et le compagnon Windows. Le transport HID Bluetooth direct n'utilise pas le protocole RRR.
 
