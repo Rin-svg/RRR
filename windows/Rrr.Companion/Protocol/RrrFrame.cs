@@ -6,7 +6,14 @@ public enum RrrMessageType : byte
 {
     Hello = 0x01,
     Pair = 0x02,
+    Open = 0x03,
+    Ready = 0x04,
     HelloAck = 0x05,
+    State = 0x10,
+    Ping = 0x20,
+    Pong = 0x21,
+    Close = 0x30,
+    Error = 0x3F,
 }
 
 public static class RrrFrame
@@ -34,7 +41,7 @@ public static class RrrFrame
         return frame;
     }
 
-    public static byte[] ParsePayload(byte[] frame, RrrMessageType expectedType, uint expectedSessionId, ulong expectedSequence)
+    public static (RrrMessageType Type, uint SessionId, ulong Sequence, byte[] Payload) Parse(byte[] frame)
     {
         if (frame is null || frame.Length < HeaderLength || frame.Length > MaxMessageLength)
         {
@@ -46,22 +53,37 @@ public static class RrrFrame
             throw new RrrProtocolException("invalid frame header");
         }
 
-        if (frame[4] != (byte)expectedType)
+        if (!Enum.IsDefined(typeof(RrrMessageType), frame[4]))
+        {
+            throw new RrrProtocolException("unknown message type");
+        }
+
+        RrrMessageType type = (RrrMessageType)frame[4];
+        uint sessionId = BinaryPrimitives.ReadUInt32BigEndian(frame.AsSpan(5, 4));
+        ulong sequence = BinaryPrimitives.ReadUInt64BigEndian(frame.AsSpan(9, 8));
+        return (type, sessionId, sequence, frame[HeaderLength..]);
+    }
+
+    public static byte[] ParsePayload(byte[] frame, RrrMessageType expectedType, uint expectedSessionId, ulong expectedSequence)
+    {
+        (RrrMessageType type, uint sessionId, ulong sequence, byte[] payload) = Parse(frame);
+
+        if (type != expectedType)
         {
             throw new RrrProtocolException("unexpected message type");
         }
 
-        if (BinaryPrimitives.ReadUInt32BigEndian(frame.AsSpan(5, 4)) != expectedSessionId)
+        if (sessionId != expectedSessionId)
         {
             throw new RrrProtocolException("unexpected session id");
         }
 
-        if (BinaryPrimitives.ReadUInt64BigEndian(frame.AsSpan(9, 8)) != expectedSequence)
+        if (sequence != expectedSequence)
         {
             throw new RrrProtocolException("unexpected sequence");
         }
 
-        return frame[HeaderLength..];
+        return payload;
     }
 
     public static void Validate(byte[] frame, RrrMessageType expectedType, uint expectedSessionId, ulong expectedSequence)
