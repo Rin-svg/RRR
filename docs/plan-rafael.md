@@ -9,7 +9,7 @@ Cette checklist suit le périmètre Rafael défini dans le README. Les tâches t
 - [x] Ajouter les premiers vecteurs JSON partagés pour Kotlin et C# (`test-vectors/`).
 - [ ] Faire relire et valider le protocole et la sécurité par Rivaldo ; incorporer les décisions avant de figer v1.
 
-La décision confirmée de Rivaldo autorise l'adaptateur RRR fondé sur les primitives bas niveau Bouncy Castle. `RrrJpakeParticipant` et `BcSecureRrrSessionFactory` portent le côté Android. Le compagnon C# implémente UDP `45800`, RFCOMM, HELLO/PAIR, confirmation J-PAKE, AES-256-GCM, le stockage DPAPI et l'injection clavier/souris. Les manettes sont reliées à VIIPER ; son exécutable 0.10.1 est installé dans le profil utilisateur et l'API locale répond. Le pilote noyau usbip-win2 n'est pas installé, car la session n'a pas les droits administrateur. Les tests partagés, les tests C# et le lancement Android sur Pixel 6a passent ; l'interopérabilité Bluetooth physique reste bloquée par l'absence de radio Bluetooth active sur le PC.
+La décision confirmée de Rivaldo autorise l'adaptateur RRR fondé sur les primitives bas niveau Bouncy Castle. `RrrJpakeParticipant` et `BcSecureRrrSessionFactory` portent le côté Android. Le compagnon C# implémente UDP `45800`, RFCOMM, HELLO/PAIR, confirmation J-PAKE, AES-256-GCM, le stockage DPAPI et l'injection clavier/souris. Les manettes sont reliées à VIIPER ; son exécutable 0.10.1 est installé dans le profil utilisateur et l'API locale répond. Le pilote noyau usbip-win2 n'est pas installé, car la session n'a pas les droits administrateur. Les tests partagés, les tests C# et le lancement Android sur Pixel 6a passent. Le Pixel et le PC ont maintenant Bluetooth actif, `BLUETOOTH_CONNECT` est accordée et l'association Bluetooth système est établie. Le socket RFCOMM s'ouvre et le compagnon reçoit HELLO, mais le test réel reste incomplet : après la saisie du code RRR, Android reste en attente et aucun secret d'appairage n'est persisté.
 
 ## Android — Connexion et sécurité
 
@@ -37,7 +37,9 @@ La décision confirmée de Rivaldo autorise l'adaptateur RRR fondé sur les prim
 - [x] Émettre HELLO sur UDP et un flux RFCOMM préconnecté ; vérifier les octets partagés et conserver les trames HELLO/HELLO_ACK pour le transcript.
 - [ ] Sur un appareil réel, vérifier le maintien clavier/souris puis la coupure brutale, relâchement côté PC en moins de 250 ms, reconnexion avec nouvelles clés et absence de réutilisation d'entrées de l'ancienne session.
 - [ ] Répéter les scénarios UDP sur Wi-Fi et partage USB : perte, doublons et réordonnancement, heartbeat expiré, nouvel OPEN et reprise après reconnexion.
-- [ ] Sur un appareil réel, vérifier l'autorisation Bluetooth refusée/révoquée, HID direct et RFCOMM. L'APK a été installé et lancé sur Pixel 6a ; BLUETOOTH_CONNECT est encore non accordée et le Bluetooth du téléphone est éteint.
+- [x] Vérifier les prérequis matériels sur Pixel 6a : appareil visible par ADB, Bluetooth activé, permission `BLUETOOTH_CONNECT` accordée et association Bluetooth système établie avec le PC.
+- [ ] Terminer l'essai RFCOMM réel : le socket s'ouvre et le premier code RRR est reçu, mais après sa saisie l'application reste en attente ; aucun appairage sécurisé n'est enregistré.
+- [ ] Vérifier sur appareil réel l'autorisation Bluetooth refusée/révoquée et le HID direct ; ces scénarios restent à tester.
 
 ## Intégration et équipe
 
