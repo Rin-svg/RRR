@@ -65,6 +65,9 @@ internal readonly record struct SchnorrProof(ECPoint V, BigInteger R)
 
         // Bouncy Castle 1.80: the SHA-256 output is read as a signed big-endian
         // two's-complement integer, then reduced modulo n.
-        return new BigInteger(CryptoPrimitives.Sha256(input)).Mod(P256.Order);
+        byte[] hash = CryptoPrimitives.Sha256(input);
+        byte[] bigEndian = (byte[])hash.Clone();
+        Array.Reverse(bigEndian);
+        return new BigInteger(bigEndian).Mod(P256.Order);
     }
 }
