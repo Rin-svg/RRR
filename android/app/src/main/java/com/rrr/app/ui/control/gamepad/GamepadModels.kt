@@ -92,6 +92,8 @@ data class GamepadVisualState(
     val connected: Boolean,
     val batteryPercent: Int,
     val isCharging: Boolean,
+    val isDemoMode: Boolean = false,
+    val txPulse: Boolean = false,
     val keyboardZonePressed: Boolean = false,
     val disconnectZonePressed: Boolean = false,
 )

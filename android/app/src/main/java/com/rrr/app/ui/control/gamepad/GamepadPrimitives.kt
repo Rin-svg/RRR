@@ -191,10 +191,17 @@ fun DrawScope.drawShoulderButton(
 ) {
     val p = pressAmount.coerceIn(0f, 1f)
     val glowBoost = 1f + p * 0.65f
-    // Mechanical compression to 0.91f when shoulder/trigger is pulled
-    val pressScale = 1f - 0.09f * p
+    // Mechanical compression + slight downward press travel so bumpers/triggers visibly sink in
+    val pressScale = 1f - 0.10f * p
+    val pressDropY = 3.2f * p
+
+    // Recessed cavity shadow stays anchored behind the sinking cap
+    if (p > 0.02f) {
+        drawPath(path, Color.Black.copy(alpha = 0.68f * p))
+    }
 
     withTransform({
+        translate(left = 0f, top = pressDropY)
         scale(scaleX = pressScale, scaleY = pressScale, pivot = bounds.center)
     }) {
 
@@ -638,55 +645,98 @@ fun DrawScope.drawNeonFaceButton(
     pressed: Boolean,
     drawSymbol: DrawScope.(Offset, Float, Color) -> Unit,
 ) {
-    val boost = if (pressed) 1.55f else 1.0f
-    // Mechanical compression to 0.87f on action button press
-    val r = if (pressed) radius * 0.87f else radius
+    val boost = if (pressed) 1.45f else 1.0f
 
-    // Rich dark glass disc base with outer neon ambient spill
+    // 1. Anchored recessed socket well — stays at full radius so shrinking button visibly sinks INTO it!
+    drawCircle(
+        color = Color(0xFF040609).copy(alpha = if (pressed) 0.92f else 0.55f),
+        radius = radius + 2.5f,
+        center = center,
+    )
+    if (pressed) {
+        // Subtle inner rim catchlight on bottom edge of the socket cavity
+        drawArc(
+            color = color.copy(alpha = 0.35f),
+            startAngle = 25f,
+            sweepAngle = 130f,
+            useCenter = false,
+            topLeft = Offset(center.x - radius - 1f, center.y - radius - 1f),
+            size = Size((radius + 1f) * 2f, (radius + 1f) * 2f),
+            style = Stroke(width = 1.6f, cap = StrokeCap.Round),
+        )
+    }
+
+    // 2. Physical depressed cap (shrinks to 0.85f and drops slightly downward +2.8f)
+    val capCenter = if (pressed) Offset(center.x, center.y + 2.8f) else center
+    val r = if (pressed) radius * 0.85f else radius
+
+    // Rich dark glass disc base with contained outer neon ambient spill
     drawCircle(
         brush = Brush.radialGradient(
             colors = listOf(
-                color.copy(alpha = if (pressed) 0.40f else 0.22f),
+                color.copy(alpha = if (pressed) 0.44f else 0.22f),
                 color.copy(alpha = 0.06f),
                 Color.Transparent,
             ),
-            center = center,
-            radius = r * 1.65f,
+            center = capCenter,
+            radius = r * (if (pressed) 1.38f else 1.60f),
         ),
-        radius = r * 1.65f,
-        center = center,
+        radius = r * (if (pressed) 1.38f else 1.60f),
+        center = capCenter,
     )
     drawCircle(
         brush = Brush.radialGradient(
-            colors = listOf(
-                if (pressed) lerpColor(Color(0xFF282F3C), color, 0.30f) else Color(0xFF1F2530),
-                Color(0xFF10141B),
-                Color(0xFF0A0D12),
-            ),
-            center = Offset(center.x - r * 0.22f, center.y - r * 0.28f),
+            colors = if (pressed) {
+                // Inverted concave shadow when pressed down into the shell
+                listOf(
+                    Color(0xFF080A0F),
+                    lerpColor(Color(0xFF141A24), color, 0.26f),
+                    lerpColor(Color(0xFF1E2634), color, 0.36f),
+                )
+            } else {
+                listOf(
+                    Color(0xFF232A36),
+                    Color(0xFF11161E),
+                    Color(0xFF0A0D12),
+                )
+            },
+            center = if (pressed) Offset(capCenter.x, capCenter.y + r * 0.18f) else Offset(capCenter.x - r * 0.22f, capCenter.y - r * 0.28f),
             radius = r * 1.25f,
         ),
         radius = r,
-        center = center,
+        center = capCenter,
     )
 
-    // Subtle glossy upper crescent reflection
-    drawArc(
-        color = Color.White.copy(alpha = 0.16f),
-        startAngle = 205f,
-        sweepAngle = 130f,
-        useCenter = false,
-        topLeft = Offset(center.x - r + 4f, center.y - r + 4f),
-        size = Size((r - 4f) * 2f, (r - 4f) * 2f),
-        style = Stroke(width = 2.0f, cap = StrokeCap.Round),
-    )
+    if (pressed) {
+        // Concave dark top inner shadow reinforcing the "pushed in" depth
+        drawArc(
+            color = Color.Black.copy(alpha = 0.65f),
+            startAngle = 200f,
+            sweepAngle = 140f,
+            useCenter = false,
+            topLeft = Offset(capCenter.x - r + 2.5f, capCenter.y - r + 2.5f),
+            size = Size((r - 2.5f) * 2f, (r - 2.5f) * 2f),
+            style = Stroke(width = 3.8f, cap = StrokeCap.Round),
+        )
+    } else {
+        // Glossy raised upper crescent reflection when released
+        drawArc(
+            color = Color.White.copy(alpha = 0.16f),
+            startAngle = 205f,
+            sweepAngle = 130f,
+            useCenter = false,
+            topLeft = Offset(capCenter.x - r + 4f, capCenter.y - r + 4f),
+            size = Size((r - 4f) * 2f, (r - 4f) * 2f),
+            style = Stroke(width = 2.0f, cap = StrokeCap.Round),
+        )
+    }
 
     // Double neon glowing ring
-    drawGlowCircle(center, r, color, coreWidth = 2.2f, intensity = 0.95f * boost, brightCore = true)
-    drawCircle(color.copy(alpha = 0.30f * boost), r - 5f, center, style = Stroke(1.1f))
+    drawGlowCircle(capCenter, r, color, coreWidth = if (pressed) 2.6f else 2.2f, intensity = 0.95f * boost, brightCore = true)
+    drawCircle(color.copy(alpha = 0.30f * boost), r - 5f, capCenter, style = Stroke(1.1f))
 
-    // Glowing symbol inside
-    drawSymbol(center, r * 0.48f, if (pressed) Color.White else lerpColor(color, Color.White, 0.32f))
+    // Glowing symbol inside sinks with the cap
+    drawSymbol(capCenter, r * 0.48f, if (pressed) Color.White else lerpColor(color, Color.White, 0.32f))
 }
 
 fun DrawScope.drawPsFaceSymbol(index: Int, center: Offset, halfSize: Float, color: Color, glowColor: Color) {
@@ -1113,4 +1163,65 @@ fun lerpColor(start: Color, stop: Color, fraction: Float): Color {
         blue = start.blue + (stop.blue - start.blue) * t,
         alpha = start.alpha + (stop.alpha - start.alpha) * t,
     )
+}
+
+/**
+ * Dedicated glowing tactile pill button for analog stick clicks:
+ * L3 / R3 (PlayStation) and LS / RS (Xbox). Sinks cleanly into a dark socket on press.
+ */
+fun DrawScope.drawStickClickPill(
+    rect: Rect,
+    label: String,
+    accent: Color,
+    pressed: Boolean,
+    textMeasurer: TextMeasurer,
+    density: Density,
+) {
+    val cr = CornerRadius(rect.height * 0.5f)
+    // Anchored recessed socket cavity
+    drawRoundRect(
+        color = Color(0xFF040609).copy(alpha = if (pressed) 0.92f else 0.55f),
+        topLeft = Offset(rect.left - 2.5f, rect.top - 2.5f),
+        size = Size(rect.width + 5f, rect.height + 5f),
+        cornerRadius = CornerRadius(rect.height * 0.5f + 2.5f),
+    )
+
+    withTransform({
+        if (pressed) {
+            translate(left = 0f, top = 2.2f)
+            scale(scaleX = 0.88f, scaleY = 0.88f, pivot = rect.center)
+        }
+    }) {
+        if (pressed) {
+            drawGlowRoundRect(rect.topLeft, rect.size, rect.height * 0.5f, accent, coreWidth = 2.0f, intensity = 1.25f)
+        }
+        drawRoundRect(
+            brush = Brush.verticalGradient(
+                colors = if (pressed) listOf(Color(0xFF0D141E), lerpColor(Color(0xFF1A2634), accent, 0.35f))
+                else listOf(Color(0xFF283241), Color(0xFF171E28), Color(0xFF10151C)),
+                startY = rect.top,
+                endY = rect.bottom,
+            ),
+            topLeft = rect.topLeft,
+            size = rect.size,
+            cornerRadius = cr,
+        )
+        drawRoundRect(
+            color = if (pressed) accent else accent.copy(alpha = 0.48f),
+            topLeft = rect.topLeft,
+            size = rect.size,
+            cornerRadius = cr,
+            style = Stroke(if (pressed) 2.0f else 1.3f),
+        )
+        drawDesignText(
+            textMeasurer = textMeasurer,
+            density = density,
+            text = label,
+            center = rect.center,
+            sizeUnits = 15.5f,
+            color = if (pressed) Color.White else lerpColor(accent, Color.White, 0.55f),
+            weight = FontWeight.Bold,
+            letterSpacingUnits = 0.8f,
+        )
+    }
 }

@@ -164,35 +164,43 @@ class ShockwavePool(private val capacity: Int = MAX_WAVES) {
             val center = Offset(x[i], y[i])
             val col = color[i]
 
-            // 1. Expanding luminous shockwave ring (0 -> 1.65x button radius, alpha 0.75 -> 0)
-            val ringRadius = baseRadius[i] * (0.35f + 1.30f * eased)
-            val ringAlpha = (1f - eased) * 0.75f
+            // 1. Tight targeted ripple ring hugging the pressed control (0.62x -> 1.18x, no messy overflow)
+            val ringRadius = baseRadius[i] * (0.62f + 0.56f * eased)
+            val ringAlpha = (1f - eased) * 0.68f
             scope.drawCircle(
-                color = col.copy(alpha = ringAlpha * 0.32f),
+                color = col.copy(alpha = ringAlpha * 0.28f),
                 radius = ringRadius,
                 center = center,
-                style = Stroke(width = 7.5f * (1f - eased * 0.5f)),
+                style = Stroke(width = 5.5f * (1f - eased * 0.55f)),
             )
             scope.drawCircle(
                 color = lerpColor(Color.White, col, eased).copy(alpha = ringAlpha),
                 radius = ringRadius,
                 center = center,
-                style = Stroke(width = 2.4f * (1f - eased * 0.4f)),
+                style = Stroke(width = 2.0f * (1f - eased * 0.45f)),
+            )
+            // Subtle crisp inner echo ring staying inside the control rim
+            val innerRadius = baseRadius[i] * (0.42f + 0.52f * eased)
+            scope.drawCircle(
+                color = Color.White.copy(alpha = ringAlpha * 0.35f),
+                radius = innerRadius,
+                center = center,
+                style = Stroke(width = 1.2f),
             )
 
-            // 2. Instant core flash (0 -> 90 ms) white-tinted right under the finger
+            // 2. Instant core flash (0 -> 75 ms) strictly contained inside the button face
             if (elapsed < FLASH_DURATION_MS) {
                 val ft = elapsed.toFloat() / FLASH_DURATION_MS.toFloat()
-                val flashAlpha = (1f - ft) * 0.85f
+                val flashAlpha = (1f - ft) * 0.72f
                 val flashColor = lerpColor(Color.White, col, ft * 0.65f)
                 scope.drawCircle(
-                    color = flashColor.copy(alpha = flashAlpha * 0.42f),
-                    radius = baseRadius[i] * (0.72f + ft * 0.25f),
+                    color = flashColor.copy(alpha = flashAlpha * 0.38f),
+                    radius = baseRadius[i] * (0.60f + ft * 0.22f),
                     center = center,
                 )
                 scope.drawCircle(
-                    color = Color.White.copy(alpha = flashAlpha * 0.78f),
-                    radius = baseRadius[i] * (0.32f + ft * 0.12f),
+                    color = Color.White.copy(alpha = flashAlpha * 0.65f),
+                    radius = baseRadius[i] * (0.28f + ft * 0.14f),
                     center = center,
                 )
             }
@@ -201,8 +209,8 @@ class ShockwavePool(private val capacity: Int = MAX_WAVES) {
 
     companion object {
         const val MAX_WAVES = 12
-        const val WAVE_DURATION_MS = 220L
-        const val FLASH_DURATION_MS = 90L
+        const val WAVE_DURATION_MS = 190L
+        const val FLASH_DURATION_MS = 75L
     }
 }
 
