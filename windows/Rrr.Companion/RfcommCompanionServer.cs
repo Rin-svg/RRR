@@ -91,6 +91,7 @@ internal sealed class RfcommCompanionServer(UdpCompanionServer sessions) : IAsyn
         Guid connectionId = Guid.NewGuid();
         StreamSocket socket = args.Socket;
         _sockets[connectionId] = socket;
+        Console.WriteLine("RRR RFCOMM client connected.");
         Task connection = Task.Run(() => HandleConnectionAsync(connectionId, socket, _connectionCancellation.Token));
         _connections[connectionId] = connection;
         _ = connection.ContinueWith(
@@ -100,7 +101,8 @@ internal sealed class RfcommCompanionServer(UdpCompanionServer sessions) : IAsyn
                 _sockets.TryRemove(connectionId, out _);
                 if (completed.IsFaulted)
                 {
-                    Console.WriteLine("Connexion Bluetooth RRR interrompue.");
+                    string errorType = completed.Exception?.GetBaseException().GetType().Name ?? "unknown";
+                    Console.WriteLine($"Connexion Bluetooth RRR interrompue ({errorType}).");
                 }
             },
             CancellationToken.None,
@@ -141,7 +143,15 @@ internal sealed class RfcommCompanionServer(UdpCompanionServer sessions) : IAsyn
 
                     byte[] message = new byte[messageLength];
                     reader.ReadBytes(message);
-                    _ = RrrFrame.Decode(message);
+                    RrrPacket packet = RrrFrame.Decode(message);
+                    if (packet.Type is RrrMessageType.Hello or RrrMessageType.Pair or RrrMessageType.Open)
+                    {
+                        string frameName = packet.Type == RrrMessageType.Pair && packet.Payload.Length > 0
+                            ? $"PAIR stage {packet.Payload[0]:X2}"
+                            : packet.Type.ToString().ToUpperInvariant();
+                        Console.WriteLine($"RRR RFCOMM reçoit {frameName}.");
+                    }
+
                     await sessions.ProcessStreamFrameAsync(message, peer, cancellationToken);
                 }
             }

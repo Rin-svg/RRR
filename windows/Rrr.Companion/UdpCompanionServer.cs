@@ -289,7 +289,16 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                     break;
 
                 case 0x04:
-                    byte[] stage05 = session.Participant!.VerifyStage04AndCreateStage05(encodedPair);
+                    byte[] stage05;
+                    try
+                    {
+                        stage05 = session.Participant!.VerifyStage04AndCreateStage05(encodedPair);
+                    }
+                    catch (RrrProtocolException)
+                    {
+                        Console.WriteLine("RRR PAIR: confirmation téléphone invalide.");
+                        throw;
+                    }
                     JpakeSessionKeys keys = session.Participant.SessionKeys;
                     byte[] prk = (byte[])keys.Prk.Clone();
                     try
