@@ -51,7 +51,7 @@
 | 🎮 PS5 | ✅ RFCOMM | ✅ | ✅ |
 | 🎮 PS3 | ❌ | ❌ | ❌ |
 
-> **État réel du compagnon Windows :** UDP `45800`, appairage J-PAKE, AES-256-GCM et injection `SendInput` clavier/souris sont implémentés. Le compagnon refuse les manettes avec `DRIVER_MISSING` : aucun pilote de manette virtuelle n'est intégré. RFCOMM côté Windows et les essais avec un téléphone réel restent à faire ; les coches ci-dessus décrivent la cible, pas une validation matérielle.
+> **État réel du compagnon Windows :** UDP `45800`, RFCOMM, appairage J-PAKE, AES-256-GCM et injection clavier/souris sont implémentés. Les manettes Xbox/PS4/PS5 sont routées vers une manette Xbox 360 virtuelle via l'API locale VIIPER ; VIIPER et ses pilotes doivent être installés séparément. L'APK compile et démarre sur le Pixel 6a autorisé par ADB. L'essai Bluetooth de bout en bout reste bloqué : le PC de test n'a pas de radio Bluetooth active et le Bluetooth du téléphone est désactivé. Les coches de la matrice décrivent la cible, pas une validation matérielle.
 
 - **HID direct** : sans compagnon. Le téléphone doit prendre en charge le profil HID Device.
 - **RFCOMM, Wi-Fi, USB** : le compagnon est obligatoire.
@@ -269,7 +269,7 @@ Spécification de travail : [`docs/securite.md`](docs/securite.md) (proposition 
 | Partage USB bloqué ou manuel | Pas de mode filaire | Guide dans l'app, repli Wi-Fi |
 | Latence et pertes UDP | Saccades | Wi-Fi 5 GHz, états complets, mesure du ping |
 | Pare-feu Windows | Connexion impossible | Règle entrante sur réseau privé seulement |
-| VIIPER et usbip-win2 à valider | Manettes bloquées | Prototype dès le jalon 0, licences vérifiées |
+| VIIPER et usbip-win2 requis | Manettes sans pilote | Pont compagnon via l'API locale implémenté ; installation séparée requise |
 | Fenêtres administrateur | `SendInput` refusé par Windows | Limite documentée |
 | Anti-triche de certains jeux | Entrées virtuelles refusées | Limite documentée, aucun contournement |
 
@@ -315,12 +315,12 @@ RRR/
 
 ### 🛡️ Rafael
 
-- [ ] Organiser le dépôt, le tableau des tâches et les points d'équipe
-- [ ] Rédiger `protocole.md`, `securite.md` et les vecteurs de test
-- [ ] Coder les transports UDP, RFCOMM et HID direct
-- [ ] Gérer les états, les erreurs et la reconnexion
-- [ ] Coder l'appairage et le chiffrement côté Android
-- [ ] Relire la partie `Security/` du compagnon
+- [x] Organiser le dépôt, le tableau des tâches et les points d'équipe (suivi courant : issue [#7](https://github.com/Rin-svg/RRR/issues/7))
+- [x] Rédiger `protocole.md`, `securite.md` et les vecteurs de test
+- [x] Coder les transports UDP, RFCOMM et HID direct
+- [x] Gérer les états, les erreurs et la reconnexion
+- [x] Coder l'appairage et le chiffrement côté Android
+- [x] Relire la partie `Security/` du compagnon
 - [ ] Accompagner Rayan sur Android
 
 ### 🎨 Rayan
@@ -334,12 +334,12 @@ RRR/
 
 ### ⚙️ Rivaldo
 
-- [ ] Prototyper VIIPER avec une manette virtuelle
-- [ ] Coder la réception UDP et RFCOMM
-- [ ] Implémenter l'appairage et le chiffrement côté C#
-- [ ] Injecter clavier et souris avec `SendInput`
-- [ ] Injecter les manettes Xbox, PS4 et PS5
-- [ ] Coder le relâchement automatique
+- [x] Prototyper VIIPER avec une manette virtuelle
+- [x] Coder la réception UDP et RFCOMM
+- [x] Implémenter l'appairage et le chiffrement côté C#
+- [x] Injecter clavier et souris avec `SendInput`
+- [x] Relier les manettes Xbox, PS4 et PS5 au backend VIIPER (installation requise séparément)
+- [x] Coder le relâchement automatique
 - [ ] Préparer l'installation et la règle de pare-feu
 
 > 🤝 Le protocole est le **contrat commun**. Toute modification demande l'accord de Rafael et Rivaldo, et une mise à jour des vecteurs de test.

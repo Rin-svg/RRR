@@ -26,6 +26,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
     private readonly PairingStore _pairings;
     private readonly PairingCodeManager _pairingCodes;
     private readonly Func<IRrrInputInjector> _inputInjectorFactory;
+    private readonly Func<IRrrGamepadInjector> _gamepadInjectorFactory;
     private readonly SemaphoreSlim _processing = new(1, 1);
     private readonly Dictionary<uint, Session> _sessions = [];
 
@@ -33,12 +34,14 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         int port = DefaultPort,
         PairingStore? pairings = null,
         PairingCodeManager? pairingCodes = null,
-        Func<IRrrInputInjector>? inputInjectorFactory = null)
+        Func<IRrrInputInjector>? inputInjectorFactory = null,
+        Func<IRrrGamepadInjector>? gamepadInjectorFactory = null)
     {
         _udp = new UdpClient(new IPEndPoint(IPAddress.Any, port));
         _pairings = pairings ?? new PairingStore();
         _pairingCodes = pairingCodes ?? new PairingCodeManager();
         _inputInjectorFactory = inputInjectorFactory ?? (() => new WindowsInputInjector());
+        _gamepadInjectorFactory = gamepadInjectorFactory ?? (() => new ViiperGamepadInjector());
     }
 
     public int LocalPort => ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
@@ -414,6 +417,11 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
             await SendErrorAsync(session, 0x0007, cancellationToken);
             RemoveSession(session);
         }
+        catch (GamepadBackendUnavailableException)
+        {
+            await SendErrorAsync(session, 0x0006, cancellationToken);
+            RemoveSession(session);
+        }
         finally
         {
             if (plaintext is not null)
@@ -434,30 +442,47 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         }
 
         RrrDeviceType requested = (RrrDeviceType)payload[0];
-        if (requested is not (RrrDeviceType.Keyboard or RrrDeviceType.Mouse))
+        bool isGamepad = requested is RrrDeviceType.Xbox or RrrDeviceType.Ps4 or RrrDeviceType.Ps5;
+        if (requested is not (RrrDeviceType.Keyboard or RrrDeviceType.Mouse) && !isGamepad)
         {
-            await SendErrorAsync(
-                session,
-                requested is RrrDeviceType.Xbox or RrrDeviceType.Ps4 or RrrDeviceType.Ps5 ? (ushort)0x0006 : (ushort)0x0003,
-                cancellationToken);
+            await SendErrorAsync(session, 0x0003, cancellationToken);
             return null;
         }
 
-        if (_sessions.Values.Any(other => other != session && other.Injector is not null))
+        if (_sessions.Values.Any(other => other != session && other.HasActiveInput))
         {
             await SendErrorAsync(session, 0x0008, cancellationToken);
             return null;
         }
 
         session.Injector?.ReleaseAll();
-        session.Injector = _inputInjectorFactory();
+        session.Injector = null;
+        session.GamepadInjector?.Dispose();
+        session.GamepadInjector = null;
+        if (isGamepad)
+        {
+            try
+            {
+                session.GamepadInjector = _gamepadInjectorFactory();
+            }
+            catch (GamepadBackendUnavailableException)
+            {
+                await SendErrorAsync(session, 0x0006, cancellationToken);
+                return null;
+            }
+        }
+        else
+        {
+            session.Injector = _inputInjectorFactory();
+        }
+
         session.Device = requested;
         return await SendProtectedAsync(session, RrrMessageType.Ready, [], cancellationToken);
     }
 
     private static void ApplyState(Session session, byte[] payload)
     {
-        if (session.Injector is null || session.Device is null)
+        if (session.Device is null)
         {
             throw new RrrProtocolException("STATE received before OPEN");
         }
@@ -466,11 +491,30 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         switch (state)
         {
             case RrrKeyboardState keyboard:
+                if (session.Injector is null)
+                {
+                    throw new RrrProtocolException("keyboard STATE received without an injector");
+                }
+
                 session.Injector.Apply(keyboard);
                 session.ApplicationActive = true;
                 break;
             case RrrMouseState mouse:
+                if (session.Injector is null)
+                {
+                    throw new RrrProtocolException("mouse STATE received without an injector");
+                }
+
                 session.Injector.Apply(mouse);
+                session.ApplicationActive = true;
+                break;
+            case RrrGamepadState gamepad:
+                if (session.GamepadInjector is null)
+                {
+                    throw new RrrProtocolException("gamepad STATE received without an injector");
+                }
+
+                session.GamepadInjector.Apply(gamepad);
                 session.ApplicationActive = true;
                 break;
             default:
@@ -550,9 +594,9 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         {
             session.Dispose();
         }
-        catch (Win32Exception)
+        catch (Exception exception) when (exception is Win32Exception or IOException)
         {
-            Console.WriteLine("Windows n'a pas confirmé la libération des entrées.");
+            Console.WriteLine("Windows n'a pas confirmé la libération de toutes les entrées.");
         }
     }
 
@@ -591,7 +635,9 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         public byte[]? LastOpenResponse { get; set; }
         public RrrSessionCipher? Cipher { get; set; }
         public IRrrInputInjector? Injector { get; set; }
+        public IRrrGamepadInjector? GamepadInjector { get; set; }
         public RrrDeviceType? Device { get; set; }
+        public bool HasActiveInput => Injector is not null || GamepadInjector is not null;
         public bool ApplicationActive { get; set; }
         public int AuthenticationFailures { get; set; }
         public long CreatedAt { get; } = Stopwatch.GetTimestamp();
@@ -605,9 +651,16 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
             }
             finally
             {
-                Cipher?.Dispose();
-                Participant?.Dispose();
-                CryptographicOperations.ZeroMemory(PairingId);
+                try
+                {
+                    GamepadInjector?.Dispose();
+                }
+                finally
+                {
+                    Cipher?.Dispose();
+                    Participant?.Dispose();
+                    CryptographicOperations.ZeroMemory(PairingId);
+                }
             }
         }
     }

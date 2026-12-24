@@ -11,6 +11,12 @@ internal interface IRrrInputInjector
     void ReleaseAll();
 }
 
+internal interface IRrrGamepadInjector : IDisposable
+{
+    void Apply(RrrGamepadState state);
+    void ReleaseAll();
+}
+
 internal sealed class WindowsInputInjector : IRrrInputInjector
 {
     private const uint InputMouse = 0;

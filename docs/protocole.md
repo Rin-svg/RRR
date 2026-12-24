@@ -1,7 +1,7 @@
 # Protocole RRR
 
 **Version :** 1 (proposition J0)  
-**Statut :** proposition v1 utilisée pour le portage Android ; validation croisée par Rafael et Rivaldo requise avant de figer le contrat.
+**Statut :** proposition v1 implémentée des deux côtés ; validation croisée par Rafael et Rivaldo encore requise avant de figer le contrat.
 
 Ce document est la référence pour les échanges entre l'application Android et le compagnon Windows. Le transport HID Bluetooth direct n'utilise pas le protocole RRR.
 
@@ -116,7 +116,7 @@ Une reconnexion ne reprend jamais une ancienne session cryptographique.
 
 ## 6. Décisions restantes avant implémentation
 
-Les formats de cette proposition sont suffisamment détaillés pour préparer les vecteurs de test, mais ne constituent pas encore un contrat figé. Les décisions suivantes doivent être validées avant l'implémentation :
+Les formats de cette proposition sont implémentés et couverts par des tests, mais ne constituent pas encore un contrat figé. La décision de Rivaldo sur l'adaptateur cryptographique Bouncy Castle valide ce choix d'implémentation ; elle ne vaut pas approbation de toutes les sections du protocole et de la sécurité. Avant de figer v1, Rivaldo doit :
 
 1. Confirmer avec Rayan et Rivaldo les usages clavier HID et le mapping des boutons de manette.
 2. Relire ensemble les temporisations, l'idempotence et le relâchement 250 ms selon les contraintes d'injection Windows.

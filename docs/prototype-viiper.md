@@ -1,7 +1,8 @@
-# Prototype VIIPER — manette Xbox 360 virtuelle (J0)
+# Backend manette virtuelle Windows — VIIPER
 
-Prototype local pour vérifier que VIIPER crée une manette virtuelle utilisable par Windows.
-Ce n'est pas encore le compagnon : le compagnon C# appellera plus tard la même API.
+Le compagnon Windows utilise l'API TCP locale de VIIPER pour créer ou réutiliser une
+manette Xbox 360 virtuelle. Les demandes Xbox, PS4 et PS5 utilisent le mapping XInput
+commun défini dans `protocole.md`.
 
 ## Logiciels testés
 
@@ -14,25 +15,31 @@ Ce n'est pas encore le compagnon : le compagnon C# appellera plus tard la même 
 
 Les binaires VIIPER et usbip-win2 ne sont pas versionnés dans le dépôt.
 
-## Fichiers
+## Intégration au compagnon
 
-- `windows/prototypes/viiper/probe.py` : crée un bus et une manette Xbox 360 virtuels, ouvre le flux et envoie des entrées animées (boutons, sticks, gâchettes, croix).
-- `windows/prototypes/viiper/check_xinput.ps1` : lit l'état de la manette avec XInput et affiche les valeurs.
+- `windows/Rrr.Companion/Input/ViiperGamepadInjector.cs` : appelle l'API sur `127.0.0.1:3242`, crée/réutilise un bus et un périphérique `xbox360`, puis écrit les états XInput au format VIIPER de 20 octets little-endian.
+- À la fermeture ou à la perte de session, le compagnon envoie d'abord un état neutre pour relâcher boutons, gâchettes et sticks.
+- Si l'API ou le pilote n'est pas disponible, `OPEN` renvoie `DRIVER_MISSING` (`0x0006`).
+- `windows/prototypes/viiper/probe.py` et `check_xinput.ps1` restent des outils manuels pour tester le pilote hors du compagnon.
 
-## Lancer le prototype
+## Prérequis d'installation
 
-1. Démarrer le serveur VIIPER : `viiper.exe server --no-tray`. Le serveur écoute sur `127.0.0.1` (USBIP 3241, API 3242). Le mot de passe API est stocké dans `%APPDATA%\VIIPER\viiper.key.txt` ; ne pas l'afficher.
-2. Dans un autre terminal : `py -3 windows/prototypes/viiper/probe.py` (durée par défaut : 600 s ; passer une durée en secondes en argument, par exemple `60`).
-3. Ouvrir `joy.cpl`, ou lancer `powershell.exe -NoProfile -ExecutionPolicy Bypass -File windows/prototypes/viiper/check_xinput.ps1`.
+Installer VIIPER 0.10.1 et usbip-win2 0.9.8.1 avec leurs pilotes depuis leurs sources
+officielles, puis démarrer le service VIIPER :
 
-## Résultats observés
+```powershell
+viiper.exe server --no-tray
+```
 
-- Le serveur répond à `ping` et crée le bus et la manette `xbox360`.
-- Windows affiche « Contrôleur XBOX 360 pour Windows » dans `joy.cpl`, avec le statut OK.
-- `check_xinput.ps1` voit la manette (index 0) et les valeurs changent pendant l'animation : boutons (`0x1000`, `0x2000`, ...), gâchettes (`lt`, `rt`), sticks.
+Le serveur doit écouter uniquement sur la boucle locale : USBIP `3241`, API `3242`.
+L'installation de pilotes système demande des droits administrateur ; le compagnon ne
+télécharge ni n'installe de pilotes.
 
-## Limites
+## Validation et limites
 
-- Le script Python sert uniquement à la vérification J0. Ce n'est pas un composant du produit.
-- L'installation de VIIPER, d'usbip-win2 et des pilotes sera intégrée au compagnon plus tard (jalon J5).
-- Aucun test hors réseau local de test.
+- Les tests C# vérifient la création/réutilisation du périphérique, le mapping XInput,
+  le format binaire envoyé et l'envoi d'un état neutre à la fermeture.
+- Ce poste n'a pas VIIPER ni ses pilotes installés : l'injection dans un jeu ou `joy.cpl`
+  reste à tester après installation.
+- PS4 et PS5 sont exposées au PC comme manette Xbox 360/XInput, pas comme périphériques
+  DirectInput ou HID PlayStation natifs.
