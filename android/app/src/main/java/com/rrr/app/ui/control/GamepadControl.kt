@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -189,6 +190,16 @@ fun GamepadControl(
         }
     }
 
+    val txCount by sender.txCount.collectAsState()
+    var txPulse by remember { mutableStateOf(false) }
+    LaunchedEffect(txCount) {
+        if (txCount > 0L) {
+            txPulse = true
+            delay(110)
+            txPulse = false
+        }
+    }
+
     val linkLabel = when (mode) {
         Mode.WIFI -> "UDP"
         Mode.BLUETOOTH -> "RFCOMM"
@@ -216,6 +227,8 @@ fun GamepadControl(
         connected = connected,
         batteryPercent = batteryPercent,
         isCharging = isCharging,
+        isDemoMode = sender.isDemoMode,
+        txPulse = txPulse,
         keyboardZonePressed = keyboardPressed,
         disconnectZonePressed = disconnectPressed,
     )
@@ -390,33 +403,36 @@ private fun GamepadSurface(
                                         when (zone) {
                                             is HitZone.Button -> {
                                                 val accent = buttonAccent(zone.button, state.device, profileAccent)
-                                                shockwaves.spawn(designPos, zone.radius, accent, now)
+                                                // Snap ripple directly onto the button center so it frames the button cleanly.
+                                                shockwaves.spawn(zone.center, zone.radius * 0.90f, accent, now)
                                                 fxActive = true
                                                 fxFrameTick = now
                                                 haptics.buttonPress()
-                                                val dirX = ((designPos.x - 500f) / 500f).coerceIn(-1f, 1f)
-                                                val dirY = ((designPos.y - 270f) / 270f).coerceIn(-1f, 1f)
+                                                val dirX = ((zone.center.x - 500f) / 500f).coerceIn(-1f, 1f)
+                                                val dirY = ((zone.center.y - 270f) / 270f).coerceIn(-1f, 1f)
                                                 latestImpact.value(dirX, dirY, 0.72f)
                                                 latestButtonDown.value(zone.button)
                                                 active[change.id] = ActiveTouch.Btn(zone.button)
                                             }
                                             is HitZone.RectButton -> {
                                                 val accent = buttonAccent(zone.button, state.device, profileAccent)
-                                                val rad = maxOf(zone.rect.width, zone.rect.height) * 0.45f
-                                                shockwaves.spawn(designPos, rad, accent, now)
+                                                val isPad = zone.button == GamepadButton.TOUCHPAD
+                                                val rippleCenter = if (isPad) designPos else zone.rect.center
+                                                val rad = if (isPad) 24f else minOf(zone.rect.width, zone.rect.height) * 0.56f
+                                                shockwaves.spawn(rippleCenter, rad, accent, now)
                                                 fxActive = true
                                                 fxFrameTick = now
                                                 haptics.buttonPress()
-                                                if (zone.button == GamepadButton.TOUCHPAD) {
+                                                if (isPad) {
                                                     touchpadComet.add(designPos, now)
                                                 }
                                                 latestButtonDown.value(zone.button)
-                                                active[change.id] = ActiveTouch.Btn(zone.button, isTouchpad = zone.button == GamepadButton.TOUCHPAD)
+                                                active[change.id] = ActiveTouch.Btn(zone.button, isTouchpad = isPad)
                                             }
                                             is HitZone.Trigger -> {
                                                 val progress = triggerProgress(designPos, zone.rect)
-                                                val rad = zone.rect.width * 0.48f
-                                                shockwaves.spawn(designPos, rad, profileAccent, now)
+                                                val rad = minOf(zone.rect.width, zone.rect.height) * 0.56f
+                                                shockwaves.spawn(zone.rect.center, rad, profileAccent, now)
                                                 fxActive = true
                                                 fxFrameTick = now
                                                 haptics.triggerRamp(progress)
@@ -427,7 +443,7 @@ private fun GamepadSurface(
                                             is HitZone.Dpad -> {
                                                 val dir = dpadDirection(designPos, zone)
                                                 if (dir != null) {
-                                                    shockwaves.spawn(designPos, 38f, profileAccent, now)
+                                                    shockwaves.spawn(dpadKeyCenter(zone, dir), zone.outerRadius * 0.30f, profileAccent, now)
                                                     fxActive = true
                                                     fxFrameTick = now
                                                     haptics.buttonPress()
@@ -438,7 +454,7 @@ private fun GamepadSurface(
                                             is HitZone.Stick -> {
                                                 val (sx, sy) = stickVector(designPos, zone)
                                                 val mag = hypot(sx, sy)
-                                                shockwaves.spawn(designPos, 28f, profileAccent, now)
+                                                shockwaves.spawn(zone.center, zone.radius * 0.60f, profileAccent, now)
                                                 fxActive = true
                                                 fxFrameTick = now
                                                 latestStickChange.value(zone.isLeft, sx, sy, true)
@@ -518,7 +534,7 @@ private fun GamepadSurface(
                                                 }
                                                 t.current = next
                                                 if (next != null) {
-                                                    shockwaves.spawn(designPos, 32f, profileAccent, now)
+                                                    shockwaves.spawn(dpadKeyCenter(t.zone, next), t.zone.outerRadius * 0.28f, profileAccent, now)
                                                     fxActive = true
                                                     fxFrameTick = now
                                                     haptics.buttonPress()
@@ -660,6 +676,17 @@ private fun dpadDirection(p: Offset, zone: HitZone.Dpad): GamepadButton? {
         if (dx < 0f) GamepadButton.DPAD_LEFT else GamepadButton.DPAD_RIGHT
     } else {
         if (dy < 0f) GamepadButton.DPAD_UP else GamepadButton.DPAD_DOWN
+    }
+}
+
+private fun dpadKeyCenter(zone: HitZone.Dpad, dir: GamepadButton): Offset {
+    val dist = zone.outerRadius * 0.50f
+    return when (dir) {
+        GamepadButton.DPAD_UP -> Offset(zone.center.x, zone.center.y - dist)
+        GamepadButton.DPAD_DOWN -> Offset(zone.center.x, zone.center.y + dist)
+        GamepadButton.DPAD_LEFT -> Offset(zone.center.x - dist, zone.center.y)
+        GamepadButton.DPAD_RIGHT -> Offset(zone.center.x + dist, zone.center.y)
+        else -> zone.center
     }
 }
 

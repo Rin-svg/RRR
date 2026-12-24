@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
@@ -51,6 +52,10 @@ fun buildXboxHitZones(viewport: GamepadViewport): List<HitZone> {
         HitZone.Stick(isLeft = true, center = leftStickCenter, radius = 84f, priority = 17),
         HitZone.Dpad(dpadCenter, outerRadius = 86f, deadRadius = 18f, priority = 15),
         HitZone.Stick(isLeft = false, center = rightStickCenter, radius = 84f, priority = 17),
+
+        // Dedicated LS / RS stick-click buttons
+        HitZone.RectButton(GamepadButton.LS, Rect(130f - lw * 0.85f - 36f, 368f, 130f - lw * 0.85f + 36f, 406f), priority = 18),
+        HitZone.RectButton(GamepadButton.RS, Rect(868f + rw * 0.85f - 36f, 368f, 868f + rw * 0.85f + 36f, 406f), priority = 18),
 
         // ABXY face cluster
         HitZone.Button(GamepadButton.Y, Offset(faceCenter.x, faceCenter.y - faceOrbit), faceR, priority = 14),
@@ -266,7 +271,25 @@ fun DrawScope.drawXboxGamepad(
         clicked = GamepadButton.RS in state.heldButtons,
     )
 
-    // 9. ABXY Neon Action Buttons (upper-right)
+    // 9. Dedicated LS / RS analog click buttons
+    drawStickClickPill(
+        rect = Rect(130f - lw * 0.85f - 34f, 370f, 130f - lw * 0.85f + 34f, 404f),
+        label = "LS",
+        accent = GamepadPalette.XboxTeal,
+        pressed = GamepadButton.LS in state.heldButtons,
+        textMeasurer = textMeasurer,
+        density = density,
+    )
+    drawStickClickPill(
+        rect = Rect(868f + rw * 0.85f - 34f, 370f, 868f + rw * 0.85f + 34f, 404f),
+        label = "RS",
+        accent = GamepadPalette.XboxGreen,
+        pressed = GamepadButton.RS in state.heldButtons,
+        textMeasurer = textMeasurer,
+        density = density,
+    )
+
+    // 10. ABXY Neon Action Buttons (upper-right)
     val faceCenter = Offset(832f + rw * 0.85f, 232f)
     val orbit = 58f
     val faceR = 31f
@@ -320,8 +343,13 @@ private fun DrawScope.drawXboxTopStatusPill(
         style = Stroke(1.3f),
     )
 
-    val statusColor = if (state.connected) GamepadPalette.StatusConnected else GamepadPalette.StatusConnecting
-    drawCircle(statusColor.copy(alpha = 0.35f), 8f, Offset(268f, rect.center.y))
+    val statusColor = when {
+        state.isDemoMode -> GamepadPalette.StatusConnecting
+        state.txPulse -> Color.White
+        state.connected -> GamepadPalette.StatusConnected
+        else -> GamepadPalette.StatusConnecting
+    }
+    drawCircle(statusColor.copy(alpha = if (state.txPulse) 0.55f else 0.35f), if (state.txPulse) 10f else 8f, Offset(268f, rect.center.y))
     drawCircle(statusColor, 4.4f, Offset(268f, rect.center.y))
 
     val targetLabel = state.targetName.take(14)
@@ -338,13 +366,17 @@ private fun DrawScope.drawXboxTopStatusPill(
     )
     val targetW = measureDesignTextWidth(textMeasurer, density, targetLabel, targetSize, FontWeight.Bold)
 
-    val statusWord = if (state.connected) "CONNECTED" else "CONNECTING"
+    val statusWord = when {
+        state.isDemoMode -> "APERÇU"
+        state.connected -> "CONNECTED"
+        else -> "CONNECTING"
+    }
     drawDesignText(
         textMeasurer, density,
         text = "$statusWord · ${state.modeLabel} · ${state.linkLabel} (${state.latencyText})",
         center = Offset((targetX + targetW + 18f).coerceAtMost(430f), rect.center.y),
-        sizeUnits = 11.8f,
-        color = GamepadPalette.TextSecondary,
+        sizeUnits = 11.4f,
+        color = if (state.isDemoMode) GamepadPalette.StatusConnecting else GamepadPalette.TextSecondary,
         weight = FontWeight.Medium,
         anchorStart = true,
     )
@@ -482,20 +514,27 @@ private fun DrawScope.drawXboxDpad(
     )
     chevrons.forEach { (btn, pos, deg) ->
         val pressed = btn in held
-        if (pressed) {
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(GamepadPalette.XboxGreen.copy(alpha = 0.45f), Color.Transparent),
+        withTransform({
+            if (pressed) {
+                translate(left = 0f, top = 1.8f)
+                scale(scaleX = 0.88f, scaleY = 0.88f, pivot = pos)
+            }
+        }) {
+            if (pressed) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(GamepadPalette.XboxGreen.copy(alpha = 0.42f), Color.Transparent),
+                        center = pos,
+                        radius = 22f,
+                    ),
+                    radius = 22f,
                     center = pos,
-                    radius = 28f,
-                ),
-                radius = 28f,
-                center = pos,
-            )
+                )
+            }
+            val cp = chevronPath(pos, 10f, deg)
+            if (pressed) drawGlowPath(cp, GamepadPalette.XboxGreen, coreWidth = 2.0f, intensity = 1.15f)
+            drawPath(cp, if (pressed) Color.White else Color(0xFFB5C4C1), style = Stroke(2.2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
-        val cp = chevronPath(pos, 10f, deg)
-        if (pressed) drawGlowPath(cp, GamepadPalette.XboxGreen, coreWidth = 2.0f, intensity = 1.2f)
-        drawPath(cp, if (pressed) Color.White else Color(0xFFB5C4C1), style = Stroke(2.2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 }
 

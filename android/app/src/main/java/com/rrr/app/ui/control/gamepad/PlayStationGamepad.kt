@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Density
@@ -30,8 +31,8 @@ fun buildPlayStationHitZones(
     val lw = viewport.wingSpread
     val rw = viewport.wingSpread
 
-    val l1Rect = if (isPs5) Rect(46f - lw, 42f, 160f - lw, 144f) else Rect(52f - lw, 44f, 162f - lw, 148f)
-    val l2Rect = if (isPs5) Rect(168f - lw, 42f, 290f - lw, 122f) else Rect(170f - lw, 44f, 282f - lw, 126f)
+    val l2Rect = if (isPs5) Rect(46f - lw, 42f, 160f - lw, 144f) else Rect(52f - lw, 44f, 162f - lw, 148f)
+    val l1Rect = if (isPs5) Rect(168f - lw, 42f, 290f - lw, 122f) else Rect(170f - lw, 44f, 282f - lw, 126f)
     val r1Rect = if (isPs5) Rect(710f + rw, 42f, 832f + rw, 122f) else Rect(718f + rw, 44f, 830f + rw, 126f)
     val r2Rect = if (isPs5) Rect(840f + rw, 42f, 954f + rw, 144f) else Rect(838f + rw, 44f, 948f + rw, 148f)
 
@@ -46,17 +47,24 @@ fun buildPlayStationHitZones(
     val rightStickCenter = Offset(if (isPs5) 674f else 682f, if (isPs5) 392f else 394f)
     val stickR = if (isPs5) 78f else 82f
 
+    val l3Rect = Rect(dpadCenter.x - 36f, 418f, dpadCenter.x + 36f, 456f)
+    val r3Rect = Rect(faceCenter.x - 36f, 418f, faceCenter.x + 36f, 456f)
+
     val touchpadRect = if (isPs5) Rect(336f, 146f, 664f, 306f) else Rect(342f, 152f, 658f, 308f)
 
     val dockTop = 488f
     val dockBottom = 540f
 
     return listOf(
-        // Triggers / bumpers (outer = L1/R2, inner = L2/R1 matching visual renders)
-        HitZone.RectButton(GamepadButton.LB, l1Rect, priority = 16),
+        // Triggers / bumpers — symmetrically mirrored: outer = L2/R2, inner = L1/R1
         HitZone.Trigger(isLeft = true, rect = l2Rect, priority = 16),
+        HitZone.RectButton(GamepadButton.LB, l1Rect, priority = 16),
         HitZone.RectButton(GamepadButton.RB, r1Rect, priority = 16),
         HitZone.Trigger(isLeft = false, rect = r2Rect, priority = 16),
+
+        // Dedicated L3 / R3 stick-click buttons
+        HitZone.RectButton(GamepadButton.LS, l3Rect, priority = 18),
+        HitZone.RectButton(GamepadButton.RS, r3Rect, priority = 18),
 
         // D-Pad (single multi-direction zone supports smooth thumb sliding!)
         HitZone.Dpad(dpadCenter, outerRadius = dpadR, deadRadius = 20f, priority = 15),
@@ -77,7 +85,7 @@ fun buildPlayStationHitZones(
         HitZone.RectButton(GamepadButton.TOUCHPAD, touchpadRect, priority = 11),
         HitZone.Button(GamepadButton.GUIDE, Offset(500f, if (isPs5) 390f else 398f), 36f, priority = 16),
         HitZone.Button(GamepadButton.MUTE, Offset(430f, if (isPs5) 390f else 402f), 24f, priority = 15),
-        HitZone.Button(GamepadButton.RS, Offset(570f, if (isPs5) 390f else 402f), 24f, priority = 15),
+        HitZone.Button(GamepadButton.TOUCHPAD, Offset(570f, if (isPs5) 390f else 402f), 24f, priority = 15),
 
         // Bottom telemetry dock interactive buttons
         HitZone.OpenKeyboard(Rect(478f, dockTop, 658f, dockBottom), priority = 25),
@@ -153,34 +161,34 @@ fun DrawScope.drawPs4Gamepad(
     // 3. Top center floating status pill
     drawPs4TopStatusPill(state, mode, textMeasurer, density)
 
-    // 4. Curved shoulder triggers (L1 / L2 / R1 / R2)
-    val l1Path = ps4OuterTriggerLeft(lw)
-    val l2Path = ps4InnerTriggerLeft(lw)
+    // 4. Curved shoulder triggers — symmetrically mirrored: L2 (outer) / L1 (inner) ↔ R1 (inner) / R2 (outer)
+    val l2Path = ps4OuterTriggerLeft(lw)
+    val l1Path = ps4InnerTriggerLeft(lw)
     val r1Path = ps4InnerTriggerRight(rw)
     val r2Path = ps4OuterTriggerRight(rw)
 
     drawShoulderButton(
-        path = l1Path,
+        path = l2Path,
         bounds = Rect(52f - lw, 46f, 158f - lw, 144f),
-        label = "L1",
+        label = "L2",
         textMeasurer = textMeasurer,
         density = density,
         glowColor = GamepadPalette.Ps4Cyan,
         rimHighlight = Color(0xFF9EE8FF),
         labelColor = Color(0xFFCDE9F5),
-        pressAmount = if (GamepadButton.LB in state.heldButtons) 1f else 0f,
+        pressAmount = state.leftTrigger,
         labelOffset = Offset(6f, -8f),
     )
     drawShoulderButton(
-        path = l2Path,
+        path = l1Path,
         bounds = Rect(170f - lw, 46f, 278f - lw, 122f),
-        label = "L2",
+        label = "L1",
         textMeasurer = textMeasurer,
         density = density,
         glowColor = GamepadPalette.Ps4Blue,
         rimHighlight = Color(0xFF8CC4FF),
         labelColor = Color(0xFFCDE0F8),
-        pressAmount = state.leftTrigger,
+        pressAmount = if (GamepadButton.LB in state.heldButtons) 1f else 0f,
         labelOffset = Offset(0f, -2f),
     )
     drawShoulderButton(
@@ -294,15 +302,33 @@ fun DrawScope.drawPs4Gamepad(
     drawSmallRoundConsoleButton(
         center = Offset(570f, 402f),
         radius = 18f,
-        pressed = GamepadButton.RS in state.heldButtons,
+        pressed = GamepadButton.TOUCHPAD in state.heldButtons,
         accent = GamepadPalette.Ps4Cyan,
     ) { c ->
         drawCircle(
-            color = if (GamepadButton.RS in state.heldButtons) GamepadPalette.Ps4Cyan else Color(0xFF909CAE),
+            color = if (GamepadButton.TOUCHPAD in state.heldButtons) GamepadPalette.Ps4Cyan else Color(0xFF909CAE),
             radius = 4.8f,
             center = c,
         )
     }
+
+    // Dedicated L3 / R3 analog click buttons
+    drawStickClickPill(
+        rect = Rect(160f - lw - 34f, 420f, 160f - lw + 34f, 454f),
+        label = "L3",
+        accent = GamepadPalette.Ps4Blue,
+        pressed = GamepadButton.LS in state.heldButtons,
+        textMeasurer = textMeasurer,
+        density = density,
+    )
+    drawStickClickPill(
+        rect = Rect(840f + rw - 34f, 420f, 840f + rw + 34f, 454f),
+        label = "R3",
+        accent = GamepadPalette.Ps4Cyan,
+        pressed = GamepadButton.RS in state.heldButtons,
+        textMeasurer = textMeasurer,
+        density = density,
+    )
 
     // 11. Bottom telemetry dock bar
     drawPlayStationBottomDock(viewport, state, isPs5 = false, textMeasurer, density)
@@ -380,22 +406,10 @@ fun DrawScope.drawPs5Gamepad(
     // 3. Top status pill with outlined PS5 badge
     drawPs5TopStatusPill(state, mode, textMeasurer, density)
 
-    // 4. DualSense luminous ice-white/blue shoulder triggers
+    // 4. DualSense luminous shoulder triggers — symmetrically mirrored: L2/L1 ↔ R1/R2
     drawShoulderButton(
         path = ps5OuterTriggerLeft(lw),
         bounds = Rect(46f - lw, 44f, 158f - lw, 140f),
-        label = "L1",
-        textMeasurer = textMeasurer,
-        density = density,
-        glowColor = Color(0xFF7FAEF8),
-        rimHighlight = GamepadPalette.Ps5Ice,
-        labelColor = Color(0xFFEAF2FC),
-        pressAmount = if (GamepadButton.LB in state.heldButtons) 1f else 0f,
-        labelOffset = Offset(0f, -8f),
-    )
-    drawShoulderButton(
-        path = ps5InnerTriggerLeft(lw),
-        bounds = Rect(168f - lw, 44f, 286f - lw, 116f),
         label = "L2",
         textMeasurer = textMeasurer,
         density = density,
@@ -403,6 +417,18 @@ fun DrawScope.drawPs5Gamepad(
         rimHighlight = GamepadPalette.Ps5Ice,
         labelColor = Color(0xFFEAF2FC),
         pressAmount = state.leftTrigger,
+        labelOffset = Offset(0f, -8f),
+    )
+    drawShoulderButton(
+        path = ps5InnerTriggerLeft(lw),
+        bounds = Rect(168f - lw, 44f, 286f - lw, 116f),
+        label = "L1",
+        textMeasurer = textMeasurer,
+        density = density,
+        glowColor = Color(0xFF7FAEF8),
+        rimHighlight = GamepadPalette.Ps5Ice,
+        labelColor = Color(0xFFEAF2FC),
+        pressAmount = if (GamepadButton.LB in state.heldButtons) 1f else 0f,
         labelOffset = Offset(0f, -2f),
     )
     drawShoulderButton(
@@ -523,8 +549,26 @@ fun DrawScope.drawPs5Gamepad(
     )
     drawPs5HorizontalPill(
         center = Offset(568f, 390f),
-        pressed = GamepadButton.RS in state.heldButtons,
+        pressed = GamepadButton.TOUCHPAD in state.heldButtons,
         mutedIcon = true,
+    )
+
+    // Dedicated L3 / R3 analog click buttons
+    drawStickClickPill(
+        rect = Rect(166f - lw - 34f, 420f, 166f - lw + 34f, 454f),
+        label = "L3",
+        accent = GamepadPalette.Ps5Blue,
+        pressed = GamepadButton.LS in state.heldButtons,
+        textMeasurer = textMeasurer,
+        density = density,
+    )
+    drawStickClickPill(
+        rect = Rect(834f + rw - 34f, 420f, 834f + rw + 34f, 454f),
+        label = "R3",
+        accent = GamepadPalette.Ps5CyanDot,
+        pressed = GamepadButton.RS in state.heldButtons,
+        textMeasurer = textMeasurer,
+        density = density,
     )
 
     // 12. Bottom telemetry dock bar
@@ -573,17 +617,27 @@ private fun DrawScope.drawPs4TopStatusPill(
         weight = FontWeight.Bold,
         anchorStart = true,
     )
-    val statusColor = if (state.connected) GamepadPalette.StatusConnected else GamepadPalette.StatusConnecting
-    drawCircle(statusColor.copy(alpha = 0.35f), 8f, Offset(340f, 76f))
+    val statusColor = when {
+        state.isDemoMode -> GamepadPalette.StatusConnecting
+        state.txPulse -> Color.White
+        state.connected -> GamepadPalette.StatusConnected
+        else -> GamepadPalette.StatusConnecting
+    }
+    val statusText = when {
+        state.isDemoMode -> "APERÇU · DÉMO"
+        state.connected -> "CONNECTED"
+        else -> "CONNECTING"
+    }
+    drawCircle(statusColor.copy(alpha = if (state.txPulse) 0.55f else 0.35f), if (state.txPulse) 10f else 8f, Offset(340f, 76f))
     drawCircle(statusColor, 4.3f, Offset(340f, 76f))
     drawDesignText(
         textMeasurer, density,
-        text = if (state.connected) "CONNECTED" else "CONNECTING",
+        text = statusText,
         center = Offset(352f, 76f),
-        sizeUnits = 11.8f,
-        color = statusColor,
+        sizeUnits = 11.0f,
+        color = if (state.isDemoMode) GamepadPalette.StatusConnecting else GamepadPalette.StatusConnected,
         weight = FontWeight.SemiBold,
-        letterSpacingUnits = 0.5f,
+        letterSpacingUnits = 0.4f,
         anchorStart = true,
     )
 
@@ -684,15 +738,25 @@ private fun DrawScope.drawPs5TopStatusPill(
         weight = FontWeight.Bold,
         anchorStart = true,
     )
-    val statusColor = if (state.connected) GamepadPalette.StatusConnected else GamepadPalette.StatusConnecting
-    drawCircle(statusColor.copy(alpha = 0.3f), 7f, Offset(348f, 76f))
+    val statusColor = when {
+        state.isDemoMode -> GamepadPalette.StatusConnecting
+        state.txPulse -> Color.White
+        state.connected -> GamepadPalette.StatusConnected
+        else -> GamepadPalette.StatusConnecting
+    }
+    val statusText = when {
+        state.isDemoMode -> "APERÇU · DÉMO"
+        state.connected -> "CONNECTED"
+        else -> "CONNECTING"
+    }
+    drawCircle(statusColor.copy(alpha = if (state.txPulse) 0.55f else 0.3f), if (state.txPulse) 9f else 7f, Offset(348f, 76f))
     drawCircle(statusColor, 4.0f, Offset(348f, 76f))
     drawDesignText(
         textMeasurer, density,
-        text = if (state.connected) "CONNECTED" else "CONNECTING",
+        text = statusText,
         center = Offset(359f, 76f),
-        sizeUnits = 11.2f,
-        color = statusColor,
+        sizeUnits = 10.6f,
+        color = if (state.isDemoMode) GamepadPalette.StatusConnecting else GamepadPalette.StatusConnected,
         weight = FontWeight.SemiBold,
         anchorStart = true,
     )
@@ -953,41 +1017,50 @@ private fun DrawScope.drawPlayStationDpad(
         val accent = if (isPs5) GamepadPalette.Ps5Blue else GamepadPalette.Ps4Cyan
         val kp = psDpadKeyPath(center, outerRadius, angleDeg)
 
-        // Subtle recessed drop shadow under each cap
-        drawPath(kp, Color.Black.copy(alpha = 0.65f), style = Stroke(5.5f, join = StrokeJoin.Round))
-        if (pressed) {
-            drawGlowPath(kp, accent, coreWidth = 2.2f, intensity = 1.2f)
-        }
-        drawPath(
-            path = kp,
-            brush = Brush.verticalGradient(
-                colors = if (pressed) listOf(lerpColor(Color(0xFF2D3A4E), accent, 0.35f), Color(0xFF1A2434))
-                else listOf(Color(0xFF343D4C), Color(0xFF1D232E), Color(0xFF141820)),
-                startY = keyCenter.y - 24f,
-                endY = keyCenter.y + 24f,
-            ),
-        )
-        drawPath(
-            path = kp,
-            color = if (pressed) Color.White.copy(alpha = 0.85f) else Color.White.copy(alpha = if (isPs5) 0.28f else 0.16f),
-            style = Stroke(1.4f, join = StrokeJoin.Round),
-        )
+        // Anchored dark socket cavity behind each D-pad cap so sinking reads clearly
+        drawPath(kp, Color.Black.copy(alpha = if (pressed) 0.88f else 0.65f), style = Stroke(if (pressed) 7f else 5.5f, join = StrokeJoin.Round))
+        if (pressed) drawPath(kp, Color(0xFF040609))
 
-        // Arrow triangle inside each key
-        val triCenter = when (btn) {
-            GamepadButton.DPAD_UP -> Offset(center.x, center.y - outerRadius * 0.56f)
-            GamepadButton.DPAD_DOWN -> Offset(center.x, center.y + outerRadius * 0.56f)
-            GamepadButton.DPAD_LEFT -> Offset(center.x - outerRadius * 0.56f, center.y)
-            GamepadButton.DPAD_RIGHT -> Offset(center.x + outerRadius * 0.56f, center.y)
-            else -> keyCenter
-        }
-        val tri = trianglePath(triCenter, 10.5f, angleDeg)
-        if (isPs5) {
-            if (pressed) drawGlowPath(tri, GamepadPalette.Ps5Blue, coreWidth = 2.0f, intensity = 1.2f)
-            drawPath(tri, if (pressed) Color.White else GamepadPalette.Ps5Ice, style = Stroke(2.0f, join = StrokeJoin.Round))
-        } else {
-            drawPath(tri, GamepadPalette.Ps4Cyan.copy(alpha = if (pressed) 0.55f else 0.28f), style = Stroke(4.5f, join = StrokeJoin.Round))
-            drawPath(tri, if (pressed) Color.White else Color(0xFF5FE4FF))
+        withTransform({
+            if (pressed) {
+                translate(left = 0f, top = 2.0f)
+                scale(scaleX = 0.88f, scaleY = 0.88f, pivot = keyCenter)
+            }
+        }) {
+            if (pressed) {
+                drawGlowPath(kp, accent, coreWidth = 2.2f, intensity = 1.1f)
+            }
+            drawPath(
+                path = kp,
+                brush = Brush.verticalGradient(
+                    colors = if (pressed) listOf(Color(0xFF0D121B), lerpColor(Color(0xFF1A2535), accent, 0.30f))
+                    else listOf(Color(0xFF343D4C), Color(0xFF1D232E), Color(0xFF141820)),
+                    startY = keyCenter.y - 24f,
+                    endY = keyCenter.y + 24f,
+                ),
+            )
+            drawPath(
+                path = kp,
+                color = if (pressed) Color.White.copy(alpha = 0.88f) else Color.White.copy(alpha = if (isPs5) 0.28f else 0.16f),
+                style = Stroke(1.4f, join = StrokeJoin.Round),
+            )
+
+            // Arrow triangle inside each key sinks with the cap
+            val triCenter = when (btn) {
+                GamepadButton.DPAD_UP -> Offset(center.x, center.y - outerRadius * 0.56f)
+                GamepadButton.DPAD_DOWN -> Offset(center.x, center.y + outerRadius * 0.56f)
+                GamepadButton.DPAD_LEFT -> Offset(center.x - outerRadius * 0.56f, center.y)
+                GamepadButton.DPAD_RIGHT -> Offset(center.x + outerRadius * 0.56f, center.y)
+                else -> keyCenter
+            }
+            val tri = trianglePath(triCenter, 10.5f, angleDeg)
+            if (isPs5) {
+                if (pressed) drawGlowPath(tri, GamepadPalette.Ps5Blue, coreWidth = 2.0f, intensity = 1.2f)
+                drawPath(tri, if (pressed) Color.White else GamepadPalette.Ps5Ice, style = Stroke(2.0f, join = StrokeJoin.Round))
+            } else {
+                drawPath(tri, GamepadPalette.Ps4Cyan.copy(alpha = if (pressed) 0.55f else 0.28f), style = Stroke(4.5f, join = StrokeJoin.Round))
+                drawPath(tri, if (pressed) Color.White else Color(0xFF5FE4FF))
+            }
         }
     }
 }
