@@ -86,6 +86,7 @@ class RrrHelloClient(
         if (frame.type != RrrMessageType.HELLO_ACK) {
             throw RrrProtocolException("Expected HELLO_ACK from RRR companion")
         }
+        println("RRR HELLO_ACK received")
         if (frame.sessionId == 0L || frame.sequence != 0uL || frame.payload.size != HELLO_ACK_SIZE) {
             throw RrrProtocolException("Malformed HELLO_ACK")
         }

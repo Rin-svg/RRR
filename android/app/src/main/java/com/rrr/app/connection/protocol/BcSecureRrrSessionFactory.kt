@@ -59,6 +59,7 @@ class BcSecureRrrSessionFactory(
             password = null
 
             val stage01 = participant.createStage01()
+            println("RRR PAIR stage 01 created")
             val stage02 = exchange(
                 channel = channel,
                 outboundBytes = stage01,
@@ -69,6 +70,7 @@ class BcSecureRrrSessionFactory(
             )
             val stage03 = participant.processStage02(stage02)
             val stage04 = participant.createStage04()
+            println("RRR PAIR stage 03 processed; stage 04 created")
             val stage05 = exchange(
                 channel = channel,
                 outboundBytes = stage04,
@@ -124,6 +126,9 @@ class BcSecureRrrSessionFactory(
     ): ByteArray {
         val outbound = RrrFrameCodec.decodeUdp(outboundBytes)
         retryPrelude.forEach { channel.send(RrrFrameCodec.decodeUdp(it)) }
+        if (outbound.payload.firstOrNull() == 0x04.toByte()) {
+            println("RRR PAIR stage 04 sent")
+        }
         channel.send(outbound)
         val retryDelays = if (channel.supportsDatagramRetransmission) RETRY_DELAYS_MILLIS else emptyList()
         for (retryDelay in retryDelays) {

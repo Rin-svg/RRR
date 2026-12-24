@@ -9,7 +9,7 @@ Cette checklist suit le périmètre Rafael défini dans le README. Les tâches t
 - [x] Ajouter les premiers vecteurs JSON partagés pour Kotlin et C# (`test-vectors/`).
 - [x] Faire relire et valider le protocole et la sécurité par Rivaldo ; incorporer les décisions avant de figer v1. Rivaldo a approuvé dans l'issue #7.
 
-La décision confirmée de Rivaldo autorise l'adaptateur RRR fondé sur les primitives bas niveau Bouncy Castle. `RrrJpakeParticipant` et `BcSecureRrrSessionFactory` portent le côté Android. Le compagnon C# implémente UDP `45800`, RFCOMM, HELLO/PAIR, confirmation J-PAKE, AES-256-GCM, le stockage DPAPI et l'injection clavier/souris. Les manettes sont reliées à VIIPER ; son exécutable 0.10.1 est installé dans le profil utilisateur et l'API locale répond. Le pilote noyau usbip-win2 n'est pas installé, car la session n'a pas les droits administrateur. Les tests partagés, les tests C# et le lancement Android sur Pixel 6a passent. Le Pixel et le PC ont maintenant Bluetooth actif, `BLUETOOTH_CONNECT` est accordée et l'association Bluetooth système est établie. Le socket RFCOMM s'ouvre et le compagnon reçoit HELLO, mais le test réel reste incomplet : après la saisie du code RRR, Android reste en attente et aucun secret d'appairage n'est persisté.
+La décision confirmée de Rivaldo autorise l'adaptateur RRR fondé sur les primitives bas niveau Bouncy Castle. `RrrJpakeParticipant` et `BcSecureRrrSessionFactory` portent le côté Android. Le compagnon C# implémente UDP `45800`, RFCOMM, HELLO/PAIR, confirmation J-PAKE, AES-256-GCM, le stockage DPAPI et l'injection clavier/souris. Les manettes sont reliées à VIIPER 0.10.1 et usbip-win2 0.9.8.1 est installé. La règle Windows Firewall UDP 45800 est active. Le Pixel 6a et le PC ont Bluetooth actif, `BLUETOOTH_CONNECT` est accordée et l'association système est établie. Le Wi-Fi mesure 0 % de perte entre le téléphone et le PC. L'essai RFCOMM réel reste incomplet : Android termine parfois la découverte SDP sans trouver le SCN du service, tandis qu'une ancienne tentative a atteint HELLO/PAIR avant de rester en attente.
 
 ## Android — Connexion et sécurité
 
@@ -26,9 +26,9 @@ La décision confirmée de Rivaldo autorise l'adaptateur RRR fondé sur les prim
 - [x] Implémenter le serveur UDP, le watchdog de 250 ms, la libération des entrées et l'injection `SendInput` clavier/souris.
 - [x] Valider le chiffrement contre `crypto-v1.json` et exécuter un appairage/session UDP complet en boucle locale ; le test vérifie aussi le refus explicite du backend manette absent.
 - [x] Implémenter RFCOMM côté Windows avec l'UUID partagé, le framing par longueur et le partage des sessions sécurisées.
-- [x] Relier les états Xbox/PS4/PS5 à un contrôleur Xbox 360 virtuel via VIIPER ; la dépendance au service et au pilote demeure.
+- [x] Relier les états Xbox/PS4/PS5 à VIIPER. usbip-win2 est installé, le contrôleur XBOX 360 est visible dans PnP, les périphériques PS4/PS5 sont visibles en HID et les streams de contrôle restent actifs dans les tests.
 - [ ] Réaliser les essais croisés Android-PC sur Wi-Fi et partage USB, y compris les pertes, la reconnexion et la libération d'entrée en moins de 250 ms.
-- [ ] Installer VIIPER/usbip-win2 sur un PC de test, puis valider Xbox, PS4 et PS5 dans `joy.cpl`/XInput avant de les annoncer comme utilisables.
+- [ ] Finaliser `joy.cpl`/XInput sur le PC de test avec Xbox, PS4 et PS5, puis valider les axes, les boutons, le neutre et la coupure brutale.
 
 ## Tests préparatoires hors revue
 
@@ -38,7 +38,7 @@ La décision confirmée de Rivaldo autorise l'adaptateur RRR fondé sur les prim
 - [ ] Sur un appareil réel, vérifier le maintien clavier/souris puis la coupure brutale, relâchement côté PC en moins de 250 ms, reconnexion avec nouvelles clés et absence de réutilisation d'entrées de l'ancienne session.
 - [ ] Répéter les scénarios UDP sur Wi-Fi et partage USB : perte, doublons et réordonnancement, heartbeat expiré, nouvel OPEN et reprise après reconnexion.
 - [x] Vérifier les prérequis matériels sur Pixel 6a : appareil visible par ADB, Bluetooth activé, permission `BLUETOOTH_CONNECT` accordée et association Bluetooth système établie avec le PC.
-- [ ] Terminer l'essai RFCOMM réel : le socket s'ouvre et le premier code RRR est reçu, mais après sa saisie l'application reste en attente ; aucun appairage sécurisé n'est enregistré.
+- [ ] Terminer l'essai RFCOMM réel : corriger la découverte Android du service/radio Windows, vérifier HELLO_ACK/PAIR 01-05, enregistrer les clés d'appairage et valider OPEN/STATE/CLOSE.
 - [ ] Vérifier sur appareil réel l'autorisation Bluetooth refusée/révoquée et le HID direct ; ces scénarios restent à tester.
 
 ## Intégration et équipe
@@ -46,10 +46,10 @@ La décision confirmée de Rivaldo autorise l'adaptateur RRR fondé sur les prim
 - [x] Créer le suivi d'équipe GitHub : issue [#7](https://github.com/Rin-svg/RRR/issues/7), avec critères de revue Rivaldo, validation Rayan et cadence.
 - [ ] Choisir avec l'équipe deux créneaux récurrents de 20 minutes par semaine et inscrire le prochain point au calendrier.
 - [x] Relire la partie `Security/` du compagnon Windows contre `securite.md` et les vecteurs partagés ; les essais matériels restent à faire.
-- [ ] Accompagner Rayan sur l'intégration Android et résoudre les dépendances entre `ui`, `emulation` et `connection`.
+- [x] Intégrer Android `ui`, `emulation` et `connection` aux transports réels via `TransportProvider` ; les cas démo restent explicitement séparés du transport RRR.
 - [ ] Exécuter les tests Kotlin/C#, les tests d'intégration téléphone-PC et les contrôles de sécurité avant chaque jalon.
 
-La revue formelle du protocole par Rivaldo est toujours ouverte. L'issue #7 précise les sections à relire et lui demande une réponse explicite « approuvé » ou une liste de changements.
+La revue formelle du protocole par Rivaldo est approuvée dans l'issue #7. Les validations matérielles et l'intégration finale restent les jalons ouverts.
 
 ## Définition de terminé
 

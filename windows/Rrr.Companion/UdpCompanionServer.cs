@@ -240,6 +240,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
             pairingCode);
         _sessions.Add(sessionId, session);
         await SendAsync(helloAck, peer, cancellationToken);
+        Console.WriteLine("RRR HELLO_ACK envoyé.");
     }
 
     private async Task HandlePairAsync(
@@ -293,6 +294,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                     try
                     {
                         stage05 = session.Participant!.VerifyStage04AndCreateStage05(encodedPair);
+                        Console.WriteLine("RRR PAIR: confirmation téléphone validée.");
                     }
                     catch (RrrProtocolException)
                     {
@@ -326,6 +328,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                     session.LastPairResponse = stage05;
                     session.LastValidAt = Stopwatch.GetTimestamp();
                     await SendAsync(stage05, session.Peer, cancellationToken);
+                    Console.WriteLine("RRR PAIR: confirmation PC envoyée.");
                     break;
 
                 default:
