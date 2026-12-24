@@ -4,7 +4,7 @@ Le compagnon Windows utilise l'API TCP locale de VIIPER pour créer ou réutilis
 manette Xbox 360 virtuelle. Les demandes Xbox, PS4 et PS5 utilisent le mapping XInput
 commun défini dans `protocole.md`.
 
-## Logiciels testés
+## Versions validées lors du prototype J0 (résultat historique)
 
 | Élément | Version / état |
 |---|---|
@@ -14,6 +14,8 @@ commun défini dans `protocole.md`.
 | Manette virtuelle | `xbox360` (bus 1, `USB\VID_045E&PID_028E`) |
 
 Les binaires VIIPER et usbip-win2 ne sont pas versionnés dans le dépôt.
+
+Sur le poste de test, l'exécutable VIIPER 0.10.1 a été installé dans le profil utilisateur depuis la release officielle et son SHA-256 a été vérifié (`813509c17016934e0ed9349c4ff03ab1ad8ba23503aa8c3a9c1b4120f4abdd7f`). `viiper.exe server --no-tray` démarre et répond au ping de l'API. Le pilote usbip-win2 reste à installer avec élévation administrateur.
 
 ## Intégration au compagnon
 
@@ -39,7 +41,8 @@ télécharge ni n'installe de pilotes.
 
 - Les tests C# vérifient la création/réutilisation du périphérique, le mapping XInput,
   le format binaire envoyé et l'envoi d'un état neutre à la fermeture.
-- Ce poste n'a pas VIIPER ni ses pilotes installés : l'injection dans un jeu ou `joy.cpl`
-  reste à tester après installation.
+- Ce poste n'a pas le pilote usbip-win2 installé : l'injection dans un jeu ou `joy.cpl`
+  reste à tester après son installation. L'installateur officiel redémarre brièvement les
+  hubs USB 3.0 et recommande de créer un point de restauration avant l'installation.
 - PS4 et PS5 sont exposées au PC comme manette Xbox 360/XInput, pas comme périphériques
   DirectInput ou HID PlayStation natifs.

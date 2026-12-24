@@ -9,7 +9,7 @@ Cette checklist suit le périmètre Rafael défini dans le README. Les tâches t
 - [x] Ajouter les premiers vecteurs JSON partagés pour Kotlin et C# (`test-vectors/`).
 - [ ] Faire relire et valider le protocole et la sécurité par Rivaldo ; incorporer les décisions avant de figer v1.
 
-La décision confirmée de Rivaldo autorise l'adaptateur RRR fondé sur les primitives bas niveau Bouncy Castle. `RrrJpakeParticipant` et `BcSecureRrrSessionFactory` portent le côté Android. Le compagnon C# implémente UDP `45800`, RFCOMM, HELLO/PAIR, confirmation J-PAKE, AES-256-GCM, le stockage DPAPI et l'injection clavier/souris. Les manettes sont reliées à VIIPER via sa boucle locale, mais le service/pilote n'est pas installé sur ce poste. Les tests partagés, les tests C# et le lancement Android sur Pixel 6a passent ; l'interopérabilité Bluetooth physique reste bloquée par l'absence de radio Bluetooth active sur le PC.
+La décision confirmée de Rivaldo autorise l'adaptateur RRR fondé sur les primitives bas niveau Bouncy Castle. `RrrJpakeParticipant` et `BcSecureRrrSessionFactory` portent le côté Android. Le compagnon C# implémente UDP `45800`, RFCOMM, HELLO/PAIR, confirmation J-PAKE, AES-256-GCM, le stockage DPAPI et l'injection clavier/souris. Les manettes sont reliées à VIIPER ; son exécutable 0.10.1 est installé dans le profil utilisateur et l'API locale répond. Le pilote noyau usbip-win2 n'est pas installé, car la session n'a pas les droits administrateur. Les tests partagés, les tests C# et le lancement Android sur Pixel 6a passent ; l'interopérabilité Bluetooth physique reste bloquée par l'absence de radio Bluetooth active sur le PC.
 
 ## Android — Connexion et sécurité
 

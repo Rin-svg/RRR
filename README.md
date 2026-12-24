@@ -51,7 +51,7 @@
 | 🎮 PS5 | ✅ RFCOMM | ✅ | ✅ |
 | 🎮 PS3 | ❌ | ❌ | ❌ |
 
-> **État réel du compagnon Windows :** UDP `45800`, RFCOMM, appairage J-PAKE, AES-256-GCM et injection clavier/souris sont implémentés. Les manettes Xbox/PS4/PS5 sont routées vers une manette Xbox 360 virtuelle via l'API locale VIIPER ; VIIPER et ses pilotes doivent être installés séparément. L'APK compile et démarre sur le Pixel 6a autorisé par ADB. L'essai Bluetooth de bout en bout reste bloqué : le PC de test n'a pas de radio Bluetooth active et le Bluetooth du téléphone est désactivé. Les coches de la matrice décrivent la cible, pas une validation matérielle.
+> **État réel du compagnon Windows :** UDP `45800`, RFCOMM, appairage J-PAKE, AES-256-GCM et injection clavier/souris sont implémentés. Les manettes Xbox/PS4/PS5 sont routées via l'API locale VIIPER ; l'exécutable VIIPER 0.10.1 est installé et son API répond. Le pilote noyau usbip-win2 n'est pas installé (droits administrateur requis), donc l'injection réelle reste bloquée. L'APK compile et démarre sur le Pixel 6a autorisé par ADB. L'essai Bluetooth de bout en bout reste bloqué : le PC de test n'a pas de radio Bluetooth active et le Bluetooth du téléphone est désactivé. Les coches de la matrice décrivent la cible, pas une validation matérielle.
 
 - **HID direct** : sans compagnon. Le téléphone doit prendre en charge le profil HID Device.
 - **RFCOMM, Wi-Fi, USB** : le compagnon est obligatoire.
