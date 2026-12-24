@@ -26,6 +26,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
     private readonly PairingStore _pairings;
     private readonly PairingCodeManager _pairingCodes;
     private readonly Func<IRrrInputInjector> _inputInjectorFactory;
+    private readonly SemaphoreSlim _processing = new(1, 1);
     private readonly Dictionary<uint, Session> _sessions = [];
 
     public UdpCompanionServer(
@@ -60,14 +61,17 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                 }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
                 {
-                    ExpireSessions();
+                    await ExpireSessionsAsync(cancellationToken);
                     continue;
                 }
 
-                ExpireSessions();
                 try
                 {
-                    await ProcessDatagramAsync(datagram.Buffer, datagram.RemoteEndPoint, cancellationToken);
+                    IPEndPoint remote = datagram.RemoteEndPoint;
+                    CompanionPeer peer = new(
+                        remote,
+                        async (frame, token) => _ = await _udp.SendAsync(frame, remote, token));
+                    await ProcessDatagramAsync(datagram.Buffer, peer, cancellationToken);
                 }
                 catch (RrrProtocolException)
                 {
@@ -78,15 +82,24 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                     Console.WriteLine("Échec d'authentification RRR.");
                 }
             }
+
         }
         finally
         {
-            foreach (Session session in _sessions.Values)
+            await _processing.WaitAsync(CancellationToken.None);
+            try
             {
-                DisposeSession(session);
-            }
+                foreach (Session session in _sessions.Values)
+                {
+                    DisposeSession(session);
+                }
 
-            _sessions.Clear();
+                _sessions.Clear();
+            }
+            finally
+            {
+                _processing.Release();
+            }
         }
     }
 
@@ -96,40 +109,71 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         return ValueTask.CompletedTask;
     }
 
+    internal async Task ProcessStreamFrameAsync(
+        byte[] datagram,
+        CompanionPeer peer,
+        CancellationToken cancellationToken) =>
+        await ProcessDatagramAsync(datagram, peer, cancellationToken);
+
+    internal async Task ClosePeerAsync(CompanionPeer peer, CancellationToken cancellationToken)
+    {
+        await _processing.WaitAsync(cancellationToken);
+        try
+        {
+            foreach (Session session in _sessions.Values.Where(session => session.Peer.IsSamePeer(peer)).ToArray())
+            {
+                RemoveSession(session);
+            }
+        }
+        finally
+        {
+            _processing.Release();
+        }
+    }
+
     private async Task ProcessDatagramAsync(
         byte[] datagram,
-        IPEndPoint remote,
+        CompanionPeer peer,
         CancellationToken cancellationToken)
     {
-        RrrPacket packet = RrrFrame.Decode(datagram);
-        if (packet.Type == RrrMessageType.Hello)
+        await _processing.WaitAsync(cancellationToken);
+        try
         {
-            await HandleHelloAsync(datagram, packet, remote, cancellationToken);
-            return;
-        }
+            ExpireSessions();
+            RrrPacket packet = RrrFrame.Decode(datagram);
+            if (packet.Type == RrrMessageType.Hello)
+            {
+                await HandleHelloAsync(datagram, packet, peer, cancellationToken);
+                return;
+            }
 
-        if (!_sessions.TryGetValue(packet.SessionId, out Session? session) ||
-            !session.Remote.Equals(remote))
-        {
-            return;
-        }
+            if (!_sessions.TryGetValue(packet.SessionId, out Session? session) ||
+                !session.Peer.IsSamePeer(peer))
+            {
+                return;
+            }
 
-        if (packet.Type == RrrMessageType.Pair)
-        {
-            await HandlePairAsync(datagram, packet, session, cancellationToken);
-            return;
-        }
+            if (packet.Type == RrrMessageType.Pair)
+            {
+                await HandlePairAsync(datagram, packet, session, cancellationToken);
+                return;
+            }
 
-        if (session.Cipher is not null)
+            if (session.Cipher is not null)
+            {
+                await HandleProtectedAsync(datagram, session, cancellationToken);
+            }
+        }
+        finally
         {
-            await HandleProtectedAsync(datagram, session, cancellationToken);
+            _processing.Release();
         }
     }
 
     private async Task HandleHelloAsync(
         byte[] encodedHello,
         RrrPacket packet,
-        IPEndPoint remote,
+        CompanionPeer peer,
         CancellationToken cancellationToken)
     {
         if (packet.SessionId != 0 ||
@@ -142,11 +186,11 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         }
 
         Session? retransmission = _sessions.Values.FirstOrDefault(session =>
-            session.Remote.Equals(remote) &&
+            session.Peer.IsSamePeer(peer) &&
             session.HelloFrame.AsSpan().SequenceEqual(encodedHello));
         if (retransmission is not null)
         {
-            await SendAsync(retransmission.HelloAckFrame, remote, cancellationToken);
+            await SendAsync(retransmission.HelloAckFrame, peer, cancellationToken);
             return;
         }
 
@@ -185,14 +229,14 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
             password);
         Session session = new(
             sessionId,
-            remote,
+            peer,
             pairingId,
             encodedHello,
             helloAck,
             participant,
             pairingCode);
         _sessions.Add(sessionId, session);
-        await SendAsync(helloAck, remote, cancellationToken);
+        await SendAsync(helloAck, peer, cancellationToken);
     }
 
     private async Task HandlePairAsync(
@@ -206,7 +250,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         {
             if (session.LastPairResponse is not null)
             {
-                await SendAsync(session.LastPairResponse, session.Remote, cancellationToken);
+                await SendAsync(session.LastPairResponse, session.Peer, cancellationToken);
             }
 
             return;
@@ -232,7 +276,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                     session.LastPairResponse =
                         session.Participant!.ProcessStage01AndCreateStage02(encodedPair);
                     session.LastPairFrame = (byte[])encodedPair.Clone();
-                    await SendAsync(session.LastPairResponse, session.Remote, cancellationToken);
+                    await SendAsync(session.LastPairResponse, session.Peer, cancellationToken);
                     break;
 
                 case 0x03:
@@ -269,7 +313,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                     session.LastPairFrame = (byte[])encodedPair.Clone();
                     session.LastPairResponse = stage05;
                     session.LastValidAt = Stopwatch.GetTimestamp();
-                    await SendAsync(stage05, session.Remote, cancellationToken);
+                    await SendAsync(stage05, session.Peer, cancellationToken);
                     break;
 
                 default:
@@ -301,7 +345,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                     session.LastOpenFrame.AsSpan().SequenceEqual(datagram) &&
                     session.LastOpenResponse is not null)
                 {
-                    await SendAsync(session.LastOpenResponse, session.Remote, cancellationToken);
+                    await SendAsync(session.LastOpenResponse, session.Peer, cancellationToken);
                 }
 
                 return;
@@ -448,18 +492,31 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         byte[] frame = session.Cipher!.Seal(type, plaintext);
-        await SendAsync(frame, session.Remote, cancellationToken);
+        await SendAsync(frame, session.Peer, cancellationToken);
         return frame;
     }
 
     private async Task RejectHandshakeAsync(Session session, CancellationToken cancellationToken)
     {
-        await SendAsync(RrrFrame.Create(RrrMessageType.Error, 0, 0, [0x00, 0x05]), session.Remote, cancellationToken);
+        await SendAsync(RrrFrame.Create(RrrMessageType.Error, 0, 0, [0x00, 0x05]), session.Peer, cancellationToken);
         RemoveSession(session);
     }
 
-    private async Task SendAsync(byte[] frame, IPEndPoint remote, CancellationToken cancellationToken) =>
-        _ = await _udp.SendAsync(frame, remote, cancellationToken);
+    private static Task SendAsync(byte[] frame, CompanionPeer peer, CancellationToken cancellationToken) =>
+        peer.SendAsync(frame, cancellationToken);
+
+    private async Task ExpireSessionsAsync(CancellationToken cancellationToken)
+    {
+        await _processing.WaitAsync(cancellationToken);
+        try
+        {
+            ExpireSessions();
+        }
+        finally
+        {
+            _processing.Release();
+        }
+    }
 
     private void ExpireSessions()
     {
@@ -514,7 +571,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
 
     private sealed class Session(
         uint sessionId,
-        IPEndPoint remote,
+        CompanionPeer peer,
         byte[] pairingId,
         byte[] helloFrame,
         byte[] helloAckFrame,
@@ -522,7 +579,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         string? pairingCode) : IDisposable
     {
         public uint SessionId { get; } = sessionId;
-        public IPEndPoint Remote { get; } = remote;
+        public CompanionPeer Peer { get; } = peer;
         public byte[] PairingId { get; } = pairingId;
         public byte[] HelloFrame { get; } = helloFrame;
         public byte[] HelloAckFrame { get; } = helloAckFrame;
@@ -554,4 +611,17 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
             }
         }
     }
+}
+
+internal sealed class CompanionPeer(
+    object identity,
+    Func<byte[], CancellationToken, Task> sendAsync)
+{
+    private readonly object _identity = identity;
+    private readonly Func<byte[], CancellationToken, Task> _sendAsync = sendAsync;
+
+    public bool IsSamePeer(CompanionPeer other) => Equals(_identity, other._identity);
+
+    public Task SendAsync(byte[] frame, CancellationToken cancellationToken) =>
+        _sendAsync(frame, cancellationToken);
 }
