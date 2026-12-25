@@ -475,6 +475,15 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
             return null;
         }
 
+        // A phone that lost the link and reconnects opens a new session while the old one still
+        // waits for its expiry timeout. Once the watchdog has released its inputs it is idle:
+        // drop it so the reconnect is not rejected as busy.
+        foreach (Session stale in _sessions.Values.Where(other =>
+            other != session && other.HasActiveInput && !other.ApplicationActive).ToArray())
+        {
+            RemoveSession(stale);
+        }
+
         if (_sessions.Values.Any(other => other != session && other.HasActiveInput))
         {
             await SendErrorAsync(session, 0x0008, cancellationToken);

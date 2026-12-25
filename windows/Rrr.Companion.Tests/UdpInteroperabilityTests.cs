@@ -240,6 +240,132 @@ public sealed class UdpInteroperabilityTests
         }
     }
 
+    [Fact]
+    public async Task IdleOldSessionDoesNotBlockNewPhoneOpen()
+    {
+        string temporaryDirectory = Path.Combine(Path.GetTempPath(), $"rrr-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(temporaryDirectory);
+        string storePath = Path.Combine(temporaryDirectory, "pairings.json");
+        using CancellationTokenSource cancellation = new(TimeSpan.FromSeconds(20));
+        UdpCompanionServer? server = null;
+        Task? serverTask = null;
+        TestInputInjector inputInjector = new();
+        TestGamepadInjector gamepadInjector = new();
+
+        try
+        {
+            server = new UdpCompanionServer(
+                0,
+                new PairingStore(storePath),
+                new PairingCodeManager(() => "482913"),
+                () => inputInjector,
+                () => gamepadInjector);
+            serverTask = server.RunAsync(cancellation.Token);
+            IPEndPoint companion = new(IPAddress.Loopback, server.LocalPort);
+
+            using UdpClient firstPhone = new(new IPEndPoint(IPAddress.Loopback, 0));
+            using RrrSessionCipher firstCipher = await HandshakeAsync(firstPhone, companion, "482913", cancellation.Token);
+            using UdpClient secondPhone = new(new IPEndPoint(IPAddress.Loopback, 0));
+            using RrrSessionCipher secondCipher = await HandshakeAsync(secondPhone, companion, "482913", cancellation.Token);
+
+            await firstPhone.SendAsync(
+                firstCipher.Seal(RrrMessageType.Open, [(byte)RrrDeviceType.Desktop]),
+                companion,
+                cancellation.Token);
+            Assert.Equal(RrrMessageType.Ready, RrrFrame.Decode((await firstPhone.ReceiveAsync(cancellation.Token)).Buffer).Type);
+            await firstPhone.SendAsync(
+                firstCipher.Seal(RrrMessageType.State, [0x01, 0x01, 0x00, 0x01, 0x04]),
+                companion,
+                cancellation.Token);
+            await Task.Delay(50, cancellation.Token);
+
+            // While the first phone is actively sending input, a second OPEN is rejected as busy.
+            await secondPhone.SendAsync(
+                secondCipher.Seal(RrrMessageType.Open, [(byte)RrrDeviceType.Desktop]),
+                companion,
+                cancellation.Token);
+            byte[] busyError = (await secondPhone.ReceiveAsync(cancellation.Token)).Buffer;
+            Assert.True(secondCipher.TryOpen(busyError, out RrrPacket? busyPacket, out byte[]? busyPayload));
+            Assert.Equal(RrrMessageType.Error, busyPacket!.Type);
+            Assert.Equal(new byte[] { 0x00, 0x08 }, busyPayload);
+
+            // After the watchdog releases the idle first session, the reconnecting phone opens.
+            await Task.Delay(400, cancellation.Token);
+            await secondPhone.SendAsync(
+                secondCipher.Seal(RrrMessageType.Open, [(byte)RrrDeviceType.Desktop]),
+                companion,
+                cancellation.Token);
+            byte[] ready = (await secondPhone.ReceiveAsync(cancellation.Token)).Buffer;
+            Assert.True(secondCipher.TryOpen(ready, out RrrPacket? readyPacket, out _));
+            Assert.Equal(RrrMessageType.Ready, readyPacket!.Type);
+
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => serverTask);
+        }
+        finally
+        {
+            cancellation.Cancel();
+            if (serverTask is not null)
+            {
+                try
+                {
+                    await serverTask;
+                }
+                catch (OperationCanceledException)
+                {
+                }
+            }
+
+            if (server is not null)
+            {
+                await server.DisposeAsync();
+            }
+
+            Directory.Delete(temporaryDirectory, recursive: true);
+        }
+    }
+
+    private static async Task<RrrSessionCipher> HandshakeAsync(
+        UdpClient phone,
+        IPEndPoint companion,
+        string pairingCode,
+        CancellationToken cancellationToken)
+    {
+        byte[] helloPayload = new byte[34];
+        helloPayload[0] = 1;
+        helloPayload[1] = 1;
+        Random.Shared.NextBytes(helloPayload.AsSpan(2));
+        byte[] hello = RrrFrame.Create(RrrMessageType.Hello, 0, 0, helloPayload);
+        await phone.SendAsync(hello, companion, cancellationToken);
+
+        byte[] helloAck = (await phone.ReceiveAsync(cancellationToken)).Buffer;
+        RrrPacket ackPacket = RrrFrame.Decode(helloAck);
+        using JpakeParticipant participant = new(
+            JpakeRole.Phone,
+            ackPacket.SessionId,
+            hello,
+            helloAck,
+            pairingCode);
+
+        await phone.SendAsync(participant.CreateStage01(), companion, cancellationToken);
+        byte[] stage02 = (await phone.ReceiveAsync(cancellationToken)).Buffer;
+        byte[] stage03 = participant.ProcessStage02(stage02);
+        await phone.SendAsync(stage03, companion, cancellationToken);
+        byte[] stage04 = participant.CreateStage04();
+        await phone.SendAsync(stage04, companion, cancellationToken);
+        _ = await phone.ReceiveAsync(cancellationToken);
+        await Task.Delay(350, cancellationToken);
+        await phone.SendAsync(stage03, companion, cancellationToken);
+        await phone.SendAsync(stage04, companion, cancellationToken);
+        byte[] stage05 = (await phone.ReceiveAsync(cancellationToken)).Buffer;
+        JpakeSessionKeys keys = participant.VerifyStage05(stage05);
+
+        return RrrSessionCipher.FromPrk(
+            ackPacket.SessionId,
+            RrrSessionRole.Phone,
+            keys.Prk);
+    }
+
     private sealed class TestGamepadInjector : IRrrGamepadInjector
     {
         public int ReleaseAllCount { get; private set; }
