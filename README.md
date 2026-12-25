@@ -2,7 +2,7 @@
 
 > **Ton téléphone Android devient la manette, le clavier ou la souris de ton PC Windows.**
 
-![Statut](https://img.shields.io/badge/statut-conception-orange)
+![Statut](https://img.shields.io/badge/statut-en%20d%C3%A9veloppement-orange)
 ![Android](https://img.shields.io/badge/Android-9%2B-green)
 ![Windows](https://img.shields.io/badge/Windows-10%2F11-blue)
 ![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-purple)
@@ -299,9 +299,11 @@ RRR/
 │       └── test/
 └── windows/
     ├── Rrr.Companion/
-    │   ├── Network/
+    │   ├── Input/
+    │   ├── Protocol/
     │   ├── Security/
-    │   └── Injection/
+    │   ├── UdpCompanionServer.cs
+    │   └── RfcommCompanionServer.cs
     └── Rrr.Companion.Tests/
 ```
 
@@ -327,12 +329,12 @@ RRR/
 
 ### 🎨 Rayan
 
-- [ ] Créer les écrans du parcours et la navigation
-- [ ] Dessiner les interfaces manette, clavier et souris
-- [ ] Gérer le multitouch (deux sticks et des boutons à la fois)
-- [ ] Coder les émulateurs et les rapports HID
-- [ ] Coder la matrice de compatibilité et ses messages
-- [ ] Écrire les tests unitaires de ses modules
+- [x] Créer les écrans du parcours et la navigation
+- [x] Dessiner les interfaces manette, clavier et souris
+- [x] Gérer le multitouch (deux sticks et des boutons à la fois)
+- [x] Coder les émulateurs et les rapports HID
+- [x] Coder la matrice de compatibilité et ses messages
+- [x] Écrire les tests unitaires de ses modules
 
 ### ⚙️ Rivaldo
 
@@ -368,14 +370,29 @@ gantt
     J5 Stabilisation et version 1 :j5, after j4, 1w
 ```
 
-| Jalon | Rafael | Rayan | Rivaldo | ✅ Terminé quand |
-|---|---|---|---|---|
-| **J0** (S1-S2) | Dépôt, protocole v1 | Navigation vide | Prototype VIIPER | Une manette virtuelle apparaît sur Windows |
-| **J1** (S3-S5) | Transport UDP | Écrans clavier et souris | Réception et `SendInput` | On écrit dans le Bloc-notes depuis le téléphone, sur un réseau isolé |
-| **J2** (S6-S7) | Appairage, chiffrement Android | Écrans code et erreurs | Appairage, chiffrement C# | Un téléphone non appairé est rejeté |
-| **J3** (S8-S9) | États et reconnexion | Interfaces manettes | Injection des manettes | Les sticks et boutons répondent dans un testeur |
-| **J4** (S10-S11) | RFCOMM, USB | Compatibilité complète | RFCOMM côté PC | Chaque ✅ de la matrice est testé |
-| **J5** (S12) | Revue de sécurité | Finitions | Installation | Version 1.0 étiquetée |
+| Jalon | État | Rafael | Rayan | Rivaldo | ✅ Terminé quand |
+|---|---|---|---|---|---|
+| **J0** (S1-S2) | ✅ Terminé | Dépôt, protocole v1 | Navigation vide | Prototype VIIPER | Une manette virtuelle apparaît sur Windows |
+| **J1** (S3-S5) | ✅ Terminé | Transport UDP | Écrans clavier et souris | Réception et `SendInput` | On écrit dans le Bloc-notes depuis le téléphone, sur un réseau isolé |
+| **J2** (S6-S7) | ✅ Terminé | Appairage, chiffrement Android | Écrans code et erreurs | Appairage, chiffrement C# | Un téléphone non appairé est rejeté |
+| **J3** (S8-S9) | ✅ Terminé | États et reconnexion | Interfaces manettes | Injection des manettes | Les sticks et boutons répondent dans un testeur |
+| **J4** (S10-S11) | 🟡 En cours | RFCOMM, USB | Compatibilité complète | RFCOMM côté PC | Chaque ✅ de la matrice est testé |
+| **J5** (S12) | ⬜ À faire | Revue de sécurité | Finitions | Installation | Version 1.0 étiquetée |
+
+**État au 25/12/2026**
+
+- ✅ **J0** : dépôt, `protocole.md` v1, `securite.md` et vecteurs de test ; navigation ; prototype VIIPER (manette Xbox 360 virtuelle visible sous Windows).
+- ✅ **J1** : transport UDP, écrans clavier et souris, `SendInput` ; saisie réelle dans le Bloc-notes depuis le Pixel 6a sur le hotspot Wi‑Fi.
+- ✅ **J2** : J-PAKE et AES-256-GCM côté Android et C#, écran de code, messages d'erreur ; code erroné refusé, téléphone non appairé rejeté, refus de la permission réseau local géré.
+- ✅ **J3** : états complets, heartbeat, reconnexion ; interfaces Xbox, PS4 et PS5 ; les 16 entrées et les deux sticks répondent côté XInput (Wi‑Fi et USB).
+- 🟡 **J4** : USB et Wi‑Fi validés pour clavier, souris et les trois profils manette (voir la matrice). Bluetooth RFCOMM : PAIR/OPEN/READY atteint, mais le flux reste instable ; la matrice n'est pas encore entièrement testée.
+- ⬜ **J5** : revue de sécurité du protocole et du compagnon faite ; il reste l'installation, les finitions et l'étiquette `v1.0` (aucun tag pour l'instant).
+
+**Reste à faire**
+
+- Stabiliser le flux Bluetooth RFCOMM et tester les manettes en Bluetooth.
+- Préparer l'installation et la règle de pare-feu.
+- Finir les finitions, faire la revue finale et étiqueter la version 1.0.
 
 > 🚧 Aucune utilisation hors réseau de test avant la fin de **J2**.
 
