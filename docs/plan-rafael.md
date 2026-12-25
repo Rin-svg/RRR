@@ -27,7 +27,7 @@ La décision confirmée de Rivaldo autorise l'adaptateur RRR fondé sur les prim
 - [x] Valider le chiffrement contre `crypto-v1.json` et exécuter un appairage/session UDP complet en boucle locale ; le test vérifie aussi le refus explicite du backend manette absent.
 - [x] Implémenter RFCOMM côté Windows avec l'UUID partagé, le framing par longueur et le partage des sessions sécurisées.
 - [x] Relier les états Xbox/PS4/PS5 à VIIPER. usbip-win2 est installé, le contrôleur XBOX 360 est visible dans PnP, les périphériques PS4/PS5 sont visibles en HID et les streams de contrôle restent actifs dans les tests.
-- [ ] Réaliser les essais croisés Android-PC sur Wi-Fi et partage USB, y compris les pertes, la reconnexion et la libération d'entrée en moins de 250 ms. Le Pixel envoie les HELLO UDP vers 10.180.155.31:45800, mais le réseau/pare-feu de l'AP n'a pas encore acheminé HELLO jusqu'au compagnon.
+- [ ] Réaliser les essais croisés Android-PC sur Wi-Fi et partage USB, y compris les pertes, la reconnexion et la libération d'entrée en moins de 250 ms. Le Pixel est lié à l'interface Wi-Fi et envoie les HELLO UDP vers 10.180.155.31:45800, mais la capture PktMon ne montre aucune arrivée UDP du téléphone sur le PC. Il faut désactiver l'isolation client/AP sur le Wi-Fi `Rin :Re 382`, puis retirer temporairement toute AP qui ne relaie pas le trafic local.
 - [ ] Finaliser `joy.cpl`/XInput sur le PC de test avec Xbox, PS4 et PS5, puis valider les axes, les boutons, le neutre et la coupure brutale.
 
 ## Tests préparatoires hors revue

@@ -70,7 +70,7 @@ object TransportProvider {
                     BluetoothRfcommConnector(applicationContext).connect(selectedTarget)
                 } else {
                     println("RRR UDP target ${selectedTarget.address}:${UdpDatagramChannel.DEFAULT_PORT}")
-                    UdpDatagramChannel().also { it.connect(selectedTarget) }
+                    UdpDatagramChannel(context = applicationContext).also { it.connect(selectedTarget) }
                 }
             },
             pairingSecretStore = AndroidPairingSecretStore(applicationContext),

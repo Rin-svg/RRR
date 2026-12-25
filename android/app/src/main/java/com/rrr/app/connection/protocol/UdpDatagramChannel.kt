@@ -1,5 +1,8 @@
 package com.rrr.app.connection.protocol
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import com.rrr.app.connection.Target
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -12,6 +15,7 @@ import java.net.InetSocketAddress
 class UdpDatagramChannel(
     private val receiveTimeoutMillis: Int = DEFAULT_RECEIVE_TIMEOUT_MILLIS,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val context: Context? = null,
 ) : RrrFrameChannel {
     override val supportsDatagramRetransmission: Boolean = true
 
@@ -31,6 +35,7 @@ class UdpDatagramChannel(
             var connected = false
             try {
                 candidate.soTimeout = receiveTimeoutMillis
+                bindToActiveWifi(candidate)
                 candidate.connect(InetSocketAddress(target.address, port))
                 socket = candidate
                 connected = true
@@ -39,7 +44,25 @@ class UdpDatagramChannel(
                     candidate.close()
                 }
             }
+
         }
+    }
+
+    private fun bindToActiveWifi(socket: DatagramSocket) {
+        val appContext = context ?: return
+        val manager = appContext.getSystemService(ConnectivityManager::class.java)
+            ?: return
+        val activeNetwork = manager.activeNetwork
+            ?.takeIf { network ->
+                manager.getNetworkCapabilities(network)
+                    ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            }
+        val wifiNetwork = activeNetwork
+            ?: manager.allNetworks.firstOrNull { network ->
+                manager.getNetworkCapabilities(network)
+                    ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            }
+        wifiNetwork?.bindSocket(socket)
     }
 
     override suspend fun send(frame: RrrFrame) {
