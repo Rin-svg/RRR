@@ -23,7 +23,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -91,6 +93,9 @@ class RrrSessionTransport(
 ) : Transport, PairingCodeReceiver, AutoCloseable {
     private val stateMachine = ConnectionStateMachine()
     override val state: StateFlow<ConnectionState> = stateMachine.state
+    private val mutableLatencyMs = MutableStateFlow<Double?>(null)
+    /** Dernier aller-retour PING/PONG mesuré, en millisecondes. */
+    val latencyMs: StateFlow<Double?> = mutableLatencyMs.asStateFlow()
 
     private val rootJob = SupervisorJob()
     private val scope = CoroutineScope(rootJob + Dispatchers.IO)
@@ -209,6 +214,7 @@ class RrrSessionTransport(
             sessionWorker?.cancelAndJoin()
             sessionWorker = null
             currentInput.set(neutralInput(device))
+            mutableLatencyMs.value = null
             if (cleanupFailure != null) {
                 throw cleanupFailure
             }
@@ -232,6 +238,7 @@ class RrrSessionTransport(
                 transition(ConnectionState.Disconnected)
             }
             failures.close()
+            mutableLatencyMs.value = null
             scope.cancel()
         }
     }
@@ -370,6 +377,7 @@ class RrrSessionTransport(
     private fun startSessionWorker(session: ActiveSession) {
         pendingPings.clear()
         lastPongAtMillis.set(monotonicMillis())
+        mutableLatencyMs.value = null
         sessionWorker = scope.launch {
             try {
                 kotlinx.coroutines.coroutineScope {
@@ -411,7 +419,9 @@ class RrrSessionTransport(
                     }
                     val pingSentAt = pendingPings.remove(plaintext.toList())
                     if (pingSentAt != null) {
-                        lastPongAtMillis.set(monotonicMillis())
+                        val now = monotonicMillis()
+                        lastPongAtMillis.set(now)
+                        mutableLatencyMs.value = (now - pingSentAt).toDouble()
                     }
                 }
                 RrrMessageType.ERROR -> {

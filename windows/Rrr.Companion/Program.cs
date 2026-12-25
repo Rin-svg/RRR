@@ -1,4 +1,5 @@
 using System.Runtime.Versioning;
+using System.Windows.Forms;
 
 using Windows.Devices.Bluetooth;
 
@@ -7,7 +8,8 @@ namespace Rrr.Companion;
 [SupportedOSPlatform("windows10.0.17763")]
 internal static class Program
 {
-    private static async Task<int> Main()
+    [STAThread]
+    private static int Main()
     {
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 17763))
         {
@@ -15,15 +17,12 @@ internal static class Program
             return 1;
         }
 
-        using CancellationTokenSource cancellation = new();
-        ConsoleCancelEventHandler cancelHandler = (_, eventArgs) =>
-        {
-            eventArgs.Cancel = true;
-            cancellation.Cancel();
-        };
-        Console.CancelKeyPress += cancelHandler;
+        ApplicationConfiguration.Initialize();
 
-        try
+        using CancellationTokenSource cancellation = new();
+        PairingCodeManager pairingCodes = new();
+        using CompanionWindow window = new(pairingCodes, cancellation.Cancel);
+        Task runTask = Task.Run(async () =>
         {
             BluetoothAdapter? adapter = await BluetoothAdapter.GetDefaultAsync();
             ulong? bluetoothAddress = adapter?.BluetoothAddress is > 0
@@ -31,20 +30,55 @@ internal static class Program
                 : null;
             await using UdpCompanionServer udpServer = new(
                 companionId: Security.CompanionIdentity.LoadOrCreate(),
-                bluetoothAddress: bluetoothAddress);
+                bluetoothAddress: bluetoothAddress,
+                pairingCodes: pairingCodes);
             await using RfcommCompanionServer rfcommServer = new(udpServer);
             await Task.WhenAll(
                 udpServer.RunAsync(cancellation.Token),
                 rfcommServer.RunAsync(cancellation.Token));
-            return 0;
-        }
-        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        });
+
+        _ = runTask.ContinueWith(
+            completed =>
+            {
+                if (!completed.IsFaulted || window.IsDisposed)
+                {
+                    return;
+                }
+
+                Exception error = completed.Exception!.GetBaseException();
+                try
+                {
+                    window.BeginInvoke(new Action(() =>
+                    {
+                        MessageBox.Show(
+                            window,
+                            $"Le compagnon RRR s'est arrêté.\n{error.Message}",
+                            "RRR Compagnon",
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Error);
+                        window.Close();
+                    }));
+                }
+                catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException)
+                {
+                }
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+        Application.Run(window);
+        cancellation.Cancel();
+
+        try
         {
-            return 0;
+            runTask.GetAwaiter().GetResult();
         }
-        finally
+        catch (OperationCanceledException)
         {
-            Console.CancelKeyPress -= cancelHandler;
         }
+
+        return 0;
     }
 }

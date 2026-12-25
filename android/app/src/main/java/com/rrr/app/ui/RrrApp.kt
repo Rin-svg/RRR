@@ -19,6 +19,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +42,7 @@ import com.rrr.app.connection.PlaceholderPcDiscovery
 import com.rrr.app.connection.PlaceholderTransport
 import com.rrr.app.connection.Target
 import com.rrr.app.connection.Transport
+import com.rrr.app.connection.protocol.RrrSessionTransport
 import com.rrr.app.ui.components.NeonBackground
 import com.rrr.app.ui.screens.ConnectingScreen
 import com.rrr.app.ui.screens.DeviceSelectScreen
@@ -50,6 +52,7 @@ import com.rrr.app.ui.theme.RrrCyan
 import com.rrr.app.ui.theme.RrrSurface
 import com.rrr.app.ui.theme.RrrText
 import com.rrr.app.ui.theme.RrrTextDim
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalAnimationApi::class)
@@ -70,7 +73,9 @@ fun RrrApp(
     var pendingConnect by remember { mutableStateOf<Triple<Device, Mode, Target>?>(null) }
     var selectedGamepadDevice by remember { mutableStateOf(Device.XBOX) }
     var switchingControlDevice by remember { mutableStateOf(false) }
-    val latencyMs: Double? = null
+    val noLatency = remember { MutableStateFlow<Double?>(null) }
+    val latencyMs by ((activeSessionTransport as? RrrSessionTransport)?.latencyMs ?: noLatency)
+        .collectAsState()
 
     fun closeOwnedTransportIfNeeded(old: Transport) {
         if (old !== transport && old is AutoCloseable) {
