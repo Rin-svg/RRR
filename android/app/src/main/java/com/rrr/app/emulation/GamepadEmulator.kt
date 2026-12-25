@@ -9,7 +9,7 @@ enum class GamepadButton {
     LS, RS,
     BACK, START, GUIDE,
     DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT,
-    TOUCHPAD, MUTE,
+    TOUCHPAD, MUTE, SHARE,
 }
 
 sealed interface GamepadEvent {

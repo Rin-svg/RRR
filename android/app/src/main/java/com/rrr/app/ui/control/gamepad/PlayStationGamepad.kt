@@ -282,14 +282,24 @@ fun DrawScope.drawPs4Gamepad(
         clicked = GamepadButton.RS in state.heldButtons,
     )
 
-    // 10. Center PS Logo button + flanking mute & dot buttons
+    // 10. Center PS Logo button + flanking mic & dot buttons
+    val ps4MicPressed = GamepadButton.MUTE in state.heldButtons
     drawSmallRoundConsoleButton(
         center = Offset(430f, 402f),
         radius = 18f,
-        pressed = GamepadButton.MUTE in state.heldButtons,
-        accent = GamepadPalette.Ps4Cyan,
+        pressed = ps4MicPressed || state.micActive,
+        accent = if (state.micActive) GamepadPalette.StatusConnected else GamepadPalette.Ps4Cyan,
     ) { c ->
-        drawMicIcon(c, 15f, if (GamepadButton.MUTE in state.heldButtons) Color.White else GamepadPalette.TextSecondary, muted = true)
+        drawMicIcon(
+            c,
+            15f,
+            when {
+                state.micActive -> GamepadPalette.StatusConnected
+                ps4MicPressed -> Color.White
+                else -> GamepadPalette.TextSecondary
+            },
+            muted = !state.micActive,
+        )
     }
 
     drawPlayStationGuideButton(
@@ -539,7 +549,8 @@ fun DrawScope.drawPs5Gamepad(
     drawPs5HorizontalPill(
         center = Offset(432f, 390f),
         pressed = GamepadButton.MUTE in state.heldButtons,
-        mutedIcon = false,
+        mutedIcon = !state.micActive,
+        activeMic = state.micActive,
     )
     drawPlayStationGuideButton(
         center = Offset(500f, 392f),
@@ -551,6 +562,7 @@ fun DrawScope.drawPs5Gamepad(
         center = Offset(568f, 390f),
         pressed = GamepadButton.TOUCHPAD in state.heldButtons,
         mutedIcon = true,
+        activeMic = false,
     )
 
     // Dedicated L3 / R3 analog click buttons
@@ -1166,12 +1178,14 @@ private fun DrawScope.drawPs5HorizontalPill(
     center: Offset,
     pressed: Boolean,
     mutedIcon: Boolean,
+    activeMic: Boolean = false,
 ) {
     val w = 36f
     val h = 14f
     val topLeft = Offset(center.x - w * 0.5f, center.y - h * 0.5f)
-    if (pressed) {
-        drawGlowRoundRect(topLeft, Size(w, h), h * 0.5f, GamepadPalette.Ps5Blue, coreWidth = 1.4f, intensity = 1.1f)
+    val glowAccent = if (activeMic) GamepadPalette.StatusConnected else GamepadPalette.Ps5Blue
+    if (pressed || activeMic) {
+        drawGlowRoundRect(topLeft, Size(w, h), h * 0.5f, glowAccent, coreWidth = 1.4f, intensity = if (activeMic) 1.25f else 1.1f)
     }
     drawRoundRect(
         brush = Brush.verticalGradient(listOf(Color(0xFF3A4454), Color(0xFF1A202B))),
@@ -1180,13 +1194,18 @@ private fun DrawScope.drawPs5HorizontalPill(
         cornerRadius = CornerRadius(h * 0.5f),
     )
     drawRoundRect(
-        color = Color.White.copy(alpha = if (pressed) 0.7f else 0.25f),
+        color = if (activeMic) GamepadPalette.StatusConnected.copy(alpha = 0.9f) else Color.White.copy(alpha = if (pressed) 0.7f else 0.25f),
         topLeft = topLeft,
         size = Size(w, h),
         cornerRadius = CornerRadius(h * 0.5f),
         style = Stroke(1.1f),
     )
-    drawMicIcon(Offset(center.x, center.y + 24f), 14f, if (pressed) Color.White else GamepadPalette.TextSecondary, muted = mutedIcon)
+    val iconColor = when {
+        activeMic -> GamepadPalette.StatusConnected
+        pressed -> Color.White
+        else -> GamepadPalette.TextSecondary
+    }
+    drawMicIcon(Offset(center.x, center.y + 24f), 14f, iconColor, muted = mutedIcon)
 }
 
 private fun DrawScope.drawPlayStationBottomDock(

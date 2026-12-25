@@ -7,6 +7,7 @@ import com.rrr.app.connection.GamepadState
 import com.rrr.app.connection.InputState
 import com.rrr.app.connection.KeyboardState
 import com.rrr.app.connection.MouseState
+import com.rrr.app.connection.UnicodeTextState
 import com.rrr.app.connection.PairingCodeReceiver
 import com.rrr.app.connection.RrrError
 import com.rrr.app.connection.RrrErrorCode
@@ -106,6 +107,7 @@ class RrrSessionTransport(
     private val pendingPairingCode = AtomicReference<CompletableDeferred<CharArray>?>(null)
     private val pendingPings = ConcurrentHashMap<List<Byte>, Long>()
     private val lastPongAtMillis = AtomicLong()
+    private val gamepadEncodeBuffer = ByteArray(RrrStateCodec.GAMEPAD_PAYLOAD_SIZE)
     private var target: Target? = null
     @Volatile
     private var activeSession: ActiveSession? = null
@@ -186,13 +188,13 @@ class RrrSessionTransport(
         }
         checkNotNull(session) { "Connected RRR session has no active transport" }
         val snapshot = snapshotInput(input)
-        RrrStateCodec.encode(device, snapshot)
-        currentInput.set(snapshot)
-        val queued = session.pendingInputs.trySend(snapshot)
-        if (queued.isFailure && activeSession === session && state.value == ConnectionState.Connected) {
-            throw queued.exceptionOrNull()
-                ?: IllegalStateException("RRR session could not queue the input state")
+        if (snapshot !is GamepadState) {
+            RrrStateCodec.encode(device, snapshot)
         }
+        if (snapshot !is UnicodeTextState) {
+            currentInput.set(snapshot)
+        }
+        session.enqueueInput(snapshot)
     }
 
     override suspend fun disconnect() {
@@ -207,7 +209,7 @@ class RrrSessionTransport(
             sessionWorker?.cancel()
             val session = activeSession
             activeSession = null
-            session?.pendingInputs?.close()
+            session?.closeQueue()
             val cleanupFailure = session?.let {
                 disposeSession(it.established, sendRelease = true)
             }
@@ -229,7 +231,7 @@ class RrrSessionTransport(
         sessionWorker = null
         val session = activeSession
         activeSession = null
-        session?.pendingInputs?.close()
+        session?.closeQueue()
         try {
             session?.established?.channel?.close()
         } finally {
@@ -459,13 +461,20 @@ class RrrSessionTransport(
             }
 
             val waitUntilSend = minOf(nextStateAt, nextPingAt) - now
-            val changedInput = if (waitUntilSend > 0) {
-                withTimeoutOrNull(waitUntilSend) { session.pendingInputs.receive() }
+            val changedInput = session.pollInput() ?: if (waitUntilSend > 0) {
+                withTimeoutOrNull(waitUntilSend) {
+                    session.waitForInput()
+                }
             } else {
                 null
             }
             if (changedInput != null) {
                 sendState(session, changedInput)
+                // Vide rapidement toute rafale restante (boutons déjà ordonnés, sticks fusionnés).
+                while (true) {
+                    val next = session.pollInput() ?: break
+                    sendState(session, next)
+                }
             }
 
             val afterInput = monotonicMillis()
@@ -487,10 +496,16 @@ class RrrSessionTransport(
     }
 
     private suspend fun sendState(session: ActiveSession, input: InputState) {
+        val payload = if (input is GamepadState) {
+            RrrStateCodec.encodeGamepadInto(input, gamepadEncodeBuffer)
+            gamepadEncodeBuffer
+        } else {
+            RrrStateCodec.encode(device, input)
+        }
         session.established.channel.send(
             session.established.cipher.seal(
                 RrrMessageType.STATE,
-                RrrStateCodec.encode(device, input),
+                payload,
             ),
         )
     }
@@ -513,7 +528,7 @@ class RrrSessionTransport(
             transition(ConnectionState.Reconnecting)
             sessionWorker?.cancel()
             activeSession = null
-            failure.session.pendingInputs.close()
+            failure.session.closeQueue()
             withContext(NonCancellable) {
                 disposeSession(
                     failure.session.established,
@@ -628,6 +643,7 @@ class RrrSessionTransport(
     }
 
     private fun errorFor(exception: Exception): RrrError {
+        println("RRR session error: $exception")
         if (exception is CompanionErrorException) {
             val code = when (exception.remoteCode) {
                 0x0001, 0x0002 -> RrrErrorCode.MALFORMED_MESSAGE
@@ -662,11 +678,50 @@ class RrrSessionTransport(
     private class CompanionErrorException(val remoteCode: Int) :
         IOException("RRR companion returned error code 0x${remoteCode.toString(16)}")
 
-    private data class ActiveSession(
+    private class ActiveSession(
         val established: EstablishedRrrSession,
         val readyFrame: ByteArray,
-        val pendingInputs: Channel<InputState> = Channel(Channel.UNLIMITED),
-    )
+    ) {
+        private val lock = Any()
+        private val queue = ArrayDeque<InputState>()
+        private val signal = Channel<Unit>(Channel.CONFLATED)
+        @Volatile
+        private var closed = false
+
+        fun enqueueInput(item: InputState) {
+            synchronized(lock) {
+                if (closed) return
+                if (queue.isNotEmpty() && item is GamepadState) {
+                    val tail = queue.last()
+                    if (tail is GamepadState && tail.buttons == item.buttons && tail.dpad == item.dpad) {
+                        queue[queue.lastIndex] = item
+                        signal.trySend(Unit)
+                        return
+                    }
+                }
+                queue.addLast(item)
+            }
+            signal.trySend(Unit)
+        }
+
+        fun pollInput(): InputState? = synchronized(lock) {
+            if (queue.isEmpty()) null else queue.removeFirst()
+        }
+
+        suspend fun waitForInput(): InputState? {
+            pollInput()?.let { return it }
+            signal.receive()
+            return pollInput()
+        }
+
+        fun closeQueue() {
+            synchronized(lock) {
+                closed = true
+                queue.clear()
+            }
+            signal.close()
+        }
+    }
 
     private data class SessionFailure(
         val session: ActiveSession,
@@ -697,6 +752,7 @@ class RrrSessionTransport(
 
         private fun snapshotInput(input: InputState): InputState = when (input) {
             is KeyboardState -> input.copy(usages = input.usages.toList())
+            is UnicodeTextState -> input.copy()
             is MouseState -> input.copy()
             is GamepadState -> input.copy()
         }

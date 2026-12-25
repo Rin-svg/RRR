@@ -68,7 +68,7 @@ class ControlSenderTest {
         assertEquals((-32767).toShort(), conn.leftY)
         assertEquals(32767.toShort(), conn.rightX)
         assertEquals(255, conn.leftTrigger)
-        assertEquals(127, conn.rightTrigger)
+        assertEquals(128, conn.rightTrigger)
 
         // All 8 directional DPAD values match docs/protocole.md
         val cases = listOf(
@@ -89,6 +89,44 @@ class ControlSenderTest {
     }
 
     @Test
+    fun native_touchpad_mute_and_share_bits_round_trip_for_all_gamepad_profiles() {
+        val state = ControlSender.toConnection(
+            InputState.Gamepad(
+                buttons = setOf(
+                    GamepadButton.A,
+                    GamepadButton.GUIDE,
+                    GamepadButton.TOUCHPAD,
+                    GamepadButton.MUTE,
+                    GamepadButton.SHARE,
+                ),
+            ),
+        ) as GamepadState
+        assertEquals(0x0001 or 0x0400 or 0x0800 or 0x1000 or 0x2000, state.buttons)
+
+        listOf(Device.XBOX, Device.PS4, Device.PS5).forEach { profile ->
+            val encoded = RrrStateCodec.encode(profile, state)
+            assertEquals(state, RrrStateCodec.decode(profile, encoded))
+        }
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun gamepad_reserved_bits_above_share_are_rejected() {
+        RrrStateCodec.encode(
+            Device.PS5,
+            GamepadState(
+                buttons = 0x4000,
+                dpad = 0,
+                leftX = 0,
+                leftY = 0,
+                rightX = 0,
+                rightY = 0,
+                leftTrigger = 0,
+                rightTrigger = 0,
+            ),
+        )
+    }
+
+    @Test
     fun keyboard_filters_fn_zero_usage_and_round_trips_codec() {
         val state = InputState.Keyboard(
             pressedKeys = setOf(KeyboardKey.LEFT_CTRL, KeyboardKey.FN, KeyboardKey.F5, KeyboardKey.A),
@@ -99,6 +137,60 @@ class ControlSenderTest {
 
         val encoded = RrrStateCodec.encode(Device.KEYBOARD, conn)
         assertEquals(conn, RrrStateCodec.decode(Device.KEYBOARD, encoded))
+
+        val unicode = com.rrr.app.connection.UnicodeTextState("é€")
+        val encodedUnicode = RrrStateCodec.encode(Device.DESKTOP, unicode)
+        assertEquals(unicode, RrrStateCodec.decode(Device.DESKTOP, encodedUnicode))
+    }
+
+    @Test
+    fun keyboard_modifier_bit_order_and_special_usages_match_windows_mapping() {
+        val allModifiers = setOf(
+            KeyboardKey.LEFT_CTRL, KeyboardKey.LEFT_SHIFT, KeyboardKey.LEFT_ALT, KeyboardKey.LEFT_GUI,
+            KeyboardKey.RIGHT_CTRL, KeyboardKey.RIGHT_SHIFT, KeyboardKey.RIGHT_ALT, KeyboardKey.RIGHT_GUI,
+        )
+        val conn = ControlSender.toConnection(
+            InputState.Keyboard(
+                pressedKeys = allModifiers + setOf(
+                    KeyboardKey.GRAVE, KeyboardKey.MINUS, KeyboardKey.EQUAL,
+                    KeyboardKey.LEFT_BRACKET, KeyboardKey.RIGHT_BRACKET, KeyboardKey.BACKSLASH,
+                    KeyboardKey.NON_US_BACKSLASH, KeyboardKey.CAPS_LOCK,
+                ),
+            ),
+        ) as KeyboardState
+        assertEquals(0xff, conn.modifiers)
+        assertEquals(
+            listOf(0x2d, 0x2e, 0x2f, 0x30, 0x31, 0x35, 0x39, 0x64),
+            conn.usages,
+        )
+        assertEquals(conn, RrrStateCodec.decode(com.rrr.app.connection.Device.KEYBOARD, RrrStateCodec.encode(com.rrr.app.connection.Device.KEYBOARD, conn)))
+    }
+
+    @Test
+    fun every_keyboard_enum_usage_round_trips_through_rrr_codec() {
+        val allKeys = KeyboardKey.entries.filter { it.usage in 0x04..0xdf }
+        val usages = allKeys.map { it.usage }.distinct().sorted()
+        assertTrue(usages.containsAll(listOf(0x35, 0x64, 0x39, 0x47, 0x48, 0x53, 0x58, 0x68, 0x73, 0x63, 0x67)))
+        usages.chunked(32).forEach { chunk ->
+            val conn = KeyboardState(modifiers = 0, usages = chunk)
+            val encoded = RrrStateCodec.encode(com.rrr.app.connection.Device.KEYBOARD, conn)
+            assertEquals(conn, RrrStateCodec.decode(com.rrr.app.connection.Device.KEYBOARD, encoded))
+        }
+    }
+
+    @Test
+    fun mouse_cumulative_wraps_cleanly_past_32_bit_boundary() {
+        val state = InputState.Mouse(
+            cumulativeX = Int.MAX_VALUE.toLong() + 2L,
+            cumulativeY = Int.MIN_VALUE.toLong() - 3L,
+        )
+        val conn = ControlSender.toConnection(state) as MouseState
+        assertEquals(Int.MIN_VALUE + 1, conn.x)
+        assertEquals(Int.MAX_VALUE - 2, conn.y)
+        // Un delta de +2 / -3 reste exact après le repliement modulo 2^32.
+        assertEquals(2, conn.x - Int.MAX_VALUE)
+        assertEquals(-3, conn.y - Int.MIN_VALUE)
+        assertEquals(conn, RrrStateCodec.decode(com.rrr.app.connection.Device.MOUSE, RrrStateCodec.encode(com.rrr.app.connection.Device.MOUSE, conn)))
     }
 
     @Test

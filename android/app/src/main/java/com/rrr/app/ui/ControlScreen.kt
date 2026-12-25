@@ -114,6 +114,7 @@ fun ControlScreen(
                     onOpenKeyboard = { selectTab(ControlTab.KEYBOARD) },
                     onDisconnect = handleDisconnect,
                     modifier = Modifier.fillMaxSize(),
+                    targetAddress = target.address,
                 )
 
                 ControlTab.KEYBOARD -> KeyboardControl(

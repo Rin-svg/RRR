@@ -64,6 +64,10 @@ data class KeyboardState(
     val usages: List<Int>,
 ) : InputState
 
+data class UnicodeTextState(
+    val text: String,
+) : InputState
+
 data class MouseState(
     val buttons: Int,
     val x: Int,

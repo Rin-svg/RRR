@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Text;
 
 namespace Rrr.Companion.Protocol;
 
@@ -16,6 +17,8 @@ public abstract record RrrInputState;
 
 public sealed record RrrKeyboardState(byte Modifiers, byte[] Usages) : RrrInputState;
 
+public sealed record RrrUnicodeState(string Text) : RrrInputState;
+
 public sealed record RrrMouseState(
     byte Buttons,
     int X,
@@ -32,6 +35,25 @@ public sealed record RrrGamepadState(
     short RightY,
     byte LeftTrigger,
     byte RightTrigger) : RrrInputState;
+
+public static class RrrGamepadButtons
+{
+    public const ushort A = 1 << 0;
+    public const ushort B = 1 << 1;
+    public const ushort X = 1 << 2;
+    public const ushort Y = 1 << 3;
+    public const ushort LeftShoulder = 1 << 4;
+    public const ushort RightShoulder = 1 << 5;
+    public const ushort Back = 1 << 6;
+    public const ushort Start = 1 << 7;
+    public const ushort LeftThumb = 1 << 8;
+    public const ushort RightThumb = 1 << 9;
+    public const ushort Guide = 1 << 10;
+    public const ushort Touchpad = 1 << 11;
+    public const ushort Mute = 1 << 12;
+    public const ushort Share = 1 << 13;
+    public const ushort ReservedMask = 0xc000;
+}
 
 public static class RrrStateCodec
 {
@@ -66,8 +88,33 @@ public static class RrrStateCodec
         {
             (byte)RrrDeviceType.Keyboard => DecodeKeyboard(body[1..]),
             (byte)RrrDeviceType.Mouse => DecodeMouse(body[1..]),
+            0x03 => DecodeUnicode(body[1..]),
             _ => throw new RrrProtocolException("unsupported desktop input type"),
         };
+    }
+
+    private static RrrUnicodeState DecodeUnicode(ReadOnlySpan<byte> body)
+    {
+        if (body.IsEmpty)
+        {
+            throw new RrrProtocolException("truncated unicode STATE");
+        }
+
+        int byteCount = body[0];
+        if (byteCount is < 1 or > 64 || body.Length != 1 + byteCount)
+        {
+            throw new RrrProtocolException("invalid unicode STATE length");
+        }
+
+        try
+        {
+            string text = new UTF8Encoding(false, true).GetString(body[1..]);
+            return new RrrUnicodeState(text);
+        }
+        catch (DecoderFallbackException exception)
+        {
+            throw new RrrProtocolException($"invalid UTF-8 unicode STATE: {exception.Message}");
+        }
     }
 
     private static RrrKeyboardState DecodeKeyboard(ReadOnlySpan<byte> body)
@@ -121,7 +168,7 @@ public static class RrrStateCodec
 
         ushort buttons = BinaryPrimitives.ReadUInt16BigEndian(body[..2]);
         byte dpad = body[2];
-        if ((buttons & 0xf800) != 0 || dpad > 8)
+        if ((buttons & RrrGamepadButtons.ReservedMask) != 0 || dpad > 8)
         {
             throw new RrrProtocolException("invalid gamepad STATE fields");
         }

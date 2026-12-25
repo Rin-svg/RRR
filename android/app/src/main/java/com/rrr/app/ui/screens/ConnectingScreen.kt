@@ -63,7 +63,7 @@ fun rrrErrorMessage(code: RrrErrorCode): String = when (code) {
     RrrErrorCode.PAIRING_REJECTED -> "Code d'appairage refusé ou expiré. Relancez l'appairage sur le PC."
     RrrErrorCode.AUTHENTICATION_FAILED -> "Authentification échouée. Réappairez ce téléphone avec le PC."
     RrrErrorCode.MALFORMED_MESSAGE -> "Message invalide reçu du compagnon. Vérifiez les versions des deux apps."
-    RrrErrorCode.TIMEOUT -> "Délai dépassé : aucune réponse du compagnon Windows."
+    RrrErrorCode.TIMEOUT -> "Délai dépassé : aucune réponse du compagnon Windows. Vérifiez que le PC et le téléphone sont sur le même réseau et que le pare-feu Windows autorise RRR Compagnon."
 }
 
 @Composable
@@ -151,7 +151,7 @@ fun ConnectingScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Saisis le code à usage unique affiché sur ${target.name} (${secondsLeft}s)",
+                    text = "Saisis le code affiché sur le PC (60 s)",
                     color = RrrTextDim,
                     fontSize = 12.5.sp,
                     textAlign = TextAlign.Center,

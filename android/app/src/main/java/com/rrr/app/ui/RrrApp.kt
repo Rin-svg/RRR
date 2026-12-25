@@ -202,7 +202,16 @@ fun RrrApp(
         ) { current ->
             when (current) {
                 Route.DeviceSelect -> DeviceSelectScreen(
-                    onSelect = { device -> route = Route.ModeSelect(device) },
+                    onSelect = { device ->
+                        if (device == Device.PS3) {
+                            incompatibility = CompatibilityResult.Incompatible(
+                                code = IncompatibilityCode.PS3_UNSUPPORTED,
+                                message = "Non prise en charge dans cette version",
+                            )
+                        } else {
+                            route = Route.ModeSelect(device)
+                        }
+                    },
                 )
 
                 is Route.ModeSelect -> ModeSelectScreen(
@@ -295,7 +304,11 @@ fun RrrApp(
                         incompatibility = null
                         (route as? Route.TargetSelect)?.let { route = Route.ModeSelect(it.device) }
                     }) {
-                        Text(text = "Choisir un autre mode", color = RrrCyan, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (result.code == IncompatibilityCode.PS3_UNSUPPORTED) "Compris" else "Choisir un autre mode",
+                            color = RrrCyan,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 },
             )

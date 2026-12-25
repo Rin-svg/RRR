@@ -61,6 +61,10 @@ public sealed class RrrStateCodecTests
         Assert.Equal(-500, mouse.Y);
         Assert.Equal(120, mouse.WheelVertical);
         Assert.Equal(-120, mouse.WheelHorizontal);
+
+        RrrUnicodeState unicode = Assert.IsType<RrrUnicodeState>(
+            RrrStateCodec.Decode(RrrDeviceType.Desktop, [0x01, 0x03, 0x02, 0xc3, 0xa9]));
+        Assert.Equal("é", unicode.Text);
     }
 
     [Fact]
@@ -75,5 +79,39 @@ public sealed class RrrStateCodecTests
                 0x01, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
             ]));
+        // Bits 14..15 (0xC000) restent réservés sur les manettes.
+        Assert.Throws<RrrProtocolException>(() =>
+            RrrStateCodec.Decode(RrrDeviceType.Ps5, [
+                0x01, 0x40, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00,
+            ]));
+    }
+
+    [Theory]
+    [InlineData(RrrDeviceType.Xbox)]
+    [InlineData(RrrDeviceType.Ps4)]
+    [InlineData(RrrDeviceType.Ps5)]
+    public void DecodesNativeTouchpadMuteAndShareBitsForAllGamepadProfiles(RrrDeviceType deviceType)
+    {
+        ushort expectedButtons =
+            RrrGamepadButtons.A |
+            RrrGamepadButtons.Guide |
+            RrrGamepadButtons.Touchpad |
+            RrrGamepadButtons.Mute |
+            RrrGamepadButtons.Share;
+        RrrGamepadState gamepad = Assert.IsType<RrrGamepadState>(
+            RrrStateCodec.Decode(deviceType, [
+                0x01,
+                (byte)(expectedButtons >> 8),
+                (byte)(expectedButtons & 0xff),
+                0x03,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x80, 0xff,
+            ]));
+        Assert.Equal(expectedButtons, gamepad.Buttons);
+        Assert.Equal((byte)0x03, gamepad.Dpad);
+        Assert.Equal((byte)0x80, gamepad.LeftTrigger);
+        Assert.Equal((byte)0xff, gamepad.RightTrigger);
     }
 }

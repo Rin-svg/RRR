@@ -7,6 +7,7 @@ import com.rrr.app.connection.Target
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -36,8 +37,10 @@ class UdpDatagramChannel(
             var connected = false
             try {
                 candidate.soTimeout = receiveTimeoutMillis
-                bindToTargetNetwork(candidate, target.address)
-                candidate.connect(InetSocketAddress(target.address, port))
+                val normalizedAddress = normalizeTargetAddress(target.address)
+                val destination = InetAddress.getByName(normalizedAddress)
+                bindToTargetNetwork(candidate, destination)
+                candidate.connect(InetSocketAddress(destination, port))
                 socket = candidate
                 connected = true
             } finally {
@@ -45,42 +48,51 @@ class UdpDatagramChannel(
                     candidate.close()
                 }
             }
-
         }
     }
 
-    private fun bindToTargetNetwork(socket: DatagramSocket, targetAddress: String) {
-        val destination = InetAddress.getByName(targetAddress)
+    private fun normalizeTargetAddress(address: String): String =
+        address.trim()
+            .substringBefore('%')
+            .removePrefix("::ffff:")
+            .removePrefix("::FFFF:")
+
+    private fun bindToTargetNetwork(socket: DatagramSocket, destination: InetAddress) {
         val appContext = context ?: return
         val manager = appContext.getSystemService(ConnectivityManager::class.java)
             ?: return
+        val isLocalDestination = destination.isSiteLocalAddress ||
+            destination.isLinkLocalAddress ||
+            destination.isLoopbackAddress
         val matchingNetworks = manager.allNetworks.mapNotNull { network ->
+            val capabilities = manager.getNetworkCapabilities(network)
+            val isVpn = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            if (isLocalDestination && isVpn) {
+                return@mapNotNull null
+            }
             val routePrefixLength = manager.getLinkProperties(network)
                 ?.routes
                 ?.asSequence()
-                ?.filter { it.matches(destination) }
+                ?.filter { route ->
+                    val prefixLength = route.destination.prefixLength
+                    route.matches(destination) && (!isLocalDestination || prefixLength > 0)
+                }
                 ?.maxOfOrNull { it.destination.prefixLength }
             routePrefixLength?.let { network to it }
         }
-        val bestPrefixLength = matchingNetworks.maxOfOrNull { it.second }
+        // Ne jamais lier un socket LAN à une route par défaut (0.0.0.0/0) comme la 4G/5G ou un VPN.
+        val bestPrefixLength = matchingNetworks.maxOfOrNull { it.second } ?: return
         val activeNetwork = manager.activeNetwork
         val targetNetwork = matchingNetworks.firstOrNull {
             it.second == bestPrefixLength && it.first == activeNetwork
         }?.first ?: matchingNetworks.firstOrNull { it.second == bestPrefixLength }?.first
-
-        if (targetNetwork != null) {
+            ?: return
+        try {
             targetNetwork.bindSocket(socket)
-        } else {
-            val activeWifi = activeNetwork?.takeIf { network ->
-                manager.getNetworkCapabilities(network)
-                    ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-            }
-            val wifiNetwork = activeWifi
-                ?: manager.allNetworks.firstOrNull { network ->
-                    manager.getNetworkCapabilities(network)
-                        ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-                }
-            wifiNetwork?.bindSocket(socket)
+        } catch (_: IOException) {
+            // Repli sur le routage noyau si l'OEM refuse bindSocket sur ce réseau.
+        } catch (_: SecurityException) {
+            // Repli sur le routage noyau si la permission réseau est absente.
         }
     }
 
