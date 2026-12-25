@@ -9,11 +9,16 @@ import com.rrr.app.connection.MouseState
 import com.rrr.app.connection.RrrErrorCode
 import com.rrr.app.connection.Target
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -128,6 +133,84 @@ class RrrSessionTransportTest {
         } finally {
             transport.close()
             connection.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun doesNotQueueRepeatedIdenticalInputStates() = runBlocking {
+        val prk = ByteArray(32) { (it + 5).toByte() }
+        val sessionId = 0x112L
+        val channel = PairingPromptChannel(
+            RrrSessionCipher.fromPrk(prk, sessionId, SessionRole.PC),
+        )
+        val transport = RrrSessionTransport(
+            device = Device.KEYBOARD,
+            sessionFactory = SecureRrrSessionFactory { _, _ ->
+                EstablishedRrrSession(
+                    channel,
+                    RrrSessionCipher.fromPrk(prk, sessionId, SessionRole.PHONE),
+                )
+            },
+            policy = RrrSessionPolicy(
+                openRetryDelaysMillis = emptyList(),
+                openFinalTimeoutMillis = 100,
+                stateIntervalMillis = 1000,
+                pingIntervalMillis = 2000,
+                peerTimeoutMillis = 5000,
+                reconnectDelaysMillis = listOf(20),
+                releaseTimeoutMillis = 100,
+            ),
+        )
+
+        try {
+            transport.connect(Target("loopback", "127.0.0.1"))
+            val input = KeyboardState(0, listOf(0x04))
+            transport.send(input)
+            transport.send(input)
+            withTimeout(500) { channel.firstState.await() }
+            delay(100)
+            assertEquals(1, channel.stateFrameCount.get())
+        } finally {
+            transport.disconnect()
+            transport.close()
+        }
+    }
+
+    @Test
+    fun lateAuthenticatedPongStillRefreshesPeerLiveness() = runBlocking {
+        val prk = ByteArray(32) { (it + 9).toByte() }
+        val sessionId = 0x113L
+        val channel = StalePongChannel(
+            cipher = RrrSessionCipher.fromPrk(prk, sessionId, SessionRole.PC),
+            lateResponseDelayMillis = 110,
+        )
+        val transport = RrrSessionTransport(
+            device = Device.KEYBOARD,
+            sessionFactory = SecureRrrSessionFactory { _, _ ->
+                EstablishedRrrSession(
+                    channel,
+                    RrrSessionCipher.fromPrk(prk, sessionId, SessionRole.PHONE),
+                )
+            },
+            policy = RrrSessionPolicy(
+                openRetryDelaysMillis = emptyList(),
+                openFinalTimeoutMillis = 100,
+                stateIntervalMillis = 50,
+                pingIntervalMillis = 100,
+                peerTimeoutMillis = 300,
+                reconnectDelaysMillis = listOf(1000),
+                releaseTimeoutMillis = 50,
+            ),
+        )
+
+        try {
+            transport.connect(Target("loopback", "127.0.0.1"))
+            withTimeout(1000) { channel.latePongSent.await() }
+            delay(150)
+            assertEquals(ConnectionState.Connected, transport.state.value)
+        } finally {
+            transport.disconnect()
+            transport.close()
         }
     }
 
@@ -693,6 +776,8 @@ class RrrSessionTransportTest {
         private val cipher: RrrSessionCipher,
     ) : RrrFrameChannel {
         private val incoming = Channel<RrrFrame>(Channel.UNLIMITED)
+        val firstState = CompletableDeferred<Unit>()
+        val stateFrameCount = AtomicInteger()
 
         override val supportsDatagramRetransmission: Boolean = false
 
@@ -701,6 +786,64 @@ class RrrSessionTransportTest {
                 RrrMessageType.OPEN -> {
                     cipher.open(frame)
                     incoming.send(cipher.seal(RrrMessageType.READY, byteArrayOf()))
+                }
+                else -> {
+                    cipher.openIfFresh(frame)
+                    if (frame.type == RrrMessageType.STATE) {
+                        stateFrameCount.incrementAndGet()
+                        firstState.complete(Unit)
+                    }
+                }
+            }
+        }
+
+        override suspend fun receive(timeoutMillis: Int?): RrrFrame =
+            if (timeoutMillis == null) {
+                incoming.receive()
+            } else {
+                withTimeout(timeoutMillis.toLong()) { incoming.receive() }
+            }
+
+        override fun close() {
+            incoming.close()
+            cipher.close()
+        }
+    }
+
+    private class StalePongChannel(
+        private val cipher: RrrSessionCipher,
+        private val lateResponseDelayMillis: Long,
+    ) : RrrFrameChannel {
+        private val incoming = Channel<RrrFrame>(Channel.UNLIMITED)
+        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val latePongSent = CompletableDeferred<Unit>()
+        private var firstPingToken: ByteArray? = null
+        private var pingCount = 0
+
+        override val supportsDatagramRetransmission: Boolean = false
+
+        override suspend fun send(frame: RrrFrame) {
+            when (frame.type) {
+                RrrMessageType.OPEN -> {
+                    cipher.open(frame)
+                    incoming.send(cipher.seal(RrrMessageType.READY, byteArrayOf()))
+                }
+                RrrMessageType.PING -> {
+                    val token = cipher.openIfFresh(frame) ?: return
+                    when (++pingCount) {
+                        1 -> firstPingToken = token
+                        2 -> incoming.send(cipher.seal(RrrMessageType.PONG, token))
+                        3 -> scope.launch {
+                            delay(lateResponseDelayMillis)
+                            incoming.send(
+                                cipher.seal(
+                                    RrrMessageType.PONG,
+                                    checkNotNull(firstPingToken),
+                                ),
+                            )
+                            latePongSent.complete(Unit)
+                        }
+                    }
                 }
                 else -> cipher.openIfFresh(frame)
             }
@@ -715,6 +858,7 @@ class RrrSessionTransportTest {
 
         override fun close() {
             incoming.close()
+            scope.cancel()
             cipher.close()
         }
     }

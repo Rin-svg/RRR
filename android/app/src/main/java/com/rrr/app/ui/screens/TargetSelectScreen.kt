@@ -40,9 +40,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import com.rrr.app.compatibility.CompatibilityMessages
 import com.rrr.app.compatibility.Device
-import com.rrr.app.compatibility.IncompatibilityCode
 import com.rrr.app.compatibility.Mode
 import com.rrr.app.connection.PcDiscovery
 import com.rrr.app.connection.SavedTargetStore
@@ -160,7 +158,7 @@ fun TargetSelectScreen(
             Tag(mode.displayName())
         }
         if (mode == Mode.USB) {
-            InfoBox(CompatibilityMessages.messageFor(IncompatibilityCode.USB_TETHERING_OFF))
+            InfoBox("Le partage de connexion USB doit être actif sur le téléphone et sur le PC.")
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

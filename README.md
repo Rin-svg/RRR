@@ -44,14 +44,14 @@
 
 | Périphérique | 🔵 Bluetooth | 📶 Wi-Fi (UDP) | 🔌 USB (partage de connexion) |
 |---|:---:|:---:|:---:|
-| ⌨️ Clavier | ✅ RFCOMM + compagnon | ✅ | ✅ |
-| 🖱️ Souris | ✅ RFCOMM + compagnon | ✅ | ✅ |
-| 🎮 Xbox | ✅ RFCOMM | ✅ | ✅ |
-| 🎮 PS4 | ✅ RFCOMM | ✅ | ✅ |
-| 🎮 PS5 | ✅ RFCOMM | ✅ | ✅ |
+| ⌨️ Clavier | ⚠️ RFCOMM (en cours) | ✅ | ✅ |
+| 🖱️ Souris | ⚠️ RFCOMM (en cours) | ✅ | ✅ |
+| 🎮 Xbox | ⚠️ RFCOMM (en cours) | ✅ | ✅ |
+| 🎮 PS4 | ⚠️ RFCOMM (en cours) | ✅ | ✅ |
+| 🎮 PS5 | ⚠️ RFCOMM (en cours) | ✅ | ✅ |
 | 🎮 PS3 | ❌ | ❌ | ❌ |
 
-> **Essais matériels actuels :** sur le hotspot, l'ouverture Desktop clavier/souris, la touche A, le déplacement du curseur, les clics gauche et leurs relâchements ont été observés ; les pertes/reprises restent à valider. En Bluetooth, le Pixel 6a atteint PAIR mutuel et OPEN/READY via RFCOMM, mais le flux réel cesse ensuite de livrer des trames et déclenche une reconnexion ; les entrées clavier/souris soutenues ne sont pas encore validées. Les manettes Xbox/PS4/PS5 n'étaient pas connectées pendant ces essais.
+> **Essais matériels (Pixel 6a ↔ PC Windows, 25/12/2026) :** en Wi‑Fi (hotspot du Pixel) et en USB (partage de connexion NCM), les sessions sécurisées HELLO/PAIR/OPEN/READY aboutissent pour clavier/souris et pour les profils Xbox, PS4 et PS5. Le clavier écrit réellement dans Notepad, la souris déplace le curseur et le clic change la fenêtre active. Pour les manettes, les 16 entrées (A/B/X/Y, croix, LB/RB, LT/RT analogiques, Back, Start, L3, R3) et les deux sticks analogiques atteignent la manette XInput virtuelle VIIPER. Sur coupure brutale de l'app, les entrées sont relâchées côté PC en moins de 250 ms (clavier 95 ms en USB et 152 ms en Wi‑Fi, clic souris 119 ms en USB, manette 216 ms en USB). Après un arrêt de l'app ou du compagnon, la reconnexion crée une nouvelle session et les entrées reprennent. Les appareils enregistrés persistent après redémarrage et leur adresse se met à jour après un scan réseau ; le scan détecte aussi le compagnon en partage USB. Pour les manettes, rien n'est envoyé au PC si le pilote virtuel VIIPER n'est pas lancé (`DRIVER_MISSING`). En Bluetooth RFCOMM, PAIR/OPEN/READY aboutissent mais le flux réel reste instable : cette colonne est en cours de stabilisation par un autre membre. Le bouton Guide est visible sur le téléphone mais n'est pas exposé par XInput ; les boutons Touchpad et Mute n'ont pas d'équivalent XInput. Les pertes, doublons et réordonnancement UDP sont couverts par les tests automatisés ; une coupure radio transitoire réelle de moins de 3,5 s n'a pas été rejouée sur appareil.
 
 - **Bluetooth RFCOMM, Wi-Fi, USB** : session RRR sécurisée ; le compagnon est obligatoire.
 - **Cible** : PC Windows uniquement.
@@ -447,7 +447,7 @@ flowchart LR
 
 ## 🚀 Démarrage
 
-> Le compagnon Windows accepte les sessions RRR v1 en UDP et RFCOMM. L'interopérabilité réelle en Bluetooth atteint OPEN/READY, mais le maintien de la session reste à stabiliser.
+> Le compagnon Windows accepte les sessions RRR v1 en UDP (Wi‑Fi et partage USB) et RFCOMM. Les essais réels Wi‑Fi et USB sont validés ; l'interopérabilité Bluetooth atteint OPEN/READY, mais la stabilité du flux RFCOMM reste en cours.
 
 **Prérequis :** Android Studio, un téléphone Android 9 ou plus, .NET 10 et Windows 10 ou 11. Les manettes nécessitent encore un pilote/backend virtuel qui n'est pas fourni.
 
