@@ -146,6 +146,10 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
             RrrPacket packet = RrrFrame.Decode(datagram);
             if (packet.Type == RrrMessageType.Hello)
             {
+                Console.WriteLine($"RRR UDP reçoit HELLO ({packet.Payload.Length} octets).");
+            }
+            if (packet.Type == RrrMessageType.Hello)
+            {
                 await HandleHelloAsync(datagram, packet, peer, cancellationToken);
                 return;
             }

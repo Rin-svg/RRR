@@ -52,6 +52,7 @@ class RrrHelloClient(
                 .array(),
         )
         val encodedHello = RrrFrameCodec.encodeUdp(hello)
+        println("RRR UDP HELLO send ${encodedHello.size} bytes")
         channel.send(hello)
 
         val retryDelays = if (channel.supportsDatagramRetransmission) {

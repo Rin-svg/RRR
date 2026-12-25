@@ -69,6 +69,7 @@ object TransportProvider {
                 if (mode == Mode.BLUETOOTH) {
                     BluetoothRfcommConnector(applicationContext).connect(selectedTarget)
                 } else {
+                    println("RRR UDP target ${selectedTarget.address}:${UdpDatagramChannel.DEFAULT_PORT}")
                     UdpDatagramChannel().also { it.connect(selectedTarget) }
                 }
             },

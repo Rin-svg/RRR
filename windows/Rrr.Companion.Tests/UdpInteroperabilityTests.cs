@@ -99,11 +99,11 @@ public sealed class UdpInteroperabilityTests
                 cipher.Seal(RrrMessageType.Open, [(byte)RrrDeviceType.Xbox]),
                 companion,
                 cancellation.Token);
-            byte[] encodedError = (await phone.ReceiveAsync(cancellation.Token)).Buffer;
+            byte[] encodedReady = (await phone.ReceiveAsync(cancellation.Token)).Buffer;
 
-            Assert.True(cipher.TryOpen(encodedError, out RrrPacket? errorPacket, out byte[]? errorPayload));
-            Assert.Equal(RrrMessageType.Error, errorPacket!.Type);
-            Assert.Equal((ushort)0x0006, BinaryPrimitives.ReadUInt16BigEndian(errorPayload!));
+            Assert.True(cipher.TryOpen(encodedReady, out RrrPacket? xboxReadyPacket, out byte[]? xboxReadyPayload));
+            Assert.Equal(RrrMessageType.Ready, xboxReadyPacket!.Type);
+            Assert.Empty(xboxReadyPayload!);
             Assert.True(File.Exists(storePath));
             await Task.Delay(350, cancellation.Token);
             Assert.Equal(1, inputInjector.ReleaseAllCount);
