@@ -94,10 +94,11 @@ internal sealed class ViiperGamepadInjector : IRrrGamepadInjector
         BinaryPrimitives.WriteUInt32LittleEndian(encoded, MapButtons(state));
         encoded[4] = state.LeftTrigger;
         encoded[5] = state.RightTrigger;
+        // RRR : Y négatif = haut. XInput : Y positif = haut. On inverse Y pour VIIPER.
         BinaryPrimitives.WriteInt16LittleEndian(encoded.AsSpan(6, 2), state.LeftX);
-        BinaryPrimitives.WriteInt16LittleEndian(encoded.AsSpan(8, 2), state.LeftY);
+        BinaryPrimitives.WriteInt16LittleEndian(encoded.AsSpan(8, 2), unchecked((short)-state.LeftY));
         BinaryPrimitives.WriteInt16LittleEndian(encoded.AsSpan(10, 2), state.RightX);
-        BinaryPrimitives.WriteInt16LittleEndian(encoded.AsSpan(12, 2), state.RightY);
+        BinaryPrimitives.WriteInt16LittleEndian(encoded.AsSpan(12, 2), unchecked((short)-state.RightY));
         return encoded;
     }
 

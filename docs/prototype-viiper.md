@@ -19,7 +19,7 @@ Sur le poste de test, l'exécutable VIIPER 0.10.1 a été installé dans le prof
 
 ## Intégration au compagnon
 
-- `windows/Rrr.Companion/Input/ViiperGamepadInjector.cs` : appelle l'API sur `127.0.0.1:3242`, crée/réutilise un bus et un périphérique `xbox360`, puis écrit les états XInput au format VIIPER de 20 octets little-endian.
+- `windows/Rrr.Companion/Input/ViiperGamepadInjector.cs` : appelle l'API sur `127.0.0.1:3242`, crée/réutilise un bus et un périphérique `xbox360`, puis écrit les états XInput au format VIIPER de 20 octets little-endian. RRR utilise Y négatif = haut, XInput utilise Y positif = haut : le compagnon inverse `leftY` et `rightY`. X reste inchangé (positif = droite).
 - À la fermeture ou à la perte de session, le compagnon envoie d'abord un état neutre pour relâcher boutons, gâchettes et sticks.
 - Si l'API ou le pilote n'est pas disponible, `OPEN` renvoie `DRIVER_MISSING` (`0x0006`).
 - `windows/prototypes/viiper/probe.py` et `check_xinput.ps1` restent des outils manuels pour tester le pilote hors du compagnon.

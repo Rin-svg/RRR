@@ -38,7 +38,7 @@ public sealed class ViiperGamepadInjectorTests
             ["bus/list", "bus/create", "bus/test-bus/list", "bus/test-bus/add {\"type\":\"xbox360\"}", "bus/test-bus/test-pad"],
             commands);
         Assert.Equal(
-            [0xf9, 0xf7, 0x00, 0x00, 0x40, 0xc0, 0x00, 0x80, 0xff, 0x7f, 0xff, 0xff, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
+            [0xf9, 0xf7, 0x00, 0x00, 0x40, 0xc0, 0x00, 0x80, 0x01, 0x80, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00],
             packets[0]);
         Assert.Equal(20, packets[1].Length);
         Assert.All(packets[1], value => Assert.Equal(0, value));
@@ -84,6 +84,19 @@ public sealed class ViiperGamepadInjectorTests
 
         Assert.Equal((byte)expected, encoded[0]);
         Assert.Equal((byte)(expected >> 8), encoded[1]);
+    }
+
+    [Fact]
+    public void MapsRrrSticksToXInputConvention()
+    {
+        RrrGamepadState state = new(0, 0, 1000, -2000, -3000, 4000, 0, 0);
+
+        byte[] encoded = ViiperGamepadInjector.EncodeState(state);
+
+        Assert.Equal(1000, BitConverter.ToInt16(encoded, 6));
+        Assert.Equal(2000, BitConverter.ToInt16(encoded, 8));
+        Assert.Equal(-3000, BitConverter.ToInt16(encoded, 10));
+        Assert.Equal(-4000, BitConverter.ToInt16(encoded, 12));
     }
 
     private static async Task<byte[][]> ServeViiperAsync(
