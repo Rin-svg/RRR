@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.InetAddress
 import java.net.InetSocketAddress
 
 /** Raw datagram I/O only; callers must encrypt and authenticate session messages before sending. */
@@ -31,11 +32,11 @@ class UdpDatagramChannel(
         check(socket == null) { "UDP channel is already connected" }
 
         withContext(ioDispatcher) {
-            val candidate = DatagramSocket()
+            val candidate = DatagramSocket(null)
             var connected = false
             try {
                 candidate.soTimeout = receiveTimeoutMillis
-                bindToActiveWifi(candidate)
+                bindToTargetNetwork(candidate, target.address)
                 candidate.connect(InetSocketAddress(target.address, port))
                 socket = candidate
                 connected = true
@@ -48,21 +49,39 @@ class UdpDatagramChannel(
         }
     }
 
-    private fun bindToActiveWifi(socket: DatagramSocket) {
+    private fun bindToTargetNetwork(socket: DatagramSocket, targetAddress: String) {
+        val destination = InetAddress.getByName(targetAddress)
         val appContext = context ?: return
         val manager = appContext.getSystemService(ConnectivityManager::class.java)
             ?: return
+        val matchingNetworks = manager.allNetworks.mapNotNull { network ->
+            val routePrefixLength = manager.getLinkProperties(network)
+                ?.routes
+                ?.asSequence()
+                ?.filter { it.matches(destination) }
+                ?.maxOfOrNull { it.destination.prefixLength }
+            routePrefixLength?.let { network to it }
+        }
+        val bestPrefixLength = matchingNetworks.maxOfOrNull { it.second }
         val activeNetwork = manager.activeNetwork
-            ?.takeIf { network ->
+        val targetNetwork = matchingNetworks.firstOrNull {
+            it.second == bestPrefixLength && it.first == activeNetwork
+        }?.first ?: matchingNetworks.firstOrNull { it.second == bestPrefixLength }?.first
+
+        if (targetNetwork != null) {
+            targetNetwork.bindSocket(socket)
+        } else {
+            val activeWifi = activeNetwork?.takeIf { network ->
                 manager.getNetworkCapabilities(network)
                     ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
             }
-        val wifiNetwork = activeNetwork
-            ?: manager.allNetworks.firstOrNull { network ->
-                manager.getNetworkCapabilities(network)
-                    ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
-            }
-        wifiNetwork?.bindSocket(socket)
+            val wifiNetwork = activeWifi
+                ?: manager.allNetworks.firstOrNull { network ->
+                    manager.getNetworkCapabilities(network)
+                        ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                }
+            wifiNetwork?.bindSocket(socket)
+        }
     }
 
     override suspend fun send(frame: RrrFrame) {

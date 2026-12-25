@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.rrr.app.compatibility.CompatibilityMatrix
 import com.rrr.app.compatibility.CompatibilityResult
+import com.rrr.app.compatibility.IncompatibilityCode
 import com.rrr.app.compatibility.Device
 import com.rrr.app.compatibility.Mode
 import com.rrr.app.connection.PcDiscovery
@@ -83,21 +84,49 @@ fun RrrApp(
         route = Route.Connecting(device, mode, target)
     }
 
+    fun completePendingConnect(
+        permissionGranted: Boolean,
+        deniedPermission: IncompatibilityCode,
+    ) {
+        val pending = pendingConnect ?: return
+        pendingConnect = null
+        if (permissionGranted) {
+            startSession(pending.first, pending.second, pending.third)
+        } else {
+            incompatibility = CompatibilityResult.Incompatible(
+                deniedPermission,
+            )
+        }
+    }
+
+    val localNetworkPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        completePendingConnect(granted, IncompatibilityCode.LOCAL_NETWORK_PERMISSION)
+    }
+
     val btPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) {
-        val pending = pendingConnect ?: return@rememberLauncherForActivityResult
-        pendingConnect = null
-        startSession(pending.first, pending.second, pending.third)
+    ) { granted ->
+        completePendingConnect(granted, IncompatibilityCode.BLUETOOTH_PERMISSION)
     }
 
     fun requestConnect(device: Device, mode: Mode, target: Target) {
+        val needsLocalNetwork =
+            mode in setOf(Mode.WIFI, Mode.USB) &&
+                !target.isDemo &&
+                Build.VERSION.SDK_INT >= 37 &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_LOCAL_NETWORK) !=
+                PackageManager.PERMISSION_GRANTED
         val needsBtConnect =
             mode == Mode.BLUETOOTH &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) !=
                 PackageManager.PERMISSION_GRANTED
-        if (needsBtConnect) {
+        if (needsLocalNetwork) {
+            pendingConnect = Triple(device, mode, target)
+            localNetworkPermissionLauncher.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
+        } else if (needsBtConnect) {
             pendingConnect = Triple(device, mode, target)
             btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
         } else {
