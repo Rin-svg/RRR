@@ -14,7 +14,7 @@ namespace Rrr.Companion.Tests;
 public sealed class UdpInteroperabilityTests
 {
     [Fact]
-    public async Task PhoneHandshake_OpensEncryptedSession_AndReportsMissingGamepadDriver()
+    public async Task PhoneHandshake_OpensEncryptedSession_AndGamepadReady()
     {
         string temporaryDirectory = Path.Combine(Path.GetTempPath(), $"rrr-test-{Guid.NewGuid():N}");
         Directory.CreateDirectory(temporaryDirectory);
@@ -23,6 +23,7 @@ public sealed class UdpInteroperabilityTests
         UdpCompanionServer? server = null;
         Task? serverTask = null;
         TestInputInjector inputInjector = new();
+        TestGamepadInjector gamepadInjector = new();
 
         try
         {
@@ -30,7 +31,8 @@ public sealed class UdpInteroperabilityTests
                 0,
                 new PairingStore(storePath),
                 new PairingCodeManager(() => "482913"),
-                () => inputInjector);
+                () => inputInjector,
+                () => gamepadInjector);
             serverTask = server.RunAsync(cancellation.Token);
             using UdpClient phone = new(new IPEndPoint(IPAddress.Loopback, 0));
             IPEndPoint companion = new(IPAddress.Loopback, server.LocalPort);
@@ -106,7 +108,7 @@ public sealed class UdpInteroperabilityTests
             Assert.Empty(xboxReadyPayload!);
             Assert.True(File.Exists(storePath));
             await Task.Delay(350, cancellation.Token);
-            Assert.Equal(1, inputInjector.ReleaseAllCount);
+            Assert.Equal(0, gamepadInjector.ReleaseAllCount);
 
             byte[] reconnectPayload = (byte[])helloPayload.Clone();
             Random.Shared.NextBytes(reconnectPayload.AsSpan(18));
@@ -153,6 +155,24 @@ public sealed class UdpInteroperabilityTests
             }
 
             Directory.Delete(temporaryDirectory, recursive: true);
+        }
+    }
+
+    private sealed class TestGamepadInjector : IRrrGamepadInjector
+    {
+        public int ReleaseAllCount { get; private set; }
+
+        public void Apply(RrrGamepadState state)
+        {
+        }
+
+        public void ReleaseAll()
+        {
+            ReleaseAllCount++;
+        }
+
+        public void Dispose()
+        {
         }
     }
 

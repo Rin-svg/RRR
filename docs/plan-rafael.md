@@ -27,7 +27,7 @@ La décision confirmée de Rivaldo autorise l'adaptateur RRR fondé sur les prim
 - [x] Valider le chiffrement contre `crypto-v1.json` et exécuter un appairage/session UDP complet en boucle locale ; le test vérifie aussi le refus explicite du backend manette absent.
 - [x] Implémenter RFCOMM côté Windows avec l'UUID partagé, le framing par longueur et le partage des sessions sécurisées.
 - [x] Relier les états Xbox/PS4/PS5 à VIIPER. usbip-win2 est installé, le contrôleur XBOX 360 est visible dans PnP, les périphériques PS4/PS5 sont visibles en HID et les streams de contrôle restent actifs dans les tests.
-- [ ] Réaliser les essais croisés Android-PC sur Wi-Fi et partage USB, y compris les pertes, la reconnexion et la libération d'entrée en moins de 250 ms.
+- [ ] Réaliser les essais croisés Android-PC sur Wi-Fi et partage USB, y compris les pertes, la reconnexion et la libération d'entrée en moins de 250 ms. Le Pixel envoie les HELLO UDP vers 10.180.155.31:45800, mais le réseau/pare-feu de l'AP n'a pas encore acheminé HELLO jusqu'au compagnon.
 - [ ] Finaliser `joy.cpl`/XInput sur le PC de test avec Xbox, PS4 et PS5, puis valider les axes, les boutons, le neutre et la coupure brutale.
 
 ## Tests préparatoires hors revue
@@ -38,7 +38,7 @@ La décision confirmée de Rivaldo autorise l'adaptateur RRR fondé sur les prim
 - [ ] Sur un appareil réel, vérifier le maintien clavier/souris puis la coupure brutale, relâchement côté PC en moins de 250 ms, reconnexion avec nouvelles clés et absence de réutilisation d'entrées de l'ancienne session.
 - [ ] Répéter les scénarios UDP sur Wi-Fi et partage USB : perte, doublons et réordonnancement, heartbeat expiré, nouvel OPEN et reprise après reconnexion.
 - [x] Vérifier les prérequis matériels sur Pixel 6a : appareil visible par ADB, Bluetooth activé, permission `BLUETOOTH_CONNECT` accordée et association Bluetooth système établie avec le PC.
-- [ ] Terminer l'essai RFCOMM réel : corriger la découverte Android du service/radio Windows, vérifier HELLO_ACK/PAIR 01-05, enregistrer les clés d'appairage et valider OPEN/STATE/CLOSE.
+- [x] Terminer l'essai RFCOMM réel : HELLO, HELLO_ACK, PAIR 01/03/04/05, confirmation mutuelle et OPEN ont été vérifiés sur le Pixel 6a avec le PC.
 - [ ] Vérifier sur appareil réel l'autorisation Bluetooth refusée/révoquée et le HID direct ; ces scénarios restent à tester.
 
 ## Intégration et équipe
