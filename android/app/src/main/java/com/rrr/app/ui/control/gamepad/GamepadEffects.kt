@@ -44,10 +44,9 @@ class RrrHaptics(
 
     private var lastTriggerVibeMs = 0L
 
-    /** Crisp mechanical press click (TextHandleMove). */
+    /** Crisp mechanical press click (TextHandleMove only, avoids double Vibrator IPC on Go devices). */
     fun buttonPress() {
         composeHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        pulseOneShot(durationMs = 10L, amplitude = 115)
     }
 
     /** Lighter release tick mimicking a mechanical switch spring rebound. */

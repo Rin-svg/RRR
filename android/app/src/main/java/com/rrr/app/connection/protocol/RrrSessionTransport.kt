@@ -7,6 +7,7 @@ import com.rrr.app.connection.GamepadState
 import com.rrr.app.connection.InputState
 import com.rrr.app.connection.KeyboardState
 import com.rrr.app.connection.MouseState
+import com.rrr.app.connection.UnicodeTextState
 import com.rrr.app.connection.PairingCodeReceiver
 import com.rrr.app.connection.RrrError
 import com.rrr.app.connection.RrrErrorCode
@@ -23,7 +24,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -91,6 +94,9 @@ class RrrSessionTransport(
 ) : Transport, PairingCodeReceiver, AutoCloseable {
     private val stateMachine = ConnectionStateMachine()
     override val state: StateFlow<ConnectionState> = stateMachine.state
+    private val mutableLatencyMs = MutableStateFlow<Double?>(null)
+    /** Dernier aller-retour PING/PONG mesuré, en millisecondes. */
+    val latencyMs: StateFlow<Double?> = mutableLatencyMs.asStateFlow()
 
     private val rootJob = SupervisorJob()
     private val scope = CoroutineScope(rootJob + Dispatchers.IO)
@@ -102,6 +108,7 @@ class RrrSessionTransport(
     private val pendingPings = ConcurrentHashMap<List<Byte>, Long>()
     private val expiredPings = ConcurrentHashMap<List<Byte>, Long>()
     private val lastPongAtMillis = AtomicLong()
+    private val gamepadEncodeBuffer = ByteArray(RrrStateCodec.GAMEPAD_PAYLOAD_SIZE)
     private var target: Target? = null
     @Volatile
     private var activeSession: ActiveSession? = null
@@ -182,13 +189,13 @@ class RrrSessionTransport(
         }
         checkNotNull(session) { "Connected RRR session has no active transport" }
         val snapshot = snapshotInput(input)
-        RrrStateCodec.encode(device, snapshot)
-        if (currentInput.getAndSet(snapshot) == snapshot) return
-        val queued = session.pendingInputs.trySend(snapshot)
-        if (queued.isFailure && activeSession === session && state.value == ConnectionState.Connected) {
-            throw queued.exceptionOrNull()
-                ?: IllegalStateException("RRR session could not queue the input state")
+        if (snapshot !is GamepadState) {
+            RrrStateCodec.encode(device, snapshot)
         }
+        if (snapshot !is UnicodeTextState) {
+            if (currentInput.getAndSet(snapshot) == snapshot) return
+        }
+        session.enqueueInput(snapshot)
     }
 
     override suspend fun disconnect() {
@@ -203,13 +210,14 @@ class RrrSessionTransport(
             sessionWorker?.cancel()
             val session = activeSession
             activeSession = null
-            session?.pendingInputs?.close()
+            session?.closeQueue()
             val cleanupFailure = session?.let {
                 disposeSession(it.established, sendRelease = true)
             }
             sessionWorker?.cancelAndJoin()
             sessionWorker = null
             currentInput.set(neutralInput(device))
+            mutableLatencyMs.value = null
             if (cleanupFailure != null) {
                 throw cleanupFailure
             }
@@ -224,7 +232,7 @@ class RrrSessionTransport(
         sessionWorker = null
         val session = activeSession
         activeSession = null
-        session?.pendingInputs?.close()
+        session?.closeQueue()
         try {
             session?.established?.channel?.close()
         } finally {
@@ -233,6 +241,7 @@ class RrrSessionTransport(
                 transition(ConnectionState.Disconnected)
             }
             failures.close()
+            mutableLatencyMs.value = null
             scope.cancel()
         }
     }
@@ -372,6 +381,7 @@ class RrrSessionTransport(
         pendingPings.clear()
         expiredPings.clear()
         lastPongAtMillis.set(monotonicMillis())
+        mutableLatencyMs.value = null
         sessionWorker = scope.launch {
             try {
                 kotlinx.coroutines.coroutineScope {
@@ -412,10 +422,14 @@ class RrrSessionTransport(
                         throw RrrProtocolException("Malformed PONG")
                     }
                     val token = plaintext.toList()
-                    val wasPending = pendingPings.remove(token) != null
+                    val pingSentAt = pendingPings.remove(token)
                     val wasExpired = expiredPings.remove(token) != null
-                    if (wasPending || wasExpired) {
-                        lastPongAtMillis.set(monotonicMillis())
+                    if (pingSentAt != null || wasExpired) {
+                        val now = monotonicMillis()
+                        lastPongAtMillis.set(now)
+                        if (pingSentAt != null) {
+                            mutableLatencyMs.value = (now - pingSentAt).toDouble()
+                        }
                     }
                 }
                 RrrMessageType.ERROR -> {
@@ -453,13 +467,20 @@ class RrrSessionTransport(
             }
 
             val waitUntilSend = minOf(nextStateAt, nextPingAt) - now
-            val changedInput = if (waitUntilSend > 0) {
-                withTimeoutOrNull(waitUntilSend) { session.pendingInputs.receive() }
+            val changedInput = session.pollInput() ?: if (waitUntilSend > 0) {
+                withTimeoutOrNull(waitUntilSend) {
+                    session.waitForInput()
+                }
             } else {
                 null
             }
             if (changedInput != null) {
                 sendState(session, changedInput)
+                // Vide rapidement toute rafale restante (boutons déjà ordonnés, sticks fusionnés).
+                while (true) {
+                    val next = session.pollInput() ?: break
+                    sendState(session, next)
+                }
             }
 
             val afterInput = monotonicMillis()
@@ -481,10 +502,16 @@ class RrrSessionTransport(
     }
 
     private suspend fun sendState(session: ActiveSession, input: InputState) {
+        val payload = if (input is GamepadState) {
+            RrrStateCodec.encodeGamepadInto(input, gamepadEncodeBuffer)
+            gamepadEncodeBuffer
+        } else {
+            RrrStateCodec.encode(device, input)
+        }
         session.established.channel.send(
             session.established.cipher.seal(
                 RrrMessageType.STATE,
-                RrrStateCodec.encode(device, input),
+                payload,
             ),
         )
     }
@@ -515,7 +542,7 @@ class RrrSessionTransport(
             transition(ConnectionState.Reconnecting)
             sessionWorker?.cancel()
             activeSession = null
-            failure.session.pendingInputs.close()
+            failure.session.closeQueue()
             withContext(NonCancellable) {
                 disposeSession(
                     failure.session.established,
@@ -630,6 +657,7 @@ class RrrSessionTransport(
     }
 
     private fun errorFor(exception: Exception): RrrError {
+        println("RRR session error: $exception")
         if (exception is CompanionErrorException) {
             val code = when (exception.remoteCode) {
                 0x0001, 0x0002 -> RrrErrorCode.MALFORMED_MESSAGE
@@ -664,11 +692,50 @@ class RrrSessionTransport(
     private class CompanionErrorException(val remoteCode: Int) :
         IOException("RRR companion returned error code 0x${remoteCode.toString(16)}")
 
-    private data class ActiveSession(
+    private class ActiveSession(
         val established: EstablishedRrrSession,
         val readyFrame: ByteArray,
-        val pendingInputs: Channel<InputState> = Channel(Channel.UNLIMITED),
-    )
+    ) {
+        private val lock = Any()
+        private val queue = ArrayDeque<InputState>()
+        private val signal = Channel<Unit>(Channel.CONFLATED)
+        @Volatile
+        private var closed = false
+
+        fun enqueueInput(item: InputState) {
+            synchronized(lock) {
+                if (closed) return
+                if (queue.isNotEmpty() && item is GamepadState) {
+                    val tail = queue.last()
+                    if (tail is GamepadState && tail.buttons == item.buttons && tail.dpad == item.dpad) {
+                        queue[queue.lastIndex] = item
+                        signal.trySend(Unit)
+                        return
+                    }
+                }
+                queue.addLast(item)
+            }
+            signal.trySend(Unit)
+        }
+
+        fun pollInput(): InputState? = synchronized(lock) {
+            if (queue.isEmpty()) null else queue.removeFirst()
+        }
+
+        suspend fun waitForInput(): InputState? {
+            pollInput()?.let { return it }
+            signal.receive()
+            return pollInput()
+        }
+
+        fun closeQueue() {
+            synchronized(lock) {
+                closed = true
+                queue.clear()
+            }
+            signal.close()
+        }
+    }
 
     private data class SessionFailure(
         val session: ActiveSession,
@@ -699,6 +766,7 @@ class RrrSessionTransport(
 
         private fun snapshotInput(input: InputState): InputState = when (input) {
             is KeyboardState -> input.copy(usages = input.usages.toList())
+            is UnicodeTextState -> input.copy()
             is MouseState -> input.copy()
             is GamepadState -> input.copy()
         }

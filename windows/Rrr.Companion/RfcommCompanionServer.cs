@@ -11,7 +11,9 @@ using Windows.Storage.Streams;
 namespace Rrr.Companion;
 
 [SupportedOSPlatform("windows10.0.17763")]
-internal sealed class RfcommCompanionServer(UdpCompanionServer sessions) : IAsyncDisposable
+internal sealed class RfcommCompanionServer(
+    UdpCompanionServer sessions,
+    Action<string>? statusReporter = null) : IAsyncDisposable
 {
     private static readonly Guid ServiceUuid =
         Guid.Parse("29bfd374-9d37-44da-958b-1d2f9bd5b7ea");
@@ -37,7 +39,7 @@ internal sealed class RfcommCompanionServer(UdpCompanionServer sessions) : IAsyn
                 provider.ServiceId.AsString(),
                 SocketProtectionLevel.BluetoothEncryptionWithAuthentication);
             provider.StartAdvertising(listener);
-            Console.WriteLine($"RRR RFCOMM prêt (UUID {ServiceUuid}).");
+            Report($"RRR RFCOMM prêt (UUID {ServiceUuid}).");
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
         }
         finally
@@ -91,7 +93,7 @@ internal sealed class RfcommCompanionServer(UdpCompanionServer sessions) : IAsyn
         Guid connectionId = Guid.NewGuid();
         StreamSocket socket = args.Socket;
         _sockets[connectionId] = socket;
-        Console.WriteLine("RRR RFCOMM client connected.");
+        Report("Client Bluetooth RFCOMM connecté.");
         Task connection = Task.Run(() => HandleConnectionAsync(connectionId, socket, _connectionCancellation.Token));
         _connections[connectionId] = connection;
         _ = connection.ContinueWith(
@@ -101,8 +103,8 @@ internal sealed class RfcommCompanionServer(UdpCompanionServer sessions) : IAsyn
                 _sockets.TryRemove(connectionId, out _);
                 if (completed.IsFaulted)
                 {
-                    string errorType = completed.Exception?.GetBaseException().GetType().Name ?? "unknown";
-                    Console.WriteLine($"Connexion Bluetooth RRR interrompue ({errorType}).");
+                    Exception error = completed.Exception?.GetBaseException() ?? new IOException("unknown");
+                    Report($"Connexion Bluetooth RRR interrompue : {error.Message}");
                 }
             },
             CancellationToken.None,
@@ -123,7 +125,9 @@ internal sealed class RfcommCompanionServer(UdpCompanionServer sessions) : IAsyn
             reader.InputStreamOptions = InputStreamOptions.Partial;
             CompanionPeer peer = new(
                 connectionId,
-                (frame, token) => SendRfcommFrameAsync(writer, frame, token));
+                (frame, token) => SendRfcommFrameAsync(writer, frame, token),
+                transportMode: "Bluetooth",
+                displayName: "Téléphone Bluetooth");
             try
             {
                 while (!cancellationToken.IsCancellationRequested)
@@ -152,6 +156,12 @@ internal sealed class RfcommCompanionServer(UdpCompanionServer sessions) : IAsyn
                 await sessions.ClosePeerAsync(peer, CancellationToken.None);
             }
         }
+    }
+
+    private void Report(string message)
+    {
+        Console.WriteLine(message);
+        statusReporter?.Invoke(message);
     }
 
     private static async Task<bool> LoadExactAsync(

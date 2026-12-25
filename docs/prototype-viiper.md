@@ -19,9 +19,10 @@ Sur le poste de test, l'exécutable VIIPER 0.10.1 a été installé dans le prof
 
 ## Intégration au compagnon
 
-- `windows/Rrr.Companion/Input/ViiperGamepadInjector.cs` : appelle l'API sur `127.0.0.1:3242`, crée/réutilise un bus et un périphérique `xbox360`, puis écrit les états XInput au format VIIPER de 20 octets little-endian. RRR utilise Y négatif = haut, XInput utilise Y positif = haut : le compagnon inverse `leftY` et `rightY`. X reste inchangé (positif = droite).
+- `windows/Rrr.Companion/ThirdParty/VIIPER/` : dossier prévu pour embarquer `viiper.exe` et l'installateur `usbip-win2` (copiés automatiquement au build et à la publication si présents, sans bloquer la compilation s'ils sont absents).
+- `windows/Rrr.Companion/ViiperRuntimeManager.cs` : vérifie la présence du pilote `usbip-win2` au démarrage, affiche « Préparation unique des manettes : cliquez sur Oui si Windows demande votre accord. » et lance l'installateur silencieux embarqué avec élévation UAC (`Verb = "runas"`, sans fenêtre), puis démarre/arrête automatiquement `viiper.exe server --no-tray` (`CreateNoWindow = true`).
+- `windows/Rrr.Companion/Input/ViiperGamepadInjector.cs` : essaie d'abord le profil natif demandé sur `127.0.0.1:3242` (`dualshock4` 31 o LE pour PS4, `dualsense` 33 o LE pour PS5, `xbox360` 20 o LE pour Xbox). RRR utilise Y négatif = haut, XInput utilise Y positif = haut : le compagnon inverse `leftY` et `rightY` sur le profil Xbox 360 (X reste inchangé, positif = droite). Si `dualshock4` ou `dualsense` est absent ou rejeté par VIIPER, `CreateWithFallback` bascule automatiquement sur `xbox360` avec un message clair en français simple (et ne renvoie `DRIVER_MISSING` `0x0006` que si même `xbox360` échoue).
 - À la fermeture ou à la perte de session, le compagnon envoie d'abord un état neutre pour relâcher boutons, gâchettes et sticks.
-- Si l'API ou le pilote n'est pas disponible, `OPEN` renvoie `DRIVER_MISSING` (`0x0006`).
 - `windows/prototypes/viiper/probe.py` et `check_xinput.ps1` restent des outils manuels pour tester le pilote hors du compagnon.
 
 ## Prérequis d'installation

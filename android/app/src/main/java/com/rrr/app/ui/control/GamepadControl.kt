@@ -1,8 +1,14 @@
 package com.rrr.app.ui.control
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.BatteryManager
 import android.os.SystemClock
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import com.rrr.app.connection.audio.MicAudioStreamer
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.spring
@@ -84,6 +90,7 @@ fun GamepadControl(
     onOpenKeyboard: () -> Unit,
     onDisconnect: () -> Unit,
     modifier: Modifier = Modifier,
+    targetAddress: String? = null,
     rumbleEventId: Int = 0,
     rumbleStrength: Float = 0f,
 ) {
@@ -103,6 +110,57 @@ fun GamepadControl(
     var isCharging by remember { mutableStateOf(false) }
     var keyboardPressed by remember { mutableStateOf(false) }
     var disconnectPressed by remember { mutableStateOf(false) }
+    var micActive by remember { mutableStateOf(false) }
+
+    val micStreamer = remember(targetAddress, sender.isDemoMode) {
+        if (!sender.isDemoMode && !targetAddress.isNullOrBlank()) {
+            MicAudioStreamer(
+                targetAddress = targetAddress,
+                onError = { micActive = false },
+            )
+        } else {
+            null
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted && micStreamer != null) {
+            micActive = micStreamer.start()
+        } else {
+            micActive = false
+        }
+    }
+
+    fun toggleMic() {
+        val streamer = micStreamer ?: return
+        if (micActive) {
+            streamer.stop()
+            micActive = false
+            return
+        }
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            micActive = streamer.start()
+        } else {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    DisposableEffect(micStreamer) {
+        onDispose {
+            micStreamer?.close()
+            micActive = false
+        }
+    }
+
+    // Tampon analogique fusionné vidé toutes les 8 ms (~120 Hz) pendant qu'un stick bouge.
+    val pendingStick = remember(device) { FloatArray(4) }
+    val pendingStickDirty = remember(device) { BooleanArray(2) }
 
     val leftStickAnim = remember(device) { Animatable(Offset.Zero, Offset.VectorConverter) }
     val rightStickAnim = remember(device) { Animatable(Offset.Zero, Offset.VectorConverter) }
@@ -159,6 +217,9 @@ fun GamepadControl(
         buttonCounts[button] = next
         if (next == 1) {
             heldButtons = heldButtons + button
+            if (button == GamepadButton.MUTE) {
+                toggleMic()
+            }
             send(GamepadEvent.ButtonDown(button))
         }
     }
@@ -181,6 +242,21 @@ fun GamepadControl(
             pressButton(button)
             delay(90)
             releaseButton(button)
+        }
+    }
+
+    // Boucle temps réel ~120 Hz (8 ms) active uniquement tant qu'un joystick est déplacé.
+    LaunchedEffect(device, leftStickActive, rightStickActive) {
+        while (leftStickActive || rightStickActive) {
+            if (pendingStickDirty[0]) {
+                pendingStickDirty[0] = false
+                send(GamepadEvent.LeftStick(pendingStick[0], pendingStick[1]))
+            }
+            if (pendingStickDirty[1]) {
+                pendingStickDirty[1] = false
+                send(GamepadEvent.RightStick(pendingStick[2], pendingStick[3]))
+            }
+            delay(8L)
         }
     }
 
@@ -231,6 +307,7 @@ fun GamepadControl(
         txPulse = txPulse,
         keyboardZonePressed = keyboardPressed,
         disconnectZonePressed = disconnectPressed,
+        micActive = micActive,
     )
 
     GamepadSurface(
@@ -246,11 +323,23 @@ fun GamepadControl(
         onStickChange = { isLeft, x, y, active ->
             if (isLeft) {
                 if (active) {
+                    val wasInactive = !leftStickActive
                     leftStickActive = true
                     leftStickDrag = Offset(x, y)
-                    send(GamepadEvent.LeftStick(x, y))
+                    pendingStick[0] = x
+                    pendingStick[1] = y
+                    if (wasInactive) {
+                        // Premier contact : envoi immédiat sans attendre le tick 8 ms.
+                        pendingStickDirty[0] = false
+                        send(GamepadEvent.LeftStick(x, y))
+                    } else {
+                        pendingStickDirty[0] = true
+                    }
                 } else {
                     val last = leftStickDrag
+                    pendingStickDirty[0] = false
+                    pendingStick[0] = 0f
+                    pendingStick[1] = 0f
                     leftStickActive = false
                     leftStickDrag = Offset.Zero
                     send(GamepadEvent.LeftStick(0f, 0f))
@@ -261,11 +350,22 @@ fun GamepadControl(
                 }
             } else {
                 if (active) {
+                    val wasInactive = !rightStickActive
                     rightStickActive = true
                     rightStickDrag = Offset(x, y)
-                    send(GamepadEvent.RightStick(x, y))
+                    pendingStick[2] = x
+                    pendingStick[3] = y
+                    if (wasInactive) {
+                        pendingStickDirty[1] = false
+                        send(GamepadEvent.RightStick(x, y))
+                    } else {
+                        pendingStickDirty[1] = true
+                    }
                 } else {
                     val last = rightStickDrag
+                    pendingStickDirty[1] = false
+                    pendingStick[2] = 0f
+                    pendingStick[3] = 0f
                     rightStickActive = false
                     rightStickDrag = Offset.Zero
                     send(GamepadEvent.RightStick(0f, 0f))

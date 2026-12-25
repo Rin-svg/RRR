@@ -67,7 +67,7 @@ fun buildXboxHitZones(viewport: GamepadViewport): List<HitZone> {
         HitZone.Button(GamepadButton.GUIDE, Offset(500f, 146f), 40f, priority = 16),
         HitZone.Button(GamepadButton.BACK, Offset(434f, 214f), 26f, priority = 15),
         HitZone.Button(GamepadButton.START, Offset(566f, 214f), 26f, priority = 15),
-        HitZone.RectButton(GamepadButton.MUTE, Rect(450f, 248f, 550f, 286f), priority = 15),
+        HitZone.RectButton(GamepadButton.SHARE, Rect(450f, 248f, 550f, 286f), priority = 15),
 
         // Bottom dock actions
         HitZone.OpenKeyboard(Rect(228f, dockTop, 636f, dockBottom), priority = 25),
@@ -183,7 +183,7 @@ fun DrawScope.drawXboxGamepad(
 
     // SHARE pill button
     val shareRect = Rect(456f, 250f, 544f, 282f)
-    val sharePressed = GamepadButton.MUTE in state.heldButtons
+    val sharePressed = GamepadButton.SHARE in state.heldButtons
     if (sharePressed) {
         drawGlowRoundRect(shareRect.topLeft, shareRect.size, 16f, GamepadPalette.XboxTeal, coreWidth = 1.6f, intensity = 1.2f)
     }

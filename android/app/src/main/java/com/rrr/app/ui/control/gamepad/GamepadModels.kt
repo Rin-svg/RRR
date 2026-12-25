@@ -96,6 +96,7 @@ data class GamepadVisualState(
     val txPulse: Boolean = false,
     val keyboardZonePressed: Boolean = false,
     val disconnectZonePressed: Boolean = false,
+    val micActive: Boolean = false,
 )
 
 /**

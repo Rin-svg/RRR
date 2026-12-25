@@ -1,21 +1,31 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <OutputType>Exe</OutputType>
+    <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows10.0.17763.0</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
     <RootNamespace>Rrr.Companion</RootNamespace>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
-    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0" />
   </ItemGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="Rrr.Companion.Tests" />
+  </ItemGroup>
+
+  <!-- Binaires embarqués VIIPER / usbip-win2 : copiés automatiquement s'ils sont présents. -->
+  <ItemGroup Condition="Exists('ThirdParty\VIIPER')">
+    <None Include="ThirdParty\VIIPER\**\*.*"
+          Exclude="ThirdParty\VIIPER\README.md"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest"
+          Link="ThirdParty\VIIPER\%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

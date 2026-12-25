@@ -1,16 +1,41 @@
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
+using System.Text.Json;
 
 using Rrr.Companion.Input;
 using Rrr.Companion.Protocol;
 using Rrr.Companion.Security;
 
 namespace Rrr.Companion;
+
+internal sealed record DeviceConnectionInfo(
+    string DeviceName,
+    string TransportMode,
+    string EndpointText,
+    byte[] PairingId,
+    RrrDeviceType DeviceType);
+
+internal sealed record GamepadDiagnostics(
+    bool Active,
+    string ProfileName,
+    string ViiperTarget,
+    long StateReceivedCount,
+    long ViiperReportsSent,
+    ushort LastButtons,
+    byte LastDpad,
+    short LeftX,
+    short LeftY,
+    short RightX,
+    short RightY,
+    byte LeftTrigger,
+    byte RightTrigger);
 
 [SupportedOSPlatform("windows")]
 internal sealed class UdpCompanionServer : IAsyncDisposable
@@ -22,31 +47,67 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
     private static readonly TimeSpan WatchdogTimeout = TimeSpan.FromMilliseconds(200);
     private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan OpenHandshakeTimeout = TimeSpan.FromSeconds(10);
+    private static readonly ConcurrentDictionary<IPAddress, string> TransportModeCache = new();
+
+    static UdpCompanionServer()
+    {
+        try
+        {
+            NetworkChange.NetworkAddressChanged += (_, _) => TransportModeCache.Clear();
+        }
+        catch
+        {
+        }
+    }
 
     private readonly UdpClient _udp;
     private readonly PairingStore _pairings;
     private readonly PairingCodeManager _pairingCodes;
     private readonly Func<IRrrInputInjector> _inputInjectorFactory;
-    private readonly Func<IRrrGamepadInjector> _gamepadInjectorFactory;
+    private readonly Func<RrrDeviceType, IRrrGamepadInjector> _gamepadInjectorFactory;
     private readonly byte[]? _companionId;
     private readonly ulong? _bluetoothAddress;
+    private readonly Action<string>? _statusReporter;
     private readonly SemaphoreSlim _processing = new(1, 1);
     private readonly Dictionary<uint, Session> _sessions = [];
+
+    // Compteurs de diagnostic atomiques (lus au maximum toutes les 250 ms par l'UI).
+    private long _gamepadStatesReceived;
+    private long _gamepadLastButtonsAndDpad;
+    private long _gamepadLastSticks;
+    private long _gamepadLastTriggers;
+    private volatile string _gamepadProfileName = "aucun";
+    private volatile string _gamepadViiperTarget = "—";
+    private volatile bool _gamepadActive;
+    private ViiperGamepadInjector? _activeViiperInjector;
 
     public UdpCompanionServer(
         int port = DefaultPort,
         PairingStore? pairings = null,
         PairingCodeManager? pairingCodes = null,
         Func<IRrrInputInjector>? inputInjectorFactory = null,
-        Func<IRrrGamepadInjector>? gamepadInjectorFactory = null,
+        Func<RrrDeviceType, IRrrGamepadInjector>? gamepadInjectorFactory = null,
         byte[]? companionId = null,
-        ulong? bluetoothAddress = null)
+        ulong? bluetoothAddress = null,
+        Action<string>? statusReporter = null)
     {
         _udp = new UdpClient(new IPEndPoint(IPAddress.Any, port));
+        // Sur Windows, un ICMP Port Unreachable d'un client fermé provoque sinon
+        // SocketException(10054) au ReceiveAsync suivant et tue le serveur UDP.
+        try
+        {
+            const int SioUdpConnReset = -1744830452;
+            _udp.Client.IOControl((IOControlCode)SioUdpConnReset, [0, 0, 0, 0], null);
+        }
+        catch (Exception exception) when (exception is SocketException or PlatformNotSupportedException)
+        {
+        }
         _pairings = pairings ?? new PairingStore();
         _pairingCodes = pairingCodes ?? new PairingCodeManager();
         _inputInjectorFactory = inputInjectorFactory ?? (() => new WindowsInputInjector());
-        _gamepadInjectorFactory = gamepadInjectorFactory ?? (() => new ViiperGamepadInjector());
+        _gamepadInjectorFactory = gamepadInjectorFactory ??
+            (deviceType => ViiperGamepadInjector.CreateWithFallback(deviceType, onFallbackMessage: Report));
+        _statusReporter = statusReporter;
         if (companionId is not null && companionId.Length != 16)
         {
             throw new ArgumentException("Companion ID must be 16 bytes", nameof(companionId));
@@ -58,46 +119,102 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
 
     public int LocalPort => ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
 
+    public GamepadDiagnostics GetGamepadDiagnostics()
+    {
+        long buttonsAndDpad = Volatile.Read(ref _gamepadLastButtonsAndDpad);
+        long sticks = Volatile.Read(ref _gamepadLastSticks);
+        long triggers = Volatile.Read(ref _gamepadLastTriggers);
+        ViiperGamepadInjector? viiper = Volatile.Read(ref _activeViiperInjector);
+        return new GamepadDiagnostics(
+            Active: _gamepadActive,
+            ProfileName: _gamepadProfileName,
+            ViiperTarget: _gamepadViiperTarget,
+            StateReceivedCount: Interlocked.Read(ref _gamepadStatesReceived),
+            ViiperReportsSent: viiper?.SentReportCount ?? 0,
+            LastButtons: (ushort)(buttonsAndDpad & 0xffff),
+            LastDpad: (byte)((buttonsAndDpad >> 16) & 0xff),
+            LeftX: (short)(sticks & 0xffff),
+            LeftY: (short)((sticks >> 16) & 0xffff),
+            RightX: (short)((sticks >> 32) & 0xffff),
+            RightY: (short)((sticks >> 48) & 0xffff),
+            LeftTrigger: (byte)(triggers & 0xff),
+            RightTrigger: (byte)((triggers >> 8) & 0xff));
+    }
+
+    /// <summary>Émis à l'ouverture d'un périphérique (OPEN) : "Appareil connecté : …".</summary>
+    public event Action<string>? DeviceOpened;
+
+    /// <summary>Émis à l'ouverture d'un périphérique (OPEN) avec les détails lisibles.</summary>
+    public event Action<DeviceConnectionInfo>? DeviceConnected;
+
+    /// <summary>Émis lorsqu'une session connectée se ferme.</summary>
+    public event Action? DeviceDisconnected;
+
+    /// <summary>Émis dès qu'un téléphone inconnu demande à s'appairer (HELLO).</summary>
+    public event Action<string>? PairingRequested;
+
     public async Task RunAsync(CancellationToken cancellationToken)
     {
         Console.WriteLine($"RRR écoute sur UDP :{((IPEndPoint)_udp.Client.LocalEndPoint!).Port}");
+        Task<UdpReceiveResult>? pendingReceive = null;
+        Task expireTick = Task.Delay(50, cancellationToken);
         try
         {
             while (!cancellationToken.IsCancellationRequested)
             {
-                using CancellationTokenSource receiveTimeout =
-                    CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                receiveTimeout.CancelAfter(TimeSpan.FromMilliseconds(50));
+                pendingReceive ??= ReceiveDatagramSafeAsync(cancellationToken);
+                Task completed = await Task.WhenAny(pendingReceive, expireTick);
+
+                if (completed == expireTick)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    await ExpireSessionsAsync(cancellationToken);
+                    expireTick = Task.Delay(50, cancellationToken);
+                    continue;
+                }
+
+                Task<UdpReceiveResult> finishedReceive = pendingReceive;
+                pendingReceive = null;
 
                 UdpReceiveResult datagram;
                 try
                 {
-                    datagram = await _udp.ReceiveAsync(receiveTimeout.Token);
+                    datagram = await finishedReceive;
                 }
-                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                catch (SocketException exception) when (!cancellationToken.IsCancellationRequested)
                 {
-                    await ExpireSessionsAsync(cancellationToken);
+                    Report($"Erreur transitoire de réception UDP : {exception.Message}");
                     continue;
                 }
 
                 try
                 {
                     IPEndPoint remote = datagram.RemoteEndPoint;
+                    string transportMode = TransportModeCache.GetOrAdd(
+                        remote.Address,
+                        static address => NetworkEnvironment.DetectUdpTransportMode(address));
                     CompanionPeer peer = new(
                         remote,
-                        async (frame, token) => _ = await _udp.SendAsync(frame, remote, token));
+                        async (frame, token) => _ = await _udp.SendAsync(frame, remote, token),
+                        transportMode: transportMode,
+                        displayName: $"Téléphone ({remote.Address})");
                     await ProcessDatagramAsync(datagram.Buffer, peer, cancellationToken);
+                }
+                catch (SocketException exception)
+                {
+                    Report($"Erreur réseau UDP : {exception.Message}");
                 }
                 catch (RrrProtocolException)
                 {
-                    Console.WriteLine("Trame RRR rejetée.");
+                    Report("Trame RRR rejetée.");
                 }
                 catch (CryptographicException)
                 {
-                    Console.WriteLine("Échec d'authentification RRR.");
+                    Report("Échec d'authentification RRR.");
                 }
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
         }
         finally
         {
@@ -117,6 +234,9 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
             }
         }
     }
+
+    private Task<UdpReceiveResult> ReceiveDatagramSafeAsync(CancellationToken cancellationToken) =>
+        _udp.ReceiveAsync(cancellationToken).AsTask();
 
     public ValueTask DisposeAsync()
     {
@@ -225,11 +345,31 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
 
         if (_sessions.Count >= MaximumSessions)
         {
-            return;
+            Session? evictCandidate = _sessions.Values
+                .Where(session => session.Cipher is null)
+                .OrderBy(session => session.CreatedAt)
+                .FirstOrDefault();
+            if (evictCandidate is null)
+            {
+                Report("Limite de sessions actives atteinte : HELLO ignoré.");
+                return;
+            }
+
+            RemoveSession(evictCandidate);
         }
 
         byte[] pairingId = packet.Payload.AsSpan(2, 16).ToArray();
-        byte[]? storedSecret = _pairings.Load(pairingId);
+        byte[]? storedSecret = null;
+        try
+        {
+            storedSecret = _pairings.Load(pairingId);
+        }
+        catch (Exception exception) when (
+            exception is CryptographicException or InvalidDataException or JsonException or FormatException)
+        {
+            Report($"Impossible de lire l'appairage enregistré ({exception.Message}) — nouvel appairage demandé.");
+        }
+
         bool pairingKnown = storedSecret is not null;
         string? pairingCode = null;
         string password;
@@ -242,6 +382,8 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         {
             pairingCode = _pairingCodes.GetActiveCode();
             password = pairingCode;
+            PairingRequested?.Invoke(peer.DisplayName);
+            Report($"Demande d'appairage reçue via {peer.TransportMode} ({peer.DisplayName}). Code actif prêt.");
         }
 
         uint sessionId = CreateSessionId();
@@ -266,6 +408,48 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
             pairingCode);
         _sessions.Add(sessionId, session);
         await SendAsync(helloAck, peer, cancellationToken);
+    }
+
+    public async Task DisconnectActiveSessionsAsync()
+    {
+        await _processing.WaitAsync(CancellationToken.None);
+        try
+        {
+            foreach (Session session in _sessions.Values.Where(s => s.HasActiveInput || s.Cipher is not null).ToArray())
+            {
+                if (session.Cipher is not null)
+                {
+                    try
+                    {
+                        await SendProtectedAsync(session, RrrMessageType.Close, [0x00], CancellationToken.None);
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                RemoveSession(session);
+            }
+        }
+        finally
+        {
+            _processing.Release();
+        }
+    }
+
+    public async Task ForgetDeviceAsync(byte[] pairingId)
+    {
+        try
+        {
+            _pairings.Remove(pairingId);
+            Report("Appareil oublié : un nouveau code sera demandé à la prochaine connexion.");
+        }
+        catch (Exception exception)
+        {
+            Report($"Impossible de supprimer l'appairage : {exception.Message}");
+        }
+
+        await DisconnectActiveSessionsAsync();
     }
 
     private async Task HandlePairAsync(
@@ -438,13 +622,15 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         {
             Console.WriteLine("Message de session rejeté.");
         }
-        catch (Win32Exception)
+        catch (Win32Exception exception)
         {
+            Report($"Échec d'injection Windows : {exception.Message}");
             await SendErrorAsync(session, 0x0007, cancellationToken);
             RemoveSession(session);
         }
-        catch (GamepadBackendUnavailableException)
+        catch (GamepadBackendUnavailableException exception)
         {
+            Report($"Manette virtuelle indisponible : {exception.Message}");
             await SendErrorAsync(session, 0x0006, cancellationToken);
             RemoveSession(session);
         }
@@ -494,14 +680,29 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         session.Injector = null;
         session.GamepadInjector?.Dispose();
         session.GamepadInjector = null;
+        ResetGamepadDiagnostics();
         if (isGamepad)
         {
             try
             {
-                session.GamepadInjector = _gamepadInjectorFactory();
+                IRrrGamepadInjector injector = _gamepadInjectorFactory(requested);
+                session.GamepadInjector = injector;
+                if (injector is ViiperGamepadInjector viiper)
+                {
+                    _gamepadProfileName = viiper.Profile.DisplayName;
+                    _gamepadViiperTarget = viiper.ViiperTarget;
+                    Volatile.Write(ref _activeViiperInjector, viiper);
+                }
+                else
+                {
+                    _gamepadProfileName = requested.ToString();
+                    _gamepadViiperTarget = "mock";
+                }
+                _gamepadActive = true;
             }
-            catch (GamepadBackendUnavailableException)
+            catch (GamepadBackendUnavailableException exception)
             {
+                Report($"Manette virtuelle {requested} indisponible : {exception.Message}");
                 await SendErrorAsync(session, 0x0006, cancellationToken);
                 return null;
             }
@@ -513,10 +714,24 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
 
         session.Device = requested;
         session.ApplicationActive = false;
+        string endpointText = session.Peer.Identity is IPEndPoint endpoint
+            ? endpoint.Address.ToString()
+            : session.Peer.DisplayName;
+        string peerDescription = session.Peer.Identity is IPEndPoint ep
+            ? $" ({ep})"
+            : string.Empty;
+        Report($"Périphérique ouvert : {requested} via {session.Peer.TransportMode}{peerDescription}");
+        DeviceOpened?.Invoke($"Appareil connecté : {requested}{peerDescription}");
+        DeviceConnected?.Invoke(new DeviceConnectionInfo(
+            DeviceName: session.Peer.DisplayName,
+            TransportMode: session.Peer.TransportMode,
+            EndpointText: endpointText,
+            PairingId: (byte[])session.PairingId.Clone(),
+            DeviceType: requested));
         return await SendProtectedAsync(session, RrrMessageType.Ready, [], cancellationToken);
     }
 
-    private static void ApplyState(Session session, byte[] payload)
+    private void ApplyState(Session session, byte[] payload)
     {
         if (session.Device is null)
         {
@@ -535,6 +750,15 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                 session.Injector.Apply(keyboard);
                 session.ApplicationActive = true;
                 break;
+            case RrrUnicodeState unicode:
+                if (session.Injector is null)
+                {
+                    throw new RrrProtocolException("unicode STATE received without an injector");
+                }
+
+                session.Injector.Apply(unicode);
+                session.ApplicationActive = true;
+                break;
             case RrrMouseState mouse:
                 if (session.Injector is null)
                 {
@@ -551,11 +775,36 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                 }
 
                 session.GamepadInjector.Apply(gamepad);
+                Interlocked.Increment(ref _gamepadStatesReceived);
+                Volatile.Write(
+                    ref _gamepadLastButtonsAndDpad,
+                    (long)gamepad.Buttons | ((long)gamepad.Dpad << 16));
+                Volatile.Write(
+                    ref _gamepadLastSticks,
+                    ((long)(ushort)gamepad.LeftX) |
+                    ((long)(ushort)gamepad.LeftY << 16) |
+                    ((long)(ushort)gamepad.RightX << 32) |
+                    ((long)(ushort)gamepad.RightY << 48));
+                Volatile.Write(
+                    ref _gamepadLastTriggers,
+                    (long)gamepad.LeftTrigger | ((long)gamepad.RightTrigger << 8));
                 session.ApplicationActive = true;
                 break;
             default:
                 throw new RrrProtocolException("unsupported input state");
         }
+    }
+
+    private void ResetGamepadDiagnostics()
+    {
+        _gamepadActive = false;
+        _gamepadProfileName = "aucun";
+        _gamepadViiperTarget = "—";
+        Volatile.Write(ref _activeViiperInjector, null);
+        Interlocked.Exchange(ref _gamepadStatesReceived, 0);
+        Volatile.Write(ref _gamepadLastButtonsAndDpad, 0);
+        Volatile.Write(ref _gamepadLastSticks, 0);
+        Volatile.Write(ref _gamepadLastTriggers, 0);
     }
 
     private async Task SendErrorAsync(Session session, ushort code, CancellationToken cancellationToken)
@@ -580,6 +829,12 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
     {
         await SendAsync(RrrFrame.Create(RrrMessageType.Error, 0, 0, [0x00, 0x05]), session.Peer, cancellationToken);
         RemoveSession(session);
+    }
+
+    private void Report(string message)
+    {
+        Console.WriteLine(message);
+        _statusReporter?.Invoke(message);
     }
 
     private static Task SendAsync(byte[] frame, CompanionPeer peer, CancellationToken cancellationToken) =>
@@ -628,9 +883,21 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
 
     private void RemoveSession(Session session)
     {
+        bool hadDevice = session.Device is not null;
         if (_sessions.Remove(session.SessionId))
         {
+            if (session.GamepadInjector is not null &&
+                ReferenceEquals(session.GamepadInjector, Volatile.Read(ref _activeViiperInjector)))
+            {
+                _gamepadActive = false;
+                Volatile.Write(ref _activeViiperInjector, null);
+            }
+
             DisposeSession(session);
+            if (hadDevice && !_sessions.Values.Any(s => s.Device is not null))
+            {
+                DeviceDisconnected?.Invoke();
+            }
         }
     }
 
@@ -714,12 +981,21 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
 
 internal sealed class CompanionPeer(
     object identity,
-    Func<byte[], CancellationToken, Task> sendAsync)
+    Func<byte[], CancellationToken, Task> sendAsync,
+    string transportMode = "Wi-Fi",
+    string displayName = "Téléphone Android")
 {
     private readonly object _identity = identity;
     private readonly Func<byte[], CancellationToken, Task> _sendAsync = sendAsync;
 
     public bool IsSamePeer(CompanionPeer other) => Equals(_identity, other._identity);
+
+    /// <summary>Identité du pair (adresse UDP, socket RFCOMM, …).</summary>
+    public object Identity => _identity;
+
+    public string TransportMode { get; } = transportMode;
+
+    public string DisplayName { get; } = displayName;
 
     public Task SendAsync(byte[] frame, CancellationToken cancellationToken) =>
         _sendAsync(frame, cancellationToken);

@@ -7,6 +7,7 @@ namespace Rrr.Companion.Input;
 internal interface IRrrInputInjector
 {
     void Apply(RrrKeyboardState state);
+    void Apply(RrrUnicodeState state);
     void Apply(RrrMouseState state);
     void ReleaseAll();
 }
@@ -17,12 +18,21 @@ internal interface IRrrGamepadInjector : IDisposable
     void ReleaseAll();
 }
 
+/// <summary>
+/// Code virtuel Windows de référence, code de scan PS/2 set 1 correspondant à la position
+/// physique HID, et bit étendu (entrée pavé numérique, flèches, modificateurs droits).
+/// Un scan à 0 signale une touche à injecter par VK (Pause : préfixe E1 non exprimable en scan).
+/// </summary>
+internal readonly record struct VirtualKey(ushort Code, ushort Scan, bool Extended);
+
 internal sealed class WindowsInputInjector : IRrrInputInjector
 {
     private const uint InputMouse = 0;
     private const uint InputKeyboard = 1;
     private const uint ExtendedKey = 0x0001;
     private const uint KeyUp = 0x0002;
+    private const uint KeyUnicode = 0x0004;
+    private const uint ScanCode = 0x0008;
     private const uint MouseMove = 0x0001;
     private const uint LeftDown = 0x0002;
     private const uint LeftUp = 0x0004;
@@ -35,45 +45,92 @@ internal sealed class WindowsInputInjector : IRrrInputInjector
     private const uint VerticalWheel = 0x0800;
     private const uint HorizontalWheel = 0x1000;
 
-    private static readonly byte[] ModifierUsages = [0xe0, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7];
-    private readonly HashSet<ushort> _heldKeys = [];
+    private const int WheelDelta = 120;
+    private const int MaxBufferedInputs = 64;
+    private static readonly int InputStructSize = Marshal.SizeOf<INPUT>();
+
+    private static readonly ushort[] ModifierUsages = [0xe0, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7];
+    private readonly HashSet<VirtualKey> _heldKeys = [];
+    private readonly INPUT[] _inputBuffer = new INPUT[MaxBufferedInputs];
+    private int _inputCount;
     private byte _mouseButtons;
-    private int _mouseX;
-    private int _mouseY;
-    private int _wheelVertical;
-    private int _wheelHorizontal;
+    // Cumuls 32 bits signés : conservés en 64 bits pour calculer un delta exact
+    // même au passage de Int32.MaxValue à Int32.MinValue.
+    private long _mouseX;
+    private long _mouseY;
+    private long _wheelVertical;
+    private long _wheelHorizontal;
 
     public void Apply(RrrKeyboardState state)
     {
-        HashSet<ushort> desired = [];
+        HashSet<VirtualKey> desired = [];
         for (int bit = 0; bit < ModifierUsages.Length; bit++)
         {
             if ((state.Modifiers & (1 << bit)) != 0)
             {
-                desired.Add(ToVirtualKey(ModifierUsages[bit]));
+                desired.Add(MapUsage(ModifierUsages[bit]));
             }
         }
 
         foreach (byte usage in state.Usages)
         {
-            desired.Add(ToVirtualKey(usage));
+            desired.Add(MapUsage(usage));
         }
 
-        List<INPUT> events = BuildKeyChanges(desired);
-        Send(events);
+        _inputCount = 0;
+        foreach (VirtualKey key in _heldKeys)
+        {
+            if (!desired.Contains(key))
+            {
+                EnqueueInput(KeyboardInput(key, KeyUp));
+            }
+        }
+
+        foreach (VirtualKey key in desired)
+        {
+            if (!_heldKeys.Contains(key))
+            {
+                EnqueueInput(KeyboardInput(key, 0));
+            }
+        }
+
+        FlushInputs();
         _heldKeys.Clear();
         _heldKeys.UnionWith(desired);
     }
 
+    public void Apply(RrrUnicodeState state)
+    {
+        if (string.IsNullOrEmpty(state.Text))
+        {
+            return;
+        }
+
+        _inputCount = 0;
+        foreach (char codeUnit in state.Text)
+        {
+            EnqueueInput(UnicodeKeyboardInput(codeUnit, KeyUnicode));
+            EnqueueInput(UnicodeKeyboardInput(codeUnit, KeyUnicode | KeyUp));
+        }
+
+        FlushInputs();
+    }
+
     public void Apply(RrrMouseState state)
     {
-        List<INPUT> events = [];
-        AppendMouseButtonChanges(events, _mouseButtons, state.Buttons);
-        AppendAxisDelta(events, state.X - (long)_mouseX, 0);
-        AppendAxisDelta(events, state.Y - (long)_mouseY, 1);
-        AppendWheelDelta(events, state.WheelVertical - (long)_wheelVertical, vertical: true);
-        AppendWheelDelta(events, state.WheelHorizontal - (long)_wheelHorizontal, vertical: false);
-        Send(events);
+        _inputCount = 0;
+        AppendMouseButtonChanges(_mouseButtons, state.Buttons);
+        int dx = UnwrapDelta(state.X - _mouseX);
+        int dy = UnwrapDelta(state.Y - _mouseY);
+        if (dx != 0 || dy != 0)
+        {
+            // Un seul événement MOUSEEVENTF_MOVE combiné (dx, dy) pour une latence minimale.
+            EnqueueInput(MouseInput(dx, dy, 0, MouseMove));
+        }
+
+        AppendWheelDelta(UnwrapDelta(state.WheelVertical - _wheelVertical), vertical: true);
+        AppendWheelDelta(UnwrapDelta(state.WheelHorizontal - _wheelHorizontal), vertical: false);
+        FlushInputs();
 
         _mouseButtons = state.Buttons;
         _mouseX = state.X;
@@ -84,31 +141,70 @@ internal sealed class WindowsInputInjector : IRrrInputInjector
 
     public void ReleaseAll()
     {
-        List<INPUT> events = _heldKeys.Select(key => KeyboardInput(key, KeyUp)).ToList();
-        AppendMouseButtonChanges(events, _mouseButtons, 0);
-        Send(events);
-        _heldKeys.Clear();
-        _mouseButtons = 0;
-        // Keep cumulative baselines so resumed mouse states do not replay old deltas.
-    }
-
-    private List<INPUT> BuildKeyChanges(HashSet<ushort> desired)
-    {
-        List<INPUT> events = [];
-        foreach (ushort key in desired.Except(_heldKeys))
+        _inputCount = 0;
+        foreach (VirtualKey key in _heldKeys)
         {
-            events.Add(KeyboardInput(key, 0));
+            EnqueueInput(KeyboardInput(key, KeyUp));
         }
 
-        foreach (ushort key in _heldKeys.Except(desired))
+        AppendMouseButtonChanges(_mouseButtons, 0);
+        FlushInputs();
+        _heldKeys.Clear();
+        _mouseButtons = 0;
+        // Les cumuls de référence sont conservés pour ne pas rejouer d'anciens deltas.
+    }
+
+    /// <summary>
+    /// Construit les événements SendInput : relâchements d'abord, appuis ensuite.
+    /// Relâcher avant d'appuyer évite les combinaisons parasites lors des changements
+    /// rapides (par exemple relâcher Maj en même temps qu'appuyer une nouvelle lettre),
+    /// et garantit que la touche CAPS_LOCK est bien vue en « down » puis en « up ».
+    /// </summary>
+    internal static List<INPUT> BuildKeyChanges(HashSet<VirtualKey> desired, HashSet<VirtualKey> held)
+    {
+        List<INPUT> events = [];
+        foreach (VirtualKey key in held.Except(desired))
         {
             events.Add(KeyboardInput(key, KeyUp));
+        }
+
+        foreach (VirtualKey key in desired.Except(held))
+        {
+            events.Add(KeyboardInput(key, 0));
         }
 
         return events;
     }
 
-    private static void AppendMouseButtonChanges(List<INPUT> events, byte previous, byte current)
+    internal static List<INPUT> BuildUnicodeTextEvents(string text)
+    {
+        List<INPUT> events = new(text.Length * 2);
+        foreach (char codeUnit in text)
+        {
+            events.Add(UnicodeKeyboardInput(codeUnit, KeyUnicode));
+            events.Add(UnicodeKeyboardInput(codeUnit, KeyUnicode | KeyUp));
+        }
+
+        return events;
+    }
+
+    internal static int ScaleWheelDelta(int delta)
+    {
+        long scaled = (long)delta * WheelDelta;
+        return (int)Math.Clamp(scaled, int.MinValue, int.MaxValue);
+    }
+
+    private void EnqueueInput(in INPUT input)
+    {
+        if (_inputCount == _inputBuffer.Length)
+        {
+            FlushInputs();
+        }
+
+        _inputBuffer[_inputCount++] = input;
+    }
+
+    private void AppendMouseButtonChanges(byte previous, byte current)
     {
         ReadOnlySpan<(byte Mask, uint Down, uint Up, uint Data)> buttons =
         [
@@ -124,142 +220,167 @@ internal sealed class WindowsInputInjector : IRrrInputInjector
             bool isPressed = (current & mask) != 0;
             if (wasPressed != isPressed)
             {
-                events.Add(MouseInput(0, 0, data, isPressed ? down : up));
+                EnqueueInput(MouseInput(0, 0, data, isPressed ? down : up));
             }
         }
     }
 
-    private static void AppendAxisDelta(List<INPUT> events, long delta, int axis)
+    private void AppendWheelDelta(int delta, bool vertical)
     {
-        while (delta != 0)
-        {
-            int step = (int)Math.Clamp(delta, int.MinValue, int.MaxValue);
-            events.Add(MouseInput(axis == 0 ? step : 0, axis == 1 ? step : 0, 0, MouseMove));
-            delta -= step;
-        }
-    }
-
-    private static void AppendWheelDelta(List<INPUT> events, long delta, bool vertical)
-    {
-        while (delta != 0)
-        {
-            int step = (int)Math.Clamp(delta, int.MinValue, int.MaxValue);
-            events.Add(MouseInput(0, 0, unchecked((uint)step), vertical ? VerticalWheel : HorizontalWheel));
-            delta -= step;
-        }
-    }
-
-    private void Send(List<INPUT> events)
-    {
-        if (events.Count == 0)
+        if (delta == 0)
         {
             return;
         }
 
-        INPUT[] inputs = events.ToArray();
-        uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
-        if (sent != inputs.Length)
+        int wheelUnits = ScaleWheelDelta(delta);
+        EnqueueInput(MouseInput(0, 0, unchecked((uint)wheelUnits), vertical ? VerticalWheel : HorizontalWheel));
+    }
+
+    /// <summary>Réduit un écart de cumuls 32 bits à son delta signé le plus proche.</summary>
+    private static int UnwrapDelta(long rawDelta) => unchecked((int)rawDelta);
+
+    private void FlushInputs()
+    {
+        int count = _inputCount;
+        if (count == 0)
         {
-            throw new Win32Exception(Marshal.GetLastWin32Error(), "Windows rejected one or more injected inputs");
+            return;
+        }
+
+        _inputCount = 0;
+        uint sent = SendInput((uint)count, _inputBuffer, InputStructSize);
+        if (sent != count)
+        {
+            throw new Win32Exception(
+                Marshal.GetLastWin32Error(),
+                "Windows a rejeté l'injection d'une ou plusieurs entrées (SendInput)");
         }
     }
 
-    private static ushort ToVirtualKey(int usage)
+    internal static ushort ToVirtualKey(int usage) => MapUsage(usage).Code;
+
+    // Codes de scan PS/2 set 1 des lettres A..Z (usages HID 0x04..0x1d).
+    private static readonly ushort[] LetterScans =
+    [
+        0x1e, 0x30, 0x2e, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32,
+        0x31, 0x18, 0x19, 0x10, 0x13, 0x1f, 0x14, 0x16, 0x2f, 0x11, 0x2d, 0x15, 0x2c,
+    ];
+
+    // Codes de scan du pavé numérique 1..9 (usages HID 0x59..0x61).
+    private static readonly ushort[] NumpadScans = [0x4f, 0x50, 0x51, 0x4b, 0x4c, 0x4d, 0x47, 0x48, 0x49];
+
+    /// <summary>
+    /// Correspondance HID (page 0x07) → code de scan PS/2 set 1 + indicateur étendu.
+    /// L'injection par code de scan laisse Windows appliquer la disposition active du PC :
+    /// les usages HID décrivent des positions physiques, pas des caractères logiques.
+    /// Le code virtuel est conservé pour les références et les tests, ainsi que pour Pause.
+    /// Les bits de modificateurs HID suivent l'ordre :
+    /// 0 Ctrl G, 1 Maj G, 2 Alt G, 3 Win G, 4 Ctrl D, 5 Maj D, 6 AltGr, 7 Win D.
+    /// </summary>
+    internal static VirtualKey MapUsage(int usage)
     {
         if (usage is >= 0xe0 and <= 0xe7)
         {
             return usage switch
             {
-                0xe0 => 0xa2,
-                0xe1 => 0xa0,
-                0xe2 => 0xa4,
-                0xe3 => 0x5b,
-                0xe4 => 0xa3,
-                0xe5 => 0xa1,
-                0xe6 => 0xa5,
-                0xe7 => 0x5c,
+                0xe0 => new VirtualKey(0xa2, 0x1d, false), // VK_LCONTROL
+                0xe1 => new VirtualKey(0xa0, 0x2a, false), // VK_LSHIFT
+                0xe2 => new VirtualKey(0xa4, 0x38, false), // VK_LMENU
+                0xe3 => new VirtualKey(0x5b, 0x5b, true),  // VK_LWIN
+                0xe4 => new VirtualKey(0xa3, 0x1d, true),  // VK_RCONTROL
+                0xe5 => new VirtualKey(0xa1, 0x36, false), // VK_RSHIFT
+                0xe6 => new VirtualKey(0xa5, 0x38, true),  // VK_RMENU (AltGr)
+                0xe7 => new VirtualKey(0x5c, 0x5c, true),  // VK_RWIN
                 _ => throw new RrrProtocolException("unsupported keyboard modifier"),
             };
         }
 
         if (usage is >= 0x04 and <= 0x1d)
         {
-            return (ushort)(0x41 + usage - 0x04);
+            int offset = usage - 0x04;
+            return new VirtualKey((ushort)(0x41 + offset), LetterScans[offset], false);
         }
 
         if (usage is >= 0x1e and <= 0x26)
         {
-            return (ushort)('1' + usage - 0x1e);
+            int offset = usage - 0x1e;
+            return new VirtualKey((ushort)('1' + offset), (ushort)(0x02 + offset), false);
         }
 
         if (usage == 0x27)
         {
-            return (ushort)'0';
+            return new VirtualKey((ushort)'0', 0x0b, false);
         }
 
         if (usage is >= 0x3a and <= 0x45)
         {
-            return (ushort)(0x70 + usage - 0x3a);
-        }
-
-        if (usage is >= 0x59 and <= 0x61)
-        {
-            return (ushort)(0x61 + usage - 0x59);
+            int offset = usage - 0x3a;
+            ushort scan = offset < 10 ? (ushort)(0x3b + offset) : (ushort)(0x57 + offset - 10);
+            return new VirtualKey((ushort)(0x70 + offset), scan, false); // F1..F12
         }
 
         if (usage is >= 0x68 and <= 0x73)
         {
-            return (ushort)(0x7c + usage - 0x68);
+            int offset = usage - 0x68;
+            ushort scan = offset == 11 ? (ushort)0x76 : (ushort)(0x64 + offset);
+            return new VirtualKey((ushort)(0x7c + offset), scan, true); // F13..F24
+        }
+
+        if (usage is >= 0x59 and <= 0x61)
+        {
+            int offset = usage - 0x59;
+            return new VirtualKey((ushort)(0x61 + offset), NumpadScans[offset], false); // Pavé 1..9
         }
 
         return usage switch
         {
-            0x28 => 0x0d,
-            0x29 => 0x1b,
-            0x2a => 0x08,
-            0x2b => 0x09,
-            0x2c => 0x20,
-            0x2d => 0xbd,
-            0x2e => 0xbb,
-            0x2f => 0xdb,
-            0x30 => 0xdd,
-            0x31 => 0xdc,
-            0x32 => 0xe2,
-            0x33 => 0xba,
-            0x34 => 0xde,
-            0x35 => 0xc0,
-            0x36 => 0xbc,
-            0x37 => 0xbe,
-            0x38 => 0xbf,
-            0x39 => 0x14,
-            0x46 => 0x2c,
-            0x47 => 0x91,
-            0x48 => 0x13,
-            0x49 => 0x2d,
-            0x4a => 0x24,
-            0x4b => 0x21,
-            0x4c => 0x2e,
-            0x4d => 0x23,
-            0x4e => 0x22,
-            0x4f => 0x27,
-            0x50 => 0x25,
-            0x51 => 0x28,
-            0x52 => 0x26,
-            0x53 => 0x90,
-            0x54 => 0x6f,
-            0x55 => 0x6a,
-            0x56 => 0x6d,
-            0x57 => 0x6b,
-            0x58 => 0x0d,
-            0x62 => 0x60,
-            0x63 => 0x6e,
-            0x64 => 0xe2,
-            0x65 => 0x5d,
+            0x28 => new VirtualKey(0x0d, 0x1c, false),  // Entrée
+            0x29 => new VirtualKey(0x1b, 0x01, false),  // Échap
+            0x2a => new VirtualKey(0x08, 0x0e, false),  // Retour arrière
+            0x2b => new VirtualKey(0x09, 0x0f, false),  // Tab
+            0x2c => new VirtualKey(0x20, 0x39, false),  // Espace
+            0x2d => new VirtualKey(0xbd, 0x0c, false),  // - _
+            0x2e => new VirtualKey(0xbb, 0x0d, false),  // = +
+            0x2f => new VirtualKey(0xdb, 0x1a, false),  // [ {
+            0x30 => new VirtualKey(0xdd, 0x1b, false),  // ] }
+            0x31 => new VirtualKey(0xdc, 0x2b, false),  // \ |
+            0x32 => new VirtualKey(0xe2, 0x56, true),   // Non-US # ~ (VK_OEM_102)
+            0x33 => new VirtualKey(0xba, 0x27, false),  // ; :
+            0x34 => new VirtualKey(0xde, 0x28, false),  // ' "
+            0x35 => new VirtualKey(0xc0, 0x29, false),  // ` ~
+            0x36 => new VirtualKey(0xbc, 0x33, false),  // , <
+            0x37 => new VirtualKey(0xbe, 0x34, false),  // . >
+            0x38 => new VirtualKey(0xbf, 0x35, false),  // / ?
+            0x39 => new VirtualKey(0x14, 0x3a, false),  // Verr. Maj (bascule réelle sur le PC)
+            0x46 => new VirtualKey(0x2c, 0x37, true),   // Impr. écran
+            0x47 => new VirtualKey(0x91, 0x46, false),  // Arrêt défilement
+            0x48 => new VirtualKey(0x13, 0, false),     // Pause (préfixe E1 : injection par VK)
+            0x49 => new VirtualKey(0x2d, 0x52, true),   // Insert
+            0x4a => new VirtualKey(0x24, 0x47, true),   // Début
+            0x4b => new VirtualKey(0x21, 0x49, true),   // Page précédente
+            0x4c => new VirtualKey(0x2e, 0x53, true),   // Suppr
+            0x4d => new VirtualKey(0x23, 0x4f, true),   // Fin
+            0x4e => new VirtualKey(0x22, 0x51, true),   // Page suivante
+            0x4f => new VirtualKey(0x27, 0x4d, true),   // Flèche droite
+            0x50 => new VirtualKey(0x25, 0x4b, true),   // Flèche gauche
+            0x51 => new VirtualKey(0x28, 0x50, true),   // Flèche bas
+            0x52 => new VirtualKey(0x26, 0x48, true),   // Flèche haut
+            0x53 => new VirtualKey(0x90, 0x45, false),  // Verr. num
+            0x54 => new VirtualKey(0x6f, 0x35, true),   // Pavé /
+            0x55 => new VirtualKey(0x6a, 0x37, false),  // Pavé *
+            0x56 => new VirtualKey(0x6d, 0x4a, false),  // Pavé -
+            0x57 => new VirtualKey(0x6b, 0x4e, false),  // Pavé +
+            0x58 => new VirtualKey(0x0d, 0x1c, true),   // Entrée du pavé (bit étendu)
+            0x62 => new VirtualKey(0x60, 0x52, false),  // Pavé 0
+            0x63 => new VirtualKey(0x6e, 0x53, false),  // Pavé .
+            0x64 => new VirtualKey(0xe2, 0x56, true),   // Non-US \ | (AZERTY < >)
+            0x65 => new VirtualKey(0x5d, 0x5d, true),   // Menu contextuel
+            0x67 => new VirtualKey(0xbb, 0x55, false),  // Pavé =
             _ => throw new RrrProtocolException("keyboard usage has no Windows key mapping"),
         };
     }
 
-    private static INPUT KeyboardInput(ushort key, uint flags) =>
+    private static INPUT UnicodeKeyboardInput(char utf16CodeUnit, uint flags) =>
         new()
         {
             Type = InputKeyboard,
@@ -267,16 +388,30 @@ internal sealed class WindowsInputInjector : IRrrInputInjector
             {
                 Keyboard = new KEYBDINPUT
                 {
-                    VirtualKey = key,
-                    Flags = flags | (IsExtendedKey(key) ? ExtendedKey : 0),
+                    VirtualKey = 0,
+                    ScanCode = utf16CodeUnit,
+                    Flags = flags,
                 },
             },
         };
 
-    private static bool IsExtendedKey(ushort key) =>
-        key is 0xa3 or 0xa5 or 0x5c or 0x2c or
-            0x2d or 0x2e or 0x23 or 0x24 or 0x21 or 0x22 or
-            0x25 or 0x26 or 0x27 or 0x28 or 0x6f or 0x5d;
+    private static INPUT KeyboardInput(VirtualKey key, uint flags)
+    {
+        bool byScan = key.Scan != 0;
+        return new()
+        {
+            Type = InputKeyboard,
+            Data = new INPUTUNION
+            {
+                Keyboard = new KEYBDINPUT
+                {
+                    VirtualKey = byScan ? (ushort)0 : key.Code,
+                    ScanCode = key.Scan,
+                    Flags = flags | (key.Extended ? ExtendedKey : 0) | (byScan ? ScanCode : 0),
+                },
+            },
+        };
+    }
 
     private static INPUT MouseInput(int x, int y, uint data, uint flags) =>
         new()
@@ -292,14 +427,14 @@ internal sealed class WindowsInputInjector : IRrrInputInjector
     private static extern uint SendInput(uint count, INPUT[] inputs, int inputSize);
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct INPUT
+    internal struct INPUT
     {
         public uint Type;
         public INPUTUNION Data;
     }
 
     [StructLayout(LayoutKind.Explicit)]
-    private struct INPUTUNION
+    internal struct INPUTUNION
     {
         [FieldOffset(0)]
         public MOUSEINPUT Mouse;
@@ -309,7 +444,7 @@ internal sealed class WindowsInputInjector : IRrrInputInjector
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct MOUSEINPUT
+    internal struct MOUSEINPUT
     {
         public int X;
         public int Y;
@@ -320,7 +455,7 @@ internal sealed class WindowsInputInjector : IRrrInputInjector
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct KEYBDINPUT
+    internal struct KEYBDINPUT
     {
         public ushort VirtualKey;
         public ushort ScanCode;
