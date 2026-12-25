@@ -8,13 +8,11 @@ import org.junit.Test
 class CompatibilityMatrixTest {
 
     private val matrix = CompatibilityMatrix()
-    private val directHid = PhoneCapabilities(bluetoothHidDevice = true)
-    private val noDirectHid = PhoneCapabilities(bluetoothHidDevice = false)
 
     @Test
     fun ps3_is_incompatible_in_every_mode() {
         Mode.entries.forEach { mode ->
-            val result = matrix.check(Device.PS3, mode, directHid)
+            val result = matrix.check(Device.PS3, mode)
             assertTrue("PS3 doit être refusée en $mode", result is CompatibilityResult.Incompatible)
             result as CompatibilityResult.Incompatible
             assertEquals(IncompatibilityCode.PS3_UNSUPPORTED, result.code)
@@ -26,25 +24,18 @@ class CompatibilityMatrixTest {
     }
 
     @Test
-    fun keyboard_and_mouse_bluetooth_direct_need_hid_device() {
+    fun keyboard_and_mouse_bluetooth_use_the_companion() {
         listOf(Device.KEYBOARD, Device.MOUSE).forEach { device ->
-            assertEquals(CompatibilityResult.Compatible, matrix.check(device, Mode.BLUETOOTH, directHid))
-            val result = matrix.check(device, Mode.BLUETOOTH, noDirectHid)
-            assertTrue(result is CompatibilityResult.Incompatible)
-            result as CompatibilityResult.Incompatible
-            assertEquals(IncompatibilityCode.BT_HID_UNAVAILABLE, result.code)
-            assertEquals(
-                "Ce téléphone ne permet pas le clavier/souris Bluetooth direct. Utilisez le Wi-Fi ou l'USB.",
-                result.message,
-            )
+            assertEquals(CompatibilityResult.Compatible, matrix.check(device, Mode.BLUETOOTH))
+            assertTrue(matrix.requiresCompanion(device, Mode.BLUETOOTH))
         }
     }
 
     @Test
     fun keyboard_and_mouse_wifi_and_usb_are_always_compatible() {
         listOf(Device.KEYBOARD, Device.MOUSE).forEach { device ->
-            assertEquals(CompatibilityResult.Compatible, matrix.check(device, Mode.WIFI, noDirectHid))
-            assertEquals(CompatibilityResult.Compatible, matrix.check(device, Mode.USB, noDirectHid))
+            assertEquals(CompatibilityResult.Compatible, matrix.check(device, Mode.WIFI))
+            assertEquals(CompatibilityResult.Compatible, matrix.check(device, Mode.USB))
         }
     }
 
@@ -55,7 +46,7 @@ class CompatibilityMatrixTest {
                 assertEquals(
                     "device=$device mode=$mode",
                     CompatibilityResult.Compatible,
-                    matrix.check(device, mode, noDirectHid),
+                    matrix.check(device, mode),
                 )
             }
         }
@@ -63,8 +54,8 @@ class CompatibilityMatrixTest {
 
     @Test
     fun companion_is_required_for_gamepads_and_network_modes() {
-        assertFalse(matrix.requiresCompanion(Device.KEYBOARD, Mode.BLUETOOTH))
-        assertFalse(matrix.requiresCompanion(Device.MOUSE, Mode.BLUETOOTH))
+        assertTrue(matrix.requiresCompanion(Device.KEYBOARD, Mode.BLUETOOTH))
+        assertTrue(matrix.requiresCompanion(Device.MOUSE, Mode.BLUETOOTH))
         assertTrue(matrix.requiresCompanion(Device.KEYBOARD, Mode.WIFI))
         assertTrue(matrix.requiresCompanion(Device.MOUSE, Mode.USB))
         assertTrue(matrix.requiresCompanion(Device.XBOX, Mode.BLUETOOTH))

@@ -44,18 +44,19 @@
 
 | Périphérique | 🔵 Bluetooth | 📶 Wi-Fi (UDP) | 🔌 USB (partage de connexion) |
 |---|:---:|:---:|:---:|
-| ⌨️ Clavier | ✅ HID direct | ✅ | ✅ |
-| 🖱️ Souris | ✅ HID direct | ✅ | ✅ |
+| ⌨️ Clavier | ✅ RFCOMM + compagnon | ✅ | ✅ |
+| 🖱️ Souris | ✅ RFCOMM + compagnon | ✅ | ✅ |
 | 🎮 Xbox | ✅ RFCOMM | ✅ | ✅ |
 | 🎮 PS4 | ✅ RFCOMM | ✅ | ✅ |
 | 🎮 PS5 | ✅ RFCOMM | ✅ | ✅ |
 | 🎮 PS3 | ❌ | ❌ | ❌ |
 
-> **État réel du compagnon Windows :** UDP `45800`, RFCOMM, appairage J-PAKE, AES-256-GCM et injection clavier/souris sont implémentés. Les manettes Xbox/PS4/PS5 sont routées via l'API locale VIIPER ; l'exécutable VIIPER 0.10.1 est installé et son API répond. Le pilote noyau usbip-win2 n'est pas installé (droits administrateur requis), donc l'injection réelle reste bloquée. L'APK compile et démarre sur le Pixel 6a autorisé par ADB. L'essai Bluetooth de bout en bout reste bloqué : le PC de test n'a pas de radio Bluetooth active et le Bluetooth du téléphone est désactivé. Les coches de la matrice décrivent la cible, pas une validation matérielle.
+> **Essais matériels actuels :** sur le hotspot, l'ouverture Desktop clavier/souris, la touche A, le déplacement du curseur, les clics gauche et leurs relâchements ont été observés ; les pertes/reprises restent à valider. En Bluetooth, le Pixel 6a atteint PAIR mutuel et OPEN/READY via RFCOMM, mais le flux réel cesse ensuite de livrer des trames et déclenche une reconnexion ; les entrées clavier/souris soutenues ne sont pas encore validées. Les manettes Xbox/PS4/PS5 n'étaient pas connectées pendant ces essais.
 
-- **HID direct** : sans compagnon. Le téléphone doit prendre en charge le profil HID Device.
-- **RFCOMM, Wi-Fi, USB** : le compagnon est obligatoire.
+- **Bluetooth RFCOMM, Wi-Fi, USB** : session RRR sécurisée ; le compagnon est obligatoire.
 - **Cible** : PC Windows uniquement.
+
+L'écran de sélection propose **Scanner le réseau** pour détecter les compagnons RRR sur les réseaux IPv4 locaux et **Enregistrés** pour retrouver les PC déjà connectés. La découverte ne détecte pas les périphériques d'entrée eux-mêmes ; elle annonce des métadonnées de compagnon sur le réseau local. Sur Android 17 (API 37), l'accès au réseau local est demandé au lancement du scan.
 
 ### Messages d'incompatibilité
 
@@ -63,7 +64,7 @@
 |---|---|
 | `PS3_UNSUPPORTED` | « La manette PS3 n'est pas prise en charge. Choisissez PS4 ou PS5. » |
 | `DEVICE_MODE_UNSUPPORTED` | « Cette connexion ne prend pas en charge ce périphérique. » |
-| `BT_HID_UNAVAILABLE` | « Ce téléphone ne permet pas le clavier/souris Bluetooth direct. Utilisez le Wi-Fi ou l'USB. » |
+| `BT_HID_UNAVAILABLE` | « Le clavier/souris Bluetooth direct n'est pas disponible. Utilisez le compagnon RRR en Bluetooth, Wi-Fi ou USB. » |
 | `BLUETOOTH_UNAVAILABLE` | « Activez le Bluetooth du téléphone pour utiliser RFCOMM. » |
 | `WIFI_UNAVAILABLE` | « Le Wi-Fi n'est pas disponible sur ce téléphone. » |
 | `COMPANION_UNREACHABLE` | « Compagnon introuvable. Vérifiez qu'il est lancé sur le PC. » |
@@ -108,7 +109,6 @@ flowchart LR
     end
     CONN == "UDP (Wi-Fi ou USB)" ==> NET
     CONN == "Bluetooth RFCOMM" ==> NET
-    CONN -. "Bluetooth HID direct" .-> WIN[Windows natif]
     SI --> WIN
     VP --> WIN
 ```
@@ -148,11 +148,11 @@ interface Transport {
 
 // compatibility
 interface CompatibilityChecker {
-    fun check(device: Device, mode: Mode, capabilities: PhoneCapabilities): CompatibilityResult
+    fun check(device: Device, mode: Mode): CompatibilityResult
 }
 ```
 
-`InputState` contient l'état **complet** du périphérique. Le transport HID direct le convertit en rapport HID, les autres en message RRR.
+`InputState` contient l'état **complet** du périphérique. Les modes Bluetooth RFCOMM, Wi-Fi et USB transportent les états dans des messages RRR sécurisés.
 
 ---
 
@@ -216,7 +216,7 @@ Spécification de travail : [`docs/protocole.md`](docs/protocole.md) (propositio
 └────────┴─────────┴──────┴───────────┴──────────┴──────────────────┴────────┘
 ```
 
-L'en-tête est authentifié (données associées AES-GCM). Les messages `HELLO`, `HELLO_ACK` et `PAIR` circulent avant la création des clés : ils ne sont pas chiffrés.
+L'en-tête est authentifié (données associées AES-GCM). Les messages `HELLO`, `HELLO_ACK` et `PAIR` circulent avant la création des clés : ils ne sont pas chiffrés. `DISCOVER` et `DISCOVER_ACK` sont également en clair et hors session ; ils ne transportent que les métadonnées nécessaires au scan local.
 
 | Type | Nom | Sens | Contenu |
 |---:|---|---|---|
@@ -225,6 +225,8 @@ L'en-tête est authentifié (données associées AES-GCM). Les messages `HELLO`,
 | `0x03` | OPEN | 📱→🖥️ | Type de périphérique |
 | `0x04` | READY | 🖥️→📱 | Périphérique créé |
 | `0x05` | HELLO_ACK | 🖥️→📱 | Version retenue, état d'appairage |
+| `0x06` | DISCOVER | 📱→🖥️ | Recherche broadcast locale |
+| `0x07` | DISCOVER_ACK | 🖥️→📱 | Identité et adresses du compagnon |
 | `0x10` | STATE | 📱→🖥️ | État complet |
 | `0x20` | PING | 📱→🖥️ | Jeton opaque de 8 octets |
 | `0x21` | PONG | 🖥️→📱 | Même jeton |
@@ -237,7 +239,7 @@ L'en-tête est authentifié (données associées AES-GCM). Les messages `HELLO`,
 - La souris envoie des **positions cumulées** : le mouvement perdu est rattrapé.
 - Un paquet plus ancien que le dernier reçu est ignoré.
 - L'état est renvoyé au moins toutes les 50 ms.
-- Après **250 ms** de silence, le compagnon **relâche toutes les touches**.
+- Après **250 ms** de silence, le compagnon **relâche tous les contrôles**. Une session authentifiée peut reprendre si le transport récupère ; elle est détruite après 10 s sans message valide.
 - En RFCOMM (flux continu), chaque message est précédé de sa longueur sur 2 octets. La taille maximale d'un message est de 1 200 octets.
 
 ---
@@ -257,7 +259,7 @@ Spécification de travail : [`docs/securite.md`](docs/securite.md) (proposition 
 
 > ⚠️ **Règles d'équipe :** aucune cryptographie maison, aucune clé dans Git, aucune frappe dans les journaux.
 >
-> Le mode HID direct repose sur la sécurité de l'appairage Bluetooth du système.
+> Le mode Bluetooth utilise l'appairage RRR et le chiffrement de session comme Wi-Fi et USB.
 
 ---
 
@@ -265,7 +267,7 @@ Spécification de travail : [`docs/securite.md`](docs/securite.md) (proposition 
 
 | Contrainte | Impact | Solution |
 |---|---|---|
-| HID Device absent chez certains fabricants | Pas de Bluetooth direct | Détection au lancement, repli Wi-Fi ou USB |
+| Compagnon Bluetooth injoignable | Pas de session RFCOMM | Vérifier le Bluetooth et l'appairage du compagnon |
 | Partage USB bloqué ou manuel | Pas de mode filaire | Guide dans l'app, repli Wi-Fi |
 | Latence et pertes UDP | Saccades | Wi-Fi 5 GHz, états complets, mesure du ping |
 | Pare-feu Windows | Connexion impossible | Règle entrante sur réseau privé seulement |
@@ -317,7 +319,7 @@ RRR/
 
 - [x] Organiser le dépôt, le tableau des tâches et les points d'équipe (suivi courant : issue [#7](https://github.com/Rin-svg/RRR/issues/7))
 - [x] Rédiger `protocole.md`, `securite.md` et les vecteurs de test
-- [x] Coder les transports UDP, RFCOMM et HID direct
+- [x] Coder les transports UDP et RFCOMM sécurisés
 - [x] Gérer les états, les erreurs et la reconnexion
 - [x] Coder l'appairage et le chiffrement côté Android
 - [x] Relire la partie `Security/` du compagnon
@@ -372,7 +374,7 @@ gantt
 | **J1** (S3-S5) | Transport UDP | Écrans clavier et souris | Réception et `SendInput` | On écrit dans le Bloc-notes depuis le téléphone, sur un réseau isolé |
 | **J2** (S6-S7) | Appairage, chiffrement Android | Écrans code et erreurs | Appairage, chiffrement C# | Un téléphone non appairé est rejeté |
 | **J3** (S8-S9) | États et reconnexion | Interfaces manettes | Injection des manettes | Les sticks et boutons répondent dans un testeur |
-| **J4** (S10-S11) | RFCOMM, HID direct, USB | Compatibilité complète | RFCOMM côté PC | Chaque ✅ de la matrice est testé |
+| **J4** (S10-S11) | RFCOMM, USB | Compatibilité complète | RFCOMM côté PC | Chaque ✅ de la matrice est testé |
 | **J5** (S12) | Revue de sécurité | Finitions | Installation | Version 1.0 étiquetée |
 
 > 🚧 Aucune utilisation hors réseau de test avant la fin de **J2**.
@@ -445,7 +447,7 @@ flowchart LR
 
 ## 🚀 Démarrage
 
-> Le compagnon Windows accepte actuellement les sessions RRR v1 en UDP. L'interopérabilité avec un téléphone réel et RFCOMM Windows ne sont pas encore validés.
+> Le compagnon Windows accepte les sessions RRR v1 en UDP et RFCOMM. L'interopérabilité réelle en Bluetooth atteint OPEN/READY, mais le maintien de la session reste à stabiliser.
 
 **Prérequis :** Android Studio, un téléphone Android 9 ou plus, .NET 10 et Windows 10 ou 11. Les manettes nécessitent encore un pilote/backend virtuel qui n'est pas fourni.
 

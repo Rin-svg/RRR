@@ -41,6 +41,29 @@ public sealed class RrrStateCodecTests
     }
 
     [Fact]
+    public void DecodesKeyboardAndMouseStatesWithinDesktopSession()
+    {
+        RrrKeyboardState keyboard = Assert.IsType<RrrKeyboardState>(
+            RrrStateCodec.Decode(RrrDeviceType.Desktop, [0x01, 0x01, 0x02, 0x02, 0x04, 0x05]));
+        Assert.Equal(0x02, keyboard.Modifiers);
+        Assert.Equal([0x04, 0x05], keyboard.Usages);
+
+        RrrMouseState mouse = Assert.IsType<RrrMouseState>(
+            RrrStateCodec.Decode(RrrDeviceType.Desktop, [
+                0x01, 0x02, 0x01,
+                0x00, 0x00, 0x03, 0xe8,
+                0xff, 0xff, 0xfe, 0x0c,
+                0x00, 0x00, 0x00, 0x78,
+                0xff, 0xff, 0xff, 0x88,
+            ]));
+        Assert.Equal(1, mouse.Buttons);
+        Assert.Equal(1000, mouse.X);
+        Assert.Equal(-500, mouse.Y);
+        Assert.Equal(120, mouse.WheelVertical);
+        Assert.Equal(-120, mouse.WheelHorizontal);
+    }
+
+    [Fact]
     public void RejectsUnsupportedSchemaMalformedUsageAndReservedMouseBits()
     {
         Assert.Throws<RrrProtocolException>(() =>

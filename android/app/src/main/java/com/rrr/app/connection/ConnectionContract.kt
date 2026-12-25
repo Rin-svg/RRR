@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.StateFlow
 enum class Device {
     KEYBOARD,
     MOUSE,
+    DESKTOP,
     XBOX,
     PS3,
     PS4,
@@ -22,6 +23,9 @@ data class Target(
     val name: String,
     val address: String,
     val isDemo: Boolean = false,
+    val companionId: String? = null,
+    val networkAddress: String? = null,
+    val bluetoothAddress: String? = null,
 )
 
 sealed interface ConnectionState {
@@ -81,6 +85,11 @@ data class GamepadState(
 
 interface PcDiscovery {
     suspend fun findTargets(): List<Target>
+}
+
+interface SavedTargetStore {
+    suspend fun load(): List<Target>
+    suspend fun save(target: Target)
 }
 
 interface Transport {

@@ -6,6 +6,7 @@ public enum RrrDeviceType : byte
 {
     Keyboard = 0x01,
     Mouse = 0x02,
+    Desktop = 0x03,
     Xbox = 0x10,
     Ps4 = 0x11,
     Ps5 = 0x12,
@@ -46,10 +47,26 @@ public static class RrrStateCodec
         ReadOnlySpan<byte> body = payload[1..];
         return device switch
         {
+            RrrDeviceType.Desktop => DecodeDesktop(body),
             RrrDeviceType.Keyboard => DecodeKeyboard(body),
             RrrDeviceType.Mouse => DecodeMouse(body),
             RrrDeviceType.Xbox or RrrDeviceType.Ps4 or RrrDeviceType.Ps5 => DecodeGamepad(body),
             _ => throw new RrrProtocolException("unsupported input device"),
+        };
+    }
+
+    private static RrrInputState DecodeDesktop(ReadOnlySpan<byte> body)
+    {
+        if (body.IsEmpty)
+        {
+            throw new RrrProtocolException("desktop STATE is missing its input type");
+        }
+
+        return body[0] switch
+        {
+            (byte)RrrDeviceType.Keyboard => DecodeKeyboard(body[1..]),
+            (byte)RrrDeviceType.Mouse => DecodeMouse(body[1..]),
+            _ => throw new RrrProtocolException("unsupported desktop input type"),
         };
     }
 

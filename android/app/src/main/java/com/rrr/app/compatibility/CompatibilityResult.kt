@@ -38,5 +38,5 @@ sealed interface CompatibilityResult {
 }
 
 interface CompatibilityChecker {
-    fun check(device: Device, mode: Mode, capabilities: PhoneCapabilities): CompatibilityResult
+    fun check(device: Device, mode: Mode): CompatibilityResult
 }

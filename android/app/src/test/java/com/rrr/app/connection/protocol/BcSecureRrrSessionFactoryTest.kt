@@ -38,6 +38,29 @@ class BcSecureRrrSessionFactoryTest {
     }
 
     @Test
+    fun streamRetryResendsStage04AfterNoResponse() = runBlocking {
+        val target = Target("PC", "00:11:22:33:44:55")
+        val store = FakePairingSecretStore()
+        val channel = MemoryChannel(dropFirstStage04 = true)
+        val peer = async { runPeer(channel, pairingKnown = false, pairingCode = "731904") }
+        val factory = BcSecureRrrSessionFactory(
+            channelProvider = { channel },
+            pairingSecretStore = store,
+        )
+
+        val session = factory.establish(target) { "731904".toCharArray() }
+        try {
+            val peerResult = peer.await()
+            assertEquals(2, channel.sentStage04Frames.size)
+            assertArrayEquals(channel.sentStage04Frames[0], channel.sentStage04Frames[1])
+            peerResult.cipher.close()
+        } finally {
+            session.cipher.close()
+            session.channel.close()
+        }
+    }
+
+    @Test
     fun newPairingIsStoredOnlyAfterMutualConfirmation() = runBlocking {
         val target = Target("PC", "192.0.2.10")
         val store = FakePairingSecretStore()
@@ -160,7 +183,16 @@ class BcSecureRrrSessionFactoryTest {
         )
         password.fill('\u0000')
         try {
-            val stage01 = channel.outbound.receive()
+            var stage01: RrrFrame? = null
+            while (stage01 == null) {
+                val frame = channel.outbound.receive()
+                if (frame.type == RrrMessageType.HELLO) {
+                    assertArrayEquals(helloBytes, RrrFrameCodec.encodeUdp(frame))
+                    channel.inbound.send(helloAck)
+                } else {
+                    stage01 = frame
+                }
+            }
             val encodedStage01 = RrrFrameCodec.encodeUdp(stage01)
             val stage02 = participant.processStage01AndCreateStage02(
                 encodedStage01,
@@ -252,10 +284,12 @@ class BcSecureRrrSessionFactoryTest {
     private class MemoryChannel(
         override val supportsDatagramRetransmission: Boolean = false,
         private val dropFirstStage01: Boolean = false,
+        private val dropFirstStage04: Boolean = false,
     ) : RrrFrameChannel {
         val outbound = Channel<RrrFrame>(Channel.UNLIMITED)
         val inbound = Channel<RrrFrame>(Channel.UNLIMITED)
         val sentStage01Frames = mutableListOf<ByteArray>()
+        val sentStage04Frames = mutableListOf<ByteArray>()
         var closed = false
             private set
 
@@ -263,6 +297,10 @@ class BcSecureRrrSessionFactoryTest {
             if (frame.type == RrrMessageType.PAIR && frame.payload.firstOrNull() == 0x01.toByte()) {
                 sentStage01Frames += RrrFrameCodec.encodeUdp(frame)
                 if (dropFirstStage01 && sentStage01Frames.size == 1) return
+            }
+            if (frame.type == RrrMessageType.PAIR && frame.payload.firstOrNull() == 0x04.toByte()) {
+                sentStage04Frames += RrrFrameCodec.encodeUdp(frame)
+                if (dropFirstStage04 && sentStage04Frames.size == 1) return
             }
             outbound.send(frame)
         }

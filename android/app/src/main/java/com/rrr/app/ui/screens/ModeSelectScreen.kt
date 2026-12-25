@@ -26,7 +26,6 @@ import com.rrr.app.compatibility.CompatibilityMatrix
 import com.rrr.app.compatibility.CompatibilityResult
 import com.rrr.app.compatibility.Device
 import com.rrr.app.compatibility.Mode
-import com.rrr.app.compatibility.PhoneCapabilities
 import com.rrr.app.ui.description
 import com.rrr.app.ui.displayName
 import com.rrr.app.ui.theme.RrrBorder
@@ -39,7 +38,6 @@ import com.rrr.app.ui.theme.RrrTextDim
 @Composable
 fun ModeSelectScreen(
     device: Device,
-    capabilities: PhoneCapabilities,
     checker: CompatibilityMatrix,
     onBack: () -> Unit,
     onContinue: (Mode) -> Unit,
@@ -52,8 +50,8 @@ fun ModeSelectScreen(
         BackHeader(title = "Mode de connexion", onBack = onBack)
         StepLabel("2 / 3  •  Comment connecter ${device.displayName()} ?")
         Mode.entries.forEach { mode ->
-            val result = checker.check(device, mode, capabilities)
-            ModeCard(mode = mode, device = device, result = result, onClick = { onContinue(mode) })
+            val result = checker.check(device, mode)
+            ModeCard(mode = mode, result = result, onClick = { onContinue(mode) })
         }
     }
 }
@@ -61,7 +59,6 @@ fun ModeSelectScreen(
 @Composable
 private fun ModeCard(
     mode: Mode,
-    device: Device,
     result: CompatibilityResult,
     onClick: () -> Unit,
 ) {
@@ -89,7 +86,7 @@ private fun ModeCard(
             }
         }
         Text(
-            text = mode.description(device),
+            text = mode.description(),
             color = RrrTextDim,
             fontSize = 12.sp,
         )

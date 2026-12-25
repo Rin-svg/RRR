@@ -27,10 +27,8 @@ fun Mode.displayName(): String = when (this) {
     Mode.USB -> "USB (partage de connexion)"
 }
 
-fun Mode.description(device: Device): String = when (this) {
-    Mode.BLUETOOTH ->
-        if (device == Device.KEYBOARD || device == Device.MOUSE) "HID direct — sans compagnon"
-        else "RFCOMM — avec le compagnon"
+fun Mode.description(): String = when (this) {
+    Mode.BLUETOOTH -> "RFCOMM sécurisé — avec le compagnon"
     Mode.WIFI -> "Réseau local — avec le compagnon"
     Mode.USB -> "Câble USB — avec le compagnon"
 }

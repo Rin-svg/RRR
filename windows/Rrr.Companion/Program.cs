@@ -1,5 +1,7 @@
 using System.Runtime.Versioning;
 
+using Windows.Devices.Bluetooth;
+
 namespace Rrr.Companion;
 
 [SupportedOSPlatform("windows10.0.17763")]
@@ -23,7 +25,13 @@ internal static class Program
 
         try
         {
-            await using UdpCompanionServer udpServer = new();
+            BluetoothAdapter? adapter = await BluetoothAdapter.GetDefaultAsync();
+            ulong? bluetoothAddress = adapter?.BluetoothAddress is > 0
+                ? adapter.BluetoothAddress
+                : null;
+            await using UdpCompanionServer udpServer = new(
+                companionId: Security.CompanionIdentity.LoadOrCreate(),
+                bluetoothAddress: bluetoothAddress);
             await using RfcommCompanionServer rfcommServer = new(udpServer);
             await Task.WhenAll(
                 udpServer.RunAsync(cancellation.Token),

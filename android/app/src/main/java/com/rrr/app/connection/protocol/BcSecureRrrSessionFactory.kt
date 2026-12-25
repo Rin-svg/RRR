@@ -3,6 +3,8 @@ package com.rrr.app.connection.protocol
 import com.rrr.app.connection.Target
 import com.rrr.app.connection.security.PairingSecretStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import java.net.SocketTimeoutException
@@ -81,7 +83,9 @@ class BcSecureRrrSessionFactory(
                 ignoredFrames = listOf(transcriptFrames[1]),
                 retryPrelude = listOf(stage03),
             )
+            println("RRR PAIR stage 05 received")
             val keys = participant.verifyStage05(stage05)
+            println("RRR PAIR mutual confirmation complete")
 
             if (storedSecret == null) {
                 withContext(Dispatchers.IO) {
@@ -126,12 +130,23 @@ class BcSecureRrrSessionFactory(
     ): ByteArray {
         val outbound = RrrFrameCodec.decodeUdp(outboundBytes)
         retryPrelude.forEach { channel.send(RrrFrameCodec.decodeUdp(it)) }
-        if (outbound.payload.firstOrNull() == 0x04.toByte()) {
-            println("RRR PAIR stage 04 sent")
-        }
         channel.send(outbound)
-        val retryDelays = if (channel.supportsDatagramRetransmission) RETRY_DELAYS_MILLIS else emptyList()
-        for (retryDelay in retryDelays) {
+        if (!channel.supportsDatagramRetransmission) {
+            return exchangeWithStreamRetries(
+                channel = channel,
+                sessionId = sessionId,
+                expectedSequence = expectedSequence,
+                expectedStage = expectedStage,
+                duplicateResponses = duplicateResponses,
+                ignoredFrames = ignoredFrames,
+                retryPrelude = retryPrelude,
+                outbound = outbound,
+            )
+        }
+        if (outbound.payload.firstOrNull() == 0x04.toByte()) {
+            println("RRR PAIR stage 04 write completed")
+        }
+        for (retryDelay in RETRY_DELAYS_MILLIS) {
             val response = receiveExpected(
                 channel,
                 retryDelay,
@@ -154,6 +169,36 @@ class BcSecureRrrSessionFactory(
             duplicateResponses,
             ignoredFrames,
         ) ?: throw SocketTimeoutException("RRR companion did not answer PAIR stage")
+    }
+
+    private suspend fun exchangeWithStreamRetries(
+        channel: RrrFrameChannel,
+        sessionId: Long,
+        expectedSequence: ULong,
+        expectedStage: Byte,
+        duplicateResponses: List<Pair<ByteArray, ByteArray>>,
+        ignoredFrames: List<ByteArray>,
+        retryPrelude: List<ByteArray>,
+        outbound: RrrFrame,
+    ): ByteArray = coroutineScope {
+        val response = async {
+            receiveExpected(
+                channel,
+                FINAL_REPLY_TIMEOUT_MILLIS,
+                sessionId,
+                expectedSequence,
+                expectedStage,
+                duplicateResponses,
+                ignoredFrames,
+            )
+        }
+        for (retryDelay in STREAM_RETRY_DELAYS_MILLIS) {
+            val received = withTimeoutOrNull(retryDelay.toLong()) { response.await() }
+            if (received != null) return@coroutineScope received
+            retryPrelude.forEach { channel.send(RrrFrameCodec.decodeUdp(it)) }
+            channel.send(outbound)
+        }
+        response.await() ?: throw SocketTimeoutException("RRR companion did not answer PAIR stage")
     }
 
     private suspend fun receiveExpected(
@@ -246,6 +291,7 @@ class BcSecureRrrSessionFactory(
         private const val STAGE_02: Byte = 0x02
         private const val STAGE_05: Byte = 0x05
         private val RETRY_DELAYS_MILLIS = listOf(500, 1000, 2000)
+        private val STREAM_RETRY_DELAYS_MILLIS = listOf(500, 1000, 2000)
         private const val HEX_DIGITS = "0123456789abcdef"
     }
 }

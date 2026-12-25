@@ -14,7 +14,8 @@ Les termes **DOIT**, **NE DOIT PAS** et **DEVRAIT** expriment des exigences norm
 - La taille maximale d'un message RRR est de **1 200 octets**, préfixe RFCOMM exclu. Un récepteur rejette tout message plus grand ou tronqué.
 - Les entiers multioctets sont en big-endian. Les champs signés utilisent le complément à deux.
 - Un message inconnu, mal formé ou incompatible avec l'état de la session est rejeté sans injection d'entrée.
-- Le compagnon écoute sur UDP `45800` (port proposé dans le README) ; le téléphone envoie HELLO à l'adresse choisie par l'utilisateur. La découverte automatique n'est pas définie par cette version.
+- Le compagnon écoute sur UDP `45800` ; avant HELLO, le téléphone peut envoyer DISCOVER aux adresses de broadcast IPv4 des réseaux locaux pour détecter les compagnons.
+- DISCOVER et DISCOVER_ACK sont des annonces non authentifiées et non chiffrées, hors session. Elles ne transportent aucun secret ni état d'entrée ; elles révèlent sur le réseau local l'identifiant stable du compagnon, son nom et éventuellement son adresse Bluetooth.
 
 ## 2. En-tête et protection
 
@@ -43,6 +44,8 @@ La dérivation des clés, la construction du nonce, les étapes de PAIR et les c
 | `0x03` | OPEN | Téléphone → PC | Clés établies |
 | `0x04` | READY | PC → téléphone | Périphérique ouvert |
 | `0x05` | HELLO_ACK | PC → téléphone | Réponse à HELLO |
+| `0x06` | DISCOVER | Téléphone → PC | Aucune session |
+| `0x07` | DISCOVER_ACK | PC → téléphone | Réponse à DISCOVER |
 | `0x10` | STATE | Téléphone → PC | Périphérique ouvert |
 | `0x20` | PING | Téléphone → PC | Session établie |
 | `0x21` | PONG | PC → téléphone | Réponse à PING |
@@ -50,6 +53,21 @@ La dérivation des clés, la construction du nonce, les étapes de PAIR et les c
 | `0x3F` | ERROR | PC → téléphone | Toute étape |
 
 Les champs de charge utile ci-dessous sont inclus dans la charge chiffrée après établissement des clés. Les messages de négociation restent en clair.
+
+### DISCOVER et DISCOVER_ACK
+
+La découverte est définie pour UDP sur le port `45800` et ne crée pas de session. Le téléphone envoie DISCOVER en broadcast IPv4 sur chaque réseau local IPv4 disponible ; son en-tête utilise Session ID `0` et séquence `0`. Sa charge utile est la version de schéma (`0x01`). Le compagnon répond à l'adresse source avec DISCOVER_ACK, Session ID `0`, séquence `0` et la charge utile suivante :
+
+| Champ | Taille | Description |
+|---|---:|---|
+| Version de schéma | 1 octet | `0x01` |
+| Identifiant compagnon | 16 octets | Identité stable générée aléatoirement par le compagnon |
+| Longueur du nom | 1 octet | Nombre d'octets UTF-8, de 1 à 64 |
+| Nom | Variable | Nom de machine Windows en UTF-8 |
+| Longueur de l'adresse Bluetooth | 1 octet | `0` si absente, sinon `6` |
+| Adresse Bluetooth | 0 ou 6 octets | Six octets d'adresse, dans l'ordre réseau |
+
+Un récepteur rejette les versions, longueurs, encodages UTF-8 et octets supplémentaires invalides. La découverte identifie les PC compagnons seulement : elle ne détecte pas les claviers, souris ni manettes. L'application peut conserver localement les compagnons connectés et réutiliser leurs adresses réseau/Bluetooth ; ce registre reste sur le téléphone et ne constitue pas un secret d'authentification.
 
 ### HELLO et HELLO_ACK
 
@@ -66,14 +84,14 @@ Le Session ID alloué dans `HELLO_ACK` est repris dans les messages `PAIR`. Le t
 
 ### OPEN et READY
 
-- `OPEN` contient un octet identifiant le périphérique demandé : `0x01` clavier, `0x02` souris, `0x10` Xbox, `0x11` PS4 ou `0x12` PS5.
+- `OPEN` contient un octet identifiant le périphérique demandé : `0x01` clavier, `0x02` souris, `0x03` ordinateur (clavier et souris), `0x10` Xbox, `0x11` PS4 ou `0x12` PS5.
 - `READY` a une charge utile vide et confirme l'ouverture du périphérique demandé dans `OPEN`.
 - En cas d'échec, le PC envoie `ERROR` au lieu de `READY`.
 - PS3 n'a pas d'identifiant valide : une demande pour PS3 est rejetée.
 
 ### STATE
 
-`STATE` commence par un octet `schemaVersion` (`0x01` dans cette proposition), suivi de l'état complet du périphérique sélectionné dans `OPEN`. Aucun champ de périphérique n'est répété dans STATE. Les tailles ci-dessous excluent l'en-tête RRR, le tag GCM et l'octet de version du schéma.
+`STATE` commence par un octet `schemaVersion` (`0x01` dans cette proposition), suivi de l'état complet du périphérique sélectionné dans `OPEN`. Pour `OPEN=0x03` (ordinateur), un octet `inputType` précède chaque état : `0x01` clavier ou `0x02` souris. Aucun champ de périphérique n'est répété autrement dans STATE. Les tailles ci-dessous excluent l'en-tête RRR, le tag GCM et l'octet de version du schéma.
 
 **Clavier** — `modifiers:u8`, `keyCount:u8`, puis `keyCount` codes d'usage HID clavier. Les bits 0 à 7 de `modifiers` représentent, dans l'ordre, Ctrl gauche, Shift gauche, Alt gauche, GUI gauche, Ctrl droit, Shift droit, Alt droit et GUI droit. `keyCount` est compris entre 0 et 32 ; les codes sont uniques, strictement croissants et compris entre `0x04` et `0xDF`. Un état tout à zéro relâche toutes les touches.
 
@@ -81,7 +99,7 @@ Le Session ID alloué dans `HELLO_ACK` est repris dans les messages `PAIR`. Le t
 
 **Manette** (Xbox, PS4 ou PS5) — `buttons:u16`, `dpad:u8`, `leftX:i16`, `leftY:i16`, `rightX:i16`, `rightY:i16`, `leftTrigger:u8`, `rightTrigger:u8`. Les bits 0 à 10 de `buttons` sont A, B, X, Y, LB, RB, Back, Start, stick gauche cliqué, stick droit cliqué et Guide ; les bits 11 à 15 doivent être nuls. A/B/X/Y sont des boutons logiques XInput : sur PlayStation, Cross/Circle/Square/Triangle correspondent à A/B/X/Y. `dpad` vaut 0 (neutre), 1 (haut), 2 (haut-droite), 3 (droite), 4 (bas-droite), 5 (bas), 6 (bas-gauche), 7 (gauche) ou 8 (haut-gauche). Les axes vont de -32768 à 32767 ; X négatif signifie gauche et Y négatif signifie haut. Les gâchettes vont de 0 à 255. Un état tout à zéro est neutre.
 
-Tout champ réservé non nul, dénombrement incohérent, usage invalide ou STATE dont le périphérique ne correspond pas à OPEN est rejeté sans injection.
+Tout champ réservé non nul, dénombrement incohérent, usage invalide, type d'entrée inconnu ou STATE dont le périphérique ne correspond pas à OPEN est rejeté sans injection. Une session ordinateur accepte des états clavier et souris dans la même séquence et maintient séparément leurs états.
 
 L'application envoie l'état courant au moins toutes les **50 ms**, y compris lorsqu'il est inchangé. Le compagnon ignore tout état plus ancien que le dernier état accepté. Les champs cumulatifs de souris permettent de récupérer un mouvement après une perte UDP.
 
@@ -99,7 +117,7 @@ L'application envoie l'état courant au moins toutes les **50 ms**, y compris lo
 - UDP peut perdre, dupliquer ou réordonner les messages. STATE n'est pas retransmis : l'état courant repart au prochain intervalle de 50 ms. HELLO, OPEN et l'étape PAIR en attente sont retransmis après 500 ms, 1 s puis 2 s, avec les mêmes octets ; après trois retransmissions sans réponse, la connexion échoue. Le récepteur traite les doublons exacts de HELLO/OPEN/PAIR de manière idempotente et renvoie la réponse déjà produite.
 - Le téléphone envoie PING chaque seconde ; les STATE périodiques servent de heartbeat. Les messages de contrôle RFCOMM ne sont pas retransmis au niveau protocole, le flux fiable signale la déconnexion.
 - Avant le premier `STATE` valide après l'appairage, le compagnon laisse **10 s** à l'ouverture et à ses retransmissions UDP (`OPEN` après 500 ms, 1 s et 2 s) ; à l'expiration, il relâche les entrées et détruit la session. Cette fenêtre permet de récupérer un `READY` perdu.
-- Après le premier `STATE` valide, **250 ms sans message valide** font relâcher toutes les touches et boutons, remettre la souris à l'état neutre et détruire la session.
+- Après le premier `STATE` valide, **250 ms sans message valide au maximum** font relâcher toutes les touches et boutons et remettre la souris ou la manette à l'état neutre. La session authentifiée reste disponible jusqu'à **10 s** pour permettre la reprise après un retard transitoire ; un nouveau message valide reprend le contrôle, sinon la session est détruite. La fermeture du transport détruit immédiatement la session.
 - Le client Android traite l'absence de PONG correspondant pendant **3,5 s** comme une perte de session : il tente un état neutre et CLOSE, puis se reconnecte avec une nouvelle session et de nouvelles clés (attentes de 500 ms, 1 s et 2 s). Cela ne remplace pas le watchdog de 250 ms du compagnon.
 - Le PC n'injecte aucune entrée avant un OPEN valide et cesse toute injection à la fermeture ou à l'expiration de la session.
 

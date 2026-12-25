@@ -13,6 +13,10 @@ object RrrStateCodec {
 
     fun encode(device: Device, state: InputState): ByteArray {
         return when {
+            device == Device.DESKTOP && state is KeyboardState ->
+                encodeDesktopState(DESKTOP_KEYBOARD, encodeKeyboard(state))
+            device == Device.DESKTOP && state is MouseState ->
+                encodeDesktopState(DESKTOP_MOUSE, encodeMouse(state))
             device == Device.KEYBOARD && state is KeyboardState -> encodeKeyboard(state)
             device == Device.MOUSE && state is MouseState -> encodeMouse(state)
             device in GAMEPAD_DEVICES && state is GamepadState -> encodeGamepad(state)
@@ -28,12 +32,25 @@ object RrrStateCodec {
         }
 
         return when (device) {
+            Device.DESKTOP -> decodeDesktop(buffer)
             Device.KEYBOARD -> decodeKeyboard(buffer)
             Device.MOUSE -> decodeMouse(buffer)
             Device.XBOX, Device.PS4, Device.PS5 -> decodeGamepad(buffer)
             Device.PS3 -> throw IllegalArgumentException("PS3 STATE is not supported")
         }.also {
             require(!buffer.hasRemaining()) { "Trailing bytes in STATE payload" }
+        }
+    }
+
+    private fun encodeDesktopState(inputType: Byte, payload: ByteArray): ByteArray =
+        byteArrayOf(SCHEMA_VERSION.toByte(), inputType) + payload.copyOfRange(1, payload.size)
+
+    private fun decodeDesktop(buffer: ByteBuffer): InputState {
+        require(buffer.hasRemaining()) { "Desktop STATE is missing its input type" }
+        return when (buffer.get()) {
+            DESKTOP_KEYBOARD -> decodeKeyboard(buffer)
+            DESKTOP_MOUSE -> decodeMouse(buffer)
+            else -> throw IllegalArgumentException("Unsupported desktop input type")
         }
     }
 
@@ -131,4 +148,6 @@ object RrrStateCodec {
     }
 
     private val GAMEPAD_DEVICES = setOf(Device.XBOX, Device.PS4, Device.PS5)
+    private const val DESKTOP_KEYBOARD: Byte = 0x01
+    private const val DESKTOP_MOUSE: Byte = 0x02
 }

@@ -28,10 +28,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.rrr.app.compatibility.CompatibilityMessages
 import com.rrr.app.compatibility.Device
-import com.rrr.app.compatibility.IncompatibilityCode
-import com.rrr.app.compatibility.PhoneCapabilities
 import com.rrr.app.ui.components.DeviceIcon
 import com.rrr.app.ui.description
 import com.rrr.app.ui.displayName
@@ -47,7 +44,6 @@ import com.rrr.app.ui.theme.RrrTextDim
 
 @Composable
 fun DeviceSelectScreen(
-    capabilities: PhoneCapabilities,
     onSelect: (Device) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -75,13 +71,6 @@ fun DeviceSelectScreen(
                 )
                 Spacer(Modifier.height(12.dp))
                 StepLabel("1 / 3  •  Choisis le périphérique")
-                if (!capabilities.bluetoothHidDevice) {
-                    Spacer(Modifier.height(8.dp))
-                    InfoBox(
-                        text = CompatibilityMessages.messageFor(IncompatibilityCode.BT_HID_UNAVAILABLE) +
-                            " Le Wi-Fi et l'USB restent disponibles."
-                    )
-                }
             }
         }
         items(Device.entries) { device ->

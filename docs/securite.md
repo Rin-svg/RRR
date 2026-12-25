@@ -9,7 +9,7 @@ Ce document complète [`protocole.md`](protocole.md). Les opérations cryptograp
 
 La connexion Wi-Fi, USB ou RFCOMM doit authentifier le téléphone et le PC, protéger l'intégrité et la confidentialité des états d'entrée, et empêcher le rejeu d'un ancien état. Le réseau est considéré comme hostile.
 
-Le code à six chiffres sert uniquement au premier appairage. Il n'est jamais transmis sur le réseau ni écrit dans les journaux. Le mode Bluetooth HID direct s'appuie sur l'appairage Bluetooth du système et n'utilise pas ces clés.
+Le code à six chiffres sert uniquement au premier appairage. Il n'est jamais transmis sur le réseau ni écrit dans les journaux. Bluetooth RFCOMM suit le même appairage RRR et la même protection cryptographique que Wi-Fi et USB.
 
 ## 2. Suite cryptographique
 

@@ -236,6 +236,95 @@ class RrrSessionTransportTest {
     }
 
     @Test
+    fun sendsShortPressAndReleaseAsSeparateStates() = runBlocking {
+        val loopback = InetAddress.getByName("127.0.0.1")
+        val prk = ByteArray(32) { (it + 7).toByte() }
+        val sessionId = 0x11223345L
+        val pressed = CompletableDeferred<Unit>()
+        val released = CompletableDeferred<Unit>()
+
+        DatagramSocket(0, loopback).use { server ->
+            server.soTimeout = 2000
+            val serverJob = async(Dispatchers.IO) {
+                val openPacket = receivePacket(server)
+                val open = RrrFrameCodec.decodeUdp(openPacket.data)
+                val cipher = RrrSessionCipher.fromPrk(prk, sessionId, SessionRole.PC)
+                cipher.use {
+                    assertEquals(listOf(0x01.toByte()), it.open(open).toList())
+                    sendPacket(
+                        server,
+                        openPacket,
+                        RrrFrameCodec.encodeUdp(it.seal(RrrMessageType.READY, byteArrayOf())),
+                    )
+
+                    var sawPress = false
+                    while (true) {
+                        val packet = receivePacket(server)
+                        val frame = RrrFrameCodec.decodeUdp(packet.data)
+                        val plaintext = it.openIfFresh(frame) ?: continue
+                        when (frame.type) {
+                            RrrMessageType.STATE -> {
+                                val state = RrrStateCodec.decode(Device.KEYBOARD, plaintext) as KeyboardState
+                                if (state.usages.contains(0x04)) {
+                                    sawPress = true
+                                    pressed.complete(Unit)
+                                } else if (sawPress && state.usages.isEmpty()) {
+                                    released.complete(Unit)
+                                }
+                            }
+                            RrrMessageType.PING -> sendPacket(
+                                server,
+                                packet,
+                                RrrFrameCodec.encodeUdp(it.seal(RrrMessageType.PONG, plaintext)),
+                            )
+                            RrrMessageType.CLOSE -> {
+                                assertTrue(sawPress)
+                                assertTrue(released.isCompleted)
+                                break
+                            }
+                            else -> throw AssertionError("Unexpected client message ${frame.type}")
+                        }
+                    }
+                }
+            }
+
+            val transport = RrrSessionTransport(
+                device = Device.KEYBOARD,
+                sessionFactory = SecureRrrSessionFactory { target, _ ->
+                    val channel = UdpDatagramChannel(receiveTimeoutMillis = 2000)
+                    channel.connect(target, server.localPort)
+                    EstablishedRrrSession(
+                        channel,
+                        RrrSessionCipher.fromPrk(prk, sessionId, SessionRole.PHONE),
+                    )
+                },
+                policy = RrrSessionPolicy(
+                    openRetryDelaysMillis = emptyList(),
+                    openFinalTimeoutMillis = 100,
+                    stateIntervalMillis = 1000,
+                    pingIntervalMillis = 2000,
+                    peerTimeoutMillis = 5000,
+                    reconnectDelaysMillis = listOf(20),
+                    releaseTimeoutMillis = 100,
+                ),
+            )
+            try {
+                transport.connect(Target("loopback", "127.0.0.1"))
+                transport.send(KeyboardState(0, listOf(0x04)))
+                transport.send(KeyboardState(0, emptyList()))
+                withTimeout(1000) {
+                    pressed.await()
+                    released.await()
+                }
+                transport.disconnect()
+                serverJob.await()
+            } finally {
+                transport.close()
+            }
+        }
+    }
+
+    @Test
     fun reconnectsWithFreshSessionAfterWrongPongAndHeartbeatTimeout() = runBlocking {
         val loopback = InetAddress.getByName("127.0.0.1")
         val firstSessionReady = CompletableDeferred<Unit>()
@@ -705,6 +794,7 @@ class RrrSessionTransportTest {
     private fun deviceWireValue(device: Device): Int = when (device) {
         Device.KEYBOARD -> 0x01
         Device.MOUSE -> 0x02
+        Device.DESKTOP -> 0x03
         Device.XBOX -> 0x10
         Device.PS4 -> 0x11
         Device.PS5 -> 0x12

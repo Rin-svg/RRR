@@ -111,6 +111,7 @@ private data class KeyCap(
 fun KeyboardControl(
     transport: Transport,
     sender: ControlSender,
+    mouseEmulator: MouseEmulator? = null,
     modifier: Modifier = Modifier,
     targetName: String = "PC Windows",
     mode: Mode = Mode.WIFI,
@@ -120,7 +121,7 @@ fun KeyboardControl(
     onDisconnect: () -> Unit = {},
 ) {
     val keyboard = remember { KeyboardEmulator() }
-    val mouse = remember { MouseEmulator() }
+    val mouse = mouseEmulator ?: remember { MouseEmulator() }
     val context = androidx.compose.ui.platform.LocalContext.current
     val haptics = rememberRrrHaptics()
     val layoutDir = LocalLayoutDirection.current

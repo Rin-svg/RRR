@@ -1,6 +1,7 @@
 package com.rrr.app.ui
 
 import androidx.compose.runtime.Stable
+import com.rrr.app.connection.ConnectionState
 import com.rrr.app.connection.GamepadState
 import com.rrr.app.connection.InputState as ConnectionInputState
 import com.rrr.app.connection.KeyboardState
@@ -20,7 +21,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Envoie chaque changement d'état au transport, et renvoie le dernier état complet
- * toutes les 50 ms (protocole RRR : STATE toutes les 50 ms, watchdog 250 ms côté PC).
+ * toutes les 50 ms (protocole RRR : STATE toutes les 50 ms, watchdog 200 ms côté PC).
  *
  * Expose [isDemoMode] et [txCount] pour afficher un retour d'état réel à l'écran.
  */
@@ -38,13 +39,22 @@ class ControlSender(
     fun submit(state: EmulationInputState) {
         latest = state
         _txCount.value = _txCount.value + 1L
-        scope.launch { transport.send(toConnection(state)) }
+        scope.launch { sendIfConnected(toConnection(state)) }
     }
 
     suspend fun resendLoop() {
         while (currentCoroutineContext().isActive) {
             delay(RESEND_INTERVAL_MS)
-            latest?.let { transport.send(toConnection(it)) }
+            latest?.let { sendIfConnected(toConnection(it)) }
+        }
+    }
+
+    private suspend fun sendIfConnected(input: ConnectionInputState) {
+        if (transport.state.value != ConnectionState.Connected) return
+        try {
+            transport.send(input)
+        } catch (exception: IllegalStateException) {
+            if (transport.state.value == ConnectionState.Connected) throw exception
         }
     }
 

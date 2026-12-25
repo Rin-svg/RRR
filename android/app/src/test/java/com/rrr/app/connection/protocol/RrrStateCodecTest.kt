@@ -47,6 +47,20 @@ class RrrStateCodecTest {
     }
 
     @Test
+    fun encodesKeyboardAndMouseStatesForDesktopSessions() {
+        val keyboard = KeyboardState(modifiers = 2, usages = listOf(4, 5))
+        val encodedKeyboard = RrrStateCodec.encode(Device.DESKTOP, keyboard)
+        assertEquals(listOf(1, 1, 2, 2, 4, 5), encodedKeyboard.map { it.toInt() and 0xff })
+        assertEquals(keyboard.copy(usages = listOf(4, 5)), RrrStateCodec.decode(Device.DESKTOP, encodedKeyboard))
+
+        val mouse = MouseState(1, 1000, -500, 120, -120)
+        val encodedMouse = RrrStateCodec.encode(Device.DESKTOP, mouse)
+        assertEquals(1, encodedMouse[0].toInt())
+        assertEquals(2, encodedMouse[1].toInt())
+        assertEquals(mouse, RrrStateCodec.decode(Device.DESKTOP, encodedMouse))
+    }
+
+    @Test
     fun encodesSharedGamepadBoundaryVector() {
         val expected = vector("state-gamepad-boundaries").getString("payloadHex").decodeHex()
         val actual = RrrStateCodec.encode(

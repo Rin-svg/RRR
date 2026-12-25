@@ -18,7 +18,8 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
     private const int DefaultPort = 45800;
     private const int MaximumSessions = 16;
     private const int AuthenticationFailureLimit = 3;
-    private static readonly TimeSpan WatchdogTimeout = TimeSpan.FromMilliseconds(250);
+    // Reserve the 50 ms receive-loop poll interval within the 250 ms release limit.
+    private static readonly TimeSpan WatchdogTimeout = TimeSpan.FromMilliseconds(200);
     private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan OpenHandshakeTimeout = TimeSpan.FromSeconds(10);
 
@@ -27,6 +28,8 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
     private readonly PairingCodeManager _pairingCodes;
     private readonly Func<IRrrInputInjector> _inputInjectorFactory;
     private readonly Func<IRrrGamepadInjector> _gamepadInjectorFactory;
+    private readonly byte[]? _companionId;
+    private readonly ulong? _bluetoothAddress;
     private readonly SemaphoreSlim _processing = new(1, 1);
     private readonly Dictionary<uint, Session> _sessions = [];
 
@@ -35,13 +38,22 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         PairingStore? pairings = null,
         PairingCodeManager? pairingCodes = null,
         Func<IRrrInputInjector>? inputInjectorFactory = null,
-        Func<IRrrGamepadInjector>? gamepadInjectorFactory = null)
+        Func<IRrrGamepadInjector>? gamepadInjectorFactory = null,
+        byte[]? companionId = null,
+        ulong? bluetoothAddress = null)
     {
         _udp = new UdpClient(new IPEndPoint(IPAddress.Any, port));
         _pairings = pairings ?? new PairingStore();
         _pairingCodes = pairingCodes ?? new PairingCodeManager();
         _inputInjectorFactory = inputInjectorFactory ?? (() => new WindowsInputInjector());
         _gamepadInjectorFactory = gamepadInjectorFactory ?? (() => new ViiperGamepadInjector());
+        if (companionId is not null && companionId.Length != 16)
+        {
+            throw new ArgumentException("Companion ID must be 16 bytes", nameof(companionId));
+        }
+
+        _companionId = companionId is null ? null : (byte[])companionId.Clone();
+        _bluetoothAddress = bluetoothAddress;
     }
 
     public int LocalPort => ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
@@ -144,10 +156,20 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         {
             ExpireSessions();
             RrrPacket packet = RrrFrame.Decode(datagram);
-            if (packet.Type == RrrMessageType.Hello)
+            if (RrrDiscoveryCodec.IsRequest(packet))
             {
-                Console.WriteLine($"RRR UDP reçoit HELLO ({packet.Payload.Length} octets).");
+                if (_companionId is not null)
+                {
+                    byte[] response = RrrDiscoveryCodec.CreateResponse(
+                        _companionId,
+                        Environment.MachineName,
+                        _bluetoothAddress);
+                    await peer.SendAsync(response, cancellationToken);
+                }
+
+                return;
             }
+
             if (packet.Type == RrrMessageType.Hello)
             {
                 await HandleHelloAsync(datagram, packet, peer, cancellationToken);
@@ -244,7 +266,6 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
             pairingCode);
         _sessions.Add(sessionId, session);
         await SendAsync(helloAck, peer, cancellationToken);
-        Console.WriteLine("RRR HELLO_ACK envoyé.");
     }
 
     private async Task HandlePairAsync(
@@ -294,17 +315,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                     break;
 
                 case 0x04:
-                    byte[] stage05;
-                    try
-                    {
-                        stage05 = session.Participant!.VerifyStage04AndCreateStage05(encodedPair);
-                        Console.WriteLine("RRR PAIR: confirmation téléphone validée.");
-                    }
-                    catch (RrrProtocolException)
-                    {
-                        Console.WriteLine("RRR PAIR: confirmation téléphone invalide.");
-                        throw;
-                    }
+                    byte[] stage05 = session.Participant!.VerifyStage04AndCreateStage05(encodedPair);
                     JpakeSessionKeys keys = session.Participant.SessionKeys;
                     byte[] prk = (byte[])keys.Prk.Clone();
                     try
@@ -332,7 +343,6 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                     session.LastPairResponse = stage05;
                     session.LastValidAt = Stopwatch.GetTimestamp();
                     await SendAsync(stage05, session.Peer, cancellationToken);
-                    Console.WriteLine("RRR PAIR: confirmation PC envoyée.");
                     break;
 
                 default:
@@ -459,7 +469,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
 
         RrrDeviceType requested = (RrrDeviceType)payload[0];
         bool isGamepad = requested is RrrDeviceType.Xbox or RrrDeviceType.Ps4 or RrrDeviceType.Ps5;
-        if (requested is not (RrrDeviceType.Keyboard or RrrDeviceType.Mouse) && !isGamepad)
+        if (requested is not (RrrDeviceType.Keyboard or RrrDeviceType.Mouse or RrrDeviceType.Desktop) && !isGamepad)
         {
             await SendErrorAsync(session, 0x0003, cancellationToken);
             return null;
@@ -493,6 +503,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         }
 
         session.Device = requested;
+        session.ApplicationActive = false;
         return await SendProtectedAsync(session, RrrMessageType.Ready, [], cancellationToken);
     }
 
@@ -584,14 +595,24 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         foreach (Session session in _sessions.Values.ToArray())
         {
             TimeSpan age = Stopwatch.GetElapsedTime(session.LastValidAt == 0 ? session.CreatedAt : session.LastValidAt, now);
-            TimeSpan timeout = session.Cipher is null
-                ? HandshakeTimeout
-                : session.ApplicationActive
-                    ? WatchdogTimeout
-                    : OpenHandshakeTimeout;
+            TimeSpan timeout = session.Cipher is null ? HandshakeTimeout : OpenHandshakeTimeout;
             if (age >= timeout)
             {
                 RemoveSession(session);
+            }
+            else if (session.ApplicationActive && age >= WatchdogTimeout)
+            {
+                try
+                {
+                    session.Injector?.ReleaseAll();
+                    session.GamepadInjector?.ReleaseAll();
+                    session.ApplicationActive = false;
+                }
+                catch (Exception exception) when (exception is Win32Exception or IOException)
+                {
+                    Console.WriteLine("Windows n'a pas confirmé la libération des entrées.");
+                    RemoveSession(session);
+                }
             }
         }
     }

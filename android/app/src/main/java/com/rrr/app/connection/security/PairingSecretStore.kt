@@ -152,10 +152,14 @@ class AndroidPairingSecretStore(context: Context) : PairingSecretStore {
         PREFERENCE_PREFIX + pairingId.joinToString("") { "%02x".format(it.toInt() and 0xff) }
 
     private fun targetPreferenceKey(target: Target): String {
-        val address = target.address.trim().lowercase(Locale.ROOT)
-        require(address.isNotEmpty()) { "Target address must not be empty" }
+        val identity = target.companionId
+            ?.trim()
+            ?.lowercase(Locale.ROOT)
+            ?.takeIf(String::isNotEmpty)
+            ?: target.address.trim().lowercase(Locale.ROOT)
+        require(identity.isNotEmpty()) { "Target identity must not be empty" }
         val digest = MessageDigest.getInstance("SHA-256")
-            .digest(address.toByteArray(Charsets.UTF_8))
+            .digest(identity.toByteArray(Charsets.UTF_8))
         return TARGET_PREFIX + digest.joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 

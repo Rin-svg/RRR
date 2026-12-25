@@ -6,6 +6,8 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.remember
+import com.rrr.app.connection.AndroidPcDiscovery
 import com.rrr.app.ui.RrrApp
 import com.rrr.app.ui.theme.RRRTheme
 
@@ -21,7 +23,7 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             RRRTheme {
-                RrrApp()
+                RrrApp(discovery = remember { AndroidPcDiscovery(applicationContext) })
             }
         }
     }

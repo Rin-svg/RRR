@@ -14,6 +14,53 @@ namespace Rrr.Companion.Tests;
 public sealed class UdpInteroperabilityTests
 {
     [Fact]
+    public async Task DiscoveryRequestAdvertisesCompanionIdentity()
+    {
+        string temporaryDirectory = Path.Combine(Path.GetTempPath(), $"rrr-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(temporaryDirectory);
+        using CancellationTokenSource cancellation = new(TimeSpan.FromSeconds(5));
+        byte[] companionId = Enumerable.Range(0, 16).Select(value => (byte)value).ToArray();
+        const ulong bluetoothAddress = 0x001a7dda7113;
+        UdpCompanionServer server = new(
+            0,
+            new PairingStore(Path.Combine(temporaryDirectory, "pairings.json")),
+            new PairingCodeManager(() => "482913"),
+            companionId: companionId,
+            bluetoothAddress: bluetoothAddress);
+        Task serverTask = server.RunAsync(cancellation.Token);
+
+        try
+        {
+            using UdpClient phone = new(new IPEndPoint(IPAddress.Loopback, 0));
+            IPEndPoint companion = new(IPAddress.Loopback, server.LocalPort);
+            byte[] request = RrrFrame.Create(RrrMessageType.Discover, 0, 0, [0x01]);
+            await phone.SendAsync(request, companion, cancellation.Token);
+
+            byte[] response = (await phone.ReceiveAsync(cancellation.Token)).Buffer;
+            RrrDiscoveredCompanion discovered =
+                RrrDiscoveryCodec.DecodeResponse(RrrFrame.Decode(response));
+
+            Assert.Equal(companionId, discovered.CompanionId);
+            Assert.Equal(Environment.MachineName, discovered.Name);
+            Assert.Equal(bluetoothAddress, discovered.BluetoothAddress);
+        }
+        finally
+        {
+            cancellation.Cancel();
+            try
+            {
+                await serverTask;
+            }
+            catch (OperationCanceledException)
+            {
+            }
+
+            await server.DisposeAsync();
+            Directory.Delete(temporaryDirectory, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task PhoneHandshake_OpensEncryptedSession_AndGamepadReady()
     {
         string temporaryDirectory = Path.Combine(Path.GetTempPath(), $"rrr-test-{Guid.NewGuid():N}");
@@ -70,7 +117,7 @@ public sealed class UdpInteroperabilityTests
                 ackPacket.SessionId,
                 RrrSessionRole.Phone,
                 keys.Prk);
-            byte[] openFrame = cipher.Seal(RrrMessageType.Open, [(byte)RrrDeviceType.Keyboard]);
+            byte[] openFrame = cipher.Seal(RrrMessageType.Open, [(byte)RrrDeviceType.Desktop]);
             await phone.SendAsync(openFrame, companion, cancellation.Token);
             byte[] readyFrame = (await phone.ReceiveAsync(cancellation.Token)).Buffer;
             Assert.Equal(RrrMessageType.Ready, RrrFrame.Decode(readyFrame).Type);
@@ -84,7 +131,17 @@ public sealed class UdpInteroperabilityTests
             Assert.Empty(readyPayload!);
 
             await phone.SendAsync(
-                cipher.Seal(RrrMessageType.State, [0x01, 0x00, 0x01, 0x04]),
+                cipher.Seal(RrrMessageType.State, [0x01, 0x01, 0x00, 0x01, 0x04]),
+                companion,
+                cancellation.Token);
+            await phone.SendAsync(
+                cipher.Seal(RrrMessageType.State, [
+                    0x01, 0x02, 0x01,
+                    0x00, 0x00, 0x00, 0x64,
+                    0x00, 0x00, 0x00, 0xc8,
+                    0x00, 0x00, 0x00, 0x03,
+                    0x00, 0x00, 0x00, 0x00,
+                ]),
                 companion,
                 cancellation.Token);
             byte[] pingToken = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
@@ -95,7 +152,32 @@ public sealed class UdpInteroperabilityTests
             Assert.Equal(pingToken, pongPayload);
             Assert.Single(inputInjector.KeyboardStates);
             Assert.Equal([0x04], inputInjector.KeyboardStates[0].Usages);
+            Assert.Single(inputInjector.MouseStates);
+            Assert.Equal(0x01, inputInjector.MouseStates[0].Buttons);
+            Assert.Equal(100, inputInjector.MouseStates[0].X);
+            Assert.Equal(200, inputInjector.MouseStates[0].Y);
             Assert.Equal(0, inputInjector.ReleaseAllCount);
+
+            await Task.Delay(350, cancellation.Token);
+            Assert.Equal(1, inputInjector.ReleaseAllCount);
+            await phone.SendAsync(
+                cipher.Seal(RrrMessageType.Ping, pingToken),
+                companion,
+                cancellation.Token);
+            byte[] recoveredPong = (await phone.ReceiveAsync(cancellation.Token)).Buffer;
+            Assert.True(cipher.TryOpen(recoveredPong, out RrrPacket? recoveredPongPacket, out _));
+            Assert.Equal(RrrMessageType.Pong, recoveredPongPacket!.Type);
+            await phone.SendAsync(
+                cipher.Seal(RrrMessageType.State, [0x01, 0x01, 0x00, 0x01, 0x05]),
+                companion,
+                cancellation.Token);
+            await phone.SendAsync(
+                cipher.Seal(RrrMessageType.Ping, pingToken),
+                companion,
+                cancellation.Token);
+            _ = await phone.ReceiveAsync(cancellation.Token);
+            Assert.Equal(2, inputInjector.KeyboardStates.Count);
+            Assert.Equal(1, inputInjector.ReleaseAllCount);
 
             await phone.SendAsync(
                 cipher.Seal(RrrMessageType.Open, [(byte)RrrDeviceType.Xbox]),
@@ -179,11 +261,12 @@ public sealed class UdpInteroperabilityTests
     private sealed class TestInputInjector : IRrrInputInjector
     {
         public List<RrrKeyboardState> KeyboardStates { get; } = [];
+        public List<RrrMouseState> MouseStates { get; } = [];
         public int ReleaseAllCount { get; private set; }
 
         public void Apply(RrrKeyboardState state) => KeyboardStates.Add(state);
 
-        public void Apply(RrrMouseState state) => throw new Xunit.Sdk.XunitException("Unexpected mouse state");
+        public void Apply(RrrMouseState state) => MouseStates.Add(state);
 
         public void ReleaseAll()
         {

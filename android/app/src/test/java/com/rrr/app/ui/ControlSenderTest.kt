@@ -1,17 +1,33 @@
 package com.rrr.app.ui
 
 import com.rrr.app.connection.Device
+import com.rrr.app.connection.ConnectionState
 import com.rrr.app.connection.GamepadState
 import com.rrr.app.connection.KeyboardState
 import com.rrr.app.connection.MouseState
+import com.rrr.app.connection.Target
+import com.rrr.app.connection.Transport
 import com.rrr.app.connection.protocol.RrrStateCodec
 import com.rrr.app.emulation.GamepadButton
 import com.rrr.app.emulation.InputState
 import com.rrr.app.emulation.KeyboardKey
 import com.rrr.app.emulation.MouseButton
 import com.rrr.app.emulation.Stick
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Verifies exact wire compatibility between Rayan's emulation states and
@@ -107,5 +123,54 @@ class ControlSenderTest {
 
         val encoded = RrrStateCodec.encode(Device.MOUSE, conn)
         assertEquals(conn, RrrStateCodec.decode(Device.MOUSE, encoded))
+    }
+
+    @Test
+    fun sender_waits_through_disconnect_and_resumes_without_crashing() = runBlocking {
+        val transport = RecordingTransport()
+        val uncaught = ConcurrentLinkedQueue<Throwable>()
+        val scope = CoroutineScope(
+            SupervisorJob() + Dispatchers.Default +
+                CoroutineExceptionHandler { _, exception -> uncaught.add(exception) },
+        )
+        val sender = ControlSender(transport, scope)
+        val resendJob = scope.launch { sender.resendLoop() }
+        try {
+            sender.submit(InputState.Keyboard(pressedKeys = setOf(KeyboardKey.A)))
+            delay(100)
+            assertTrue(transport.sendCount.get() > 0)
+
+            transport.state.value = ConnectionState.Disconnected
+            delay(100)
+            val sendsWhileDisconnected = transport.sendCount.get()
+            sender.submit(InputState.Keyboard())
+            delay(100)
+            assertEquals(sendsWhileDisconnected, transport.sendCount.get())
+            assertTrue(uncaught.isEmpty())
+
+            transport.state.value = ConnectionState.Connected
+            delay(100)
+            assertTrue(transport.sendCount.get() > sendsWhileDisconnected)
+            assertTrue(uncaught.isEmpty())
+        } finally {
+            resendJob.cancelAndJoin()
+            scope.cancel()
+        }
+    }
+
+    private class RecordingTransport : Transport {
+        override val state = MutableStateFlow<ConnectionState>(ConnectionState.Connected)
+        val sendCount = AtomicInteger()
+
+        override suspend fun connect(target: Target) = Unit
+
+        override suspend fun send(input: com.rrr.app.connection.InputState) {
+            check(state.value == ConnectionState.Connected) { "transport is disconnected" }
+            sendCount.incrementAndGet()
+        }
+
+        override suspend fun disconnect() {
+            state.value = ConnectionState.Disconnected
+        }
     }
 }

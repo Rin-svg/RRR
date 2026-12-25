@@ -89,10 +89,7 @@ internal sealed class WindowsInputInjector : IRrrInputInjector
         Send(events);
         _heldKeys.Clear();
         _mouseButtons = 0;
-        _mouseX = 0;
-        _mouseY = 0;
-        _wheelVertical = 0;
-        _wheelHorizontal = 0;
+        // Keep cumulative baselines so resumed mouse states do not replay old deltas.
     }
 
     private List<INPUT> BuildKeyChanges(HashSet<ushort> desired)

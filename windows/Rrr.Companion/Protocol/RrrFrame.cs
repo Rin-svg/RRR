@@ -9,6 +9,8 @@ public enum RrrMessageType : byte
     Open = 0x03,
     Ready = 0x04,
     HelloAck = 0x05,
+    Discover = 0x06,
+    DiscoverAck = 0x07,
     State = 0x10,
     Ping = 0x20,
     Pong = 0x21,

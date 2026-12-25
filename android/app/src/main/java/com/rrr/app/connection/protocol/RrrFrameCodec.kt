@@ -11,6 +11,8 @@ enum class RrrMessageType(val wireValue: Int) {
     OPEN(0x03),
     READY(0x04),
     HELLO_ACK(0x05),
+    DISCOVER(0x06),
+    DISCOVER_ACK(0x07),
     STATE(0x10),
     PING(0x20),
     PONG(0x21),

@@ -386,7 +386,10 @@ internal class RrrJpakeParticipant(
             frame.sessionId != sessionId ||
             frame.sequence != sequence
         ) {
-            throw RrrProtocolException("Unexpected PAIR frame type, session ID, or sequence")
+            throw RrrProtocolException(
+                "Unexpected PAIR frame: type=${frame.type}, session ID=${frame.sessionId} " +
+                    "(expected $sessionId), sequence=${frame.sequence} (expected $sequence)",
+            )
         }
         return frame.payload
     }

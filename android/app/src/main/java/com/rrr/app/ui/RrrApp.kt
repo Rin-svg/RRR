@@ -34,6 +34,7 @@ import com.rrr.app.compatibility.CompatibilityResult
 import com.rrr.app.compatibility.IncompatibilityCode
 import com.rrr.app.compatibility.Device
 import com.rrr.app.compatibility.Mode
+import com.rrr.app.connection.AndroidSavedTargetStore
 import com.rrr.app.connection.PcDiscovery
 import com.rrr.app.connection.PairingCodeReceiver
 import com.rrr.app.connection.PlaceholderPcDiscovery
@@ -59,13 +60,16 @@ fun RrrApp(
     discovery: PcDiscovery = remember { PlaceholderPcDiscovery() },
 ) {
     val context = LocalContext.current
-    val capabilities = remember { PhoneCapabilitiesDetector.detect(context) }
     val scope = rememberCoroutineScope()
+    val savedTargetStore = remember(context) { AndroidSavedTargetStore(context) }
 
     var route by remember { mutableStateOf<Route>(Route.DeviceSelect) }
     var incompatibility by remember { mutableStateOf<CompatibilityResult.Incompatible?>(null) }
+    var savedTargetError by remember { mutableStateOf<String?>(null) }
     var activeSessionTransport by remember { mutableStateOf<Transport>(transport) }
     var pendingConnect by remember { mutableStateOf<Triple<Device, Mode, Target>?>(null) }
+    var selectedGamepadDevice by remember { mutableStateOf(Device.XBOX) }
+    var switchingControlDevice by remember { mutableStateOf(false) }
     val latencyMs: Double? = null
 
     fun closeOwnedTransportIfNeeded(old: Transport) {
@@ -75,6 +79,9 @@ fun RrrApp(
     }
 
     fun startSession(device: Device, mode: Mode, target: Target) {
+        if (device in setOf(Device.XBOX, Device.PS4, Device.PS5)) {
+            selectedGamepadDevice = device
+        }
         val previous = activeSessionTransport
         val next = TransportProvider.create(context, device, mode, target, transport)
         activeSessionTransport = next
@@ -82,6 +89,25 @@ fun RrrApp(
             closeOwnedTransportIfNeeded(previous)
         }
         route = Route.Connecting(device, mode, target)
+    }
+
+    fun switchControlDevice(device: Device, mode: Mode, target: Target) {
+        if (switchingControlDevice) return
+        switchingControlDevice = true
+        scope.launch {
+            try {
+                try {
+                    activeSessionTransport.disconnect()
+                } catch (exception: kotlinx.coroutines.CancellationException) {
+                    throw exception
+                } catch (exception: Exception) {
+                    println("RRR device switch disconnect failed: ${exception.message}")
+                }
+                startSession(device, mode, target)
+            } finally {
+                switchingControlDevice = false
+            }
+        }
     }
 
     fun completePendingConnect(
@@ -171,13 +197,11 @@ fun RrrApp(
         ) { current ->
             when (current) {
                 Route.DeviceSelect -> DeviceSelectScreen(
-                    capabilities = capabilities,
                     onSelect = { device -> route = Route.ModeSelect(device) },
                 )
 
                 is Route.ModeSelect -> ModeSelectScreen(
                     device = current.device,
-                    capabilities = capabilities,
                     checker = checker,
                     onBack = { route = Route.DeviceSelect },
                     onContinue = { mode -> route = Route.TargetSelect(current.device, mode) },
@@ -187,9 +211,10 @@ fun RrrApp(
                     device = current.device,
                     mode = current.mode,
                     discovery = discovery,
+                    savedTargetStore = savedTargetStore,
                     onBack = { route = Route.ModeSelect(current.device) },
                     onSelect = { target ->
-                        when (val result = checker.check(current.device, current.mode, capabilities)) {
+                        when (val result = checker.check(current.device, current.mode)) {
                             CompatibilityResult.Compatible -> requestConnect(current.device, current.mode, target)
                             is CompatibilityResult.Incompatible -> incompatibility = result
                         }
@@ -211,15 +236,30 @@ fun RrrApp(
                         (activeSessionTransport as? PairingCodeReceiver)?.let { receiver ->
                             receiver::submitPairingCode
                         },
-                    onConnected = { route = Route.Control(current.device, current.mode, current.target) },
+                    onConnected = {
+                        scope.launch {
+                            try {
+                                savedTargetStore.save(current.target)
+                            } catch (exception: kotlinx.coroutines.CancellationException) {
+                                throw exception
+                            } catch (exception: Exception) {
+                                savedTargetError = exception.message ?: "Impossible d'enregistrer ce PC."
+                            }
+                            route = Route.Control(current.device, current.mode, current.target)
+                        }
+                    },
                 )
 
                 is Route.Control -> ControlScreen(
                     initialDevice = current.device,
+                    gamepadDevice = selectedGamepadDevice,
                     mode = current.mode,
                     target = current.target,
                     transport = activeSessionTransport,
                     latencyMs = latencyMs,
+                    onSwitchDevice = { device ->
+                        switchControlDevice(device, current.mode, current.target)
+                    },
                     onDisconnect = {
                         scope.launch {
                             activeSessionTransport.disconnect()
@@ -251,6 +291,22 @@ fun RrrApp(
                         (route as? Route.TargetSelect)?.let { route = Route.ModeSelect(it.device) }
                     }) {
                         Text(text = "Choisir un autre mode", color = RrrCyan, fontWeight = FontWeight.SemiBold)
+                    }
+                },
+            )
+        }
+
+        savedTargetError?.let { message ->
+            AlertDialog(
+                onDismissRequest = { savedTargetError = null },
+                containerColor = RrrSurface,
+                title = {
+                    Text(text = "PC non enregistré", color = RrrText, fontWeight = FontWeight.Bold)
+                },
+                text = { Text(text = message, color = RrrTextDim, fontSize = 14.sp) },
+                confirmButton = {
+                    TextButton(onClick = { savedTargetError = null }) {
+                        Text(text = "Compris", color = RrrCyan, fontWeight = FontWeight.SemiBold)
                     }
                 },
             )

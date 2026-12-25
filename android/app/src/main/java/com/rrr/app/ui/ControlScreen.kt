@@ -36,6 +36,7 @@ import com.rrr.app.compatibility.Mode
 import com.rrr.app.connection.ConnectionState
 import com.rrr.app.connection.Target
 import com.rrr.app.connection.Transport
+import com.rrr.app.emulation.MouseEmulator
 import com.rrr.app.ui.components.NeonBackground
 import com.rrr.app.ui.control.ControlTab
 import com.rrr.app.ui.control.GamepadControl
@@ -51,21 +52,30 @@ import kotlinx.coroutines.launch
 @Composable
 fun ControlScreen(
     initialDevice: Device,
+    gamepadDevice: Device,
     mode: Mode,
     target: Target,
     transport: Transport,
     latencyMs: Double?,
+    onSwitchDevice: (Device) -> Unit,
     onDisconnect: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val sender = remember(transport) { ControlSender(transport, scope) }
+    val mouseEmulator = remember(transport) { MouseEmulator() }
     LaunchedEffect(sender) { sender.resendLoop() }
     val connectionState by transport.state.collectAsState()
     val connected = connectionState is ConnectionState.Connected
 
     var activeTab by remember { mutableStateOf(initialDevice.toControlTab()) }
-    val gamepadDevice = remember {
-        if (initialDevice == Device.XBOX || initialDevice == Device.PS4 || initialDevice == Device.PS5) initialDevice else Device.XBOX
+
+    fun selectTab(tab: ControlTab) {
+        val sessionIsGamepad = initialDevice in setOf(Device.XBOX, Device.PS4, Device.PS5)
+        when {
+            tab == ControlTab.GAMEPAD && !sessionIsGamepad -> onSwitchDevice(gamepadDevice)
+            tab != ControlTab.GAMEPAD && sessionIsGamepad -> onSwitchDevice(Device.KEYBOARD)
+            else -> activeTab = tab
+        }
     }
 
     val handleDisconnect: () -> Unit = {
@@ -101,7 +111,7 @@ fun ControlScreen(
                     mode = mode,
                     latencyMs = latencyMs,
                     connected = connected,
-                    onOpenKeyboard = { activeTab = ControlTab.KEYBOARD },
+                    onOpenKeyboard = { selectTab(ControlTab.KEYBOARD) },
                     onDisconnect = handleDisconnect,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -109,11 +119,12 @@ fun ControlScreen(
                 ControlTab.KEYBOARD -> KeyboardControl(
                     transport = transport,
                     sender = sender,
+                    mouseEmulator = mouseEmulator,
                     targetName = target.name,
                     mode = mode,
                     latencyMs = latencyMs,
                     connected = connected,
-                    onSelectTab = { activeTab = it },
+                    onSelectTab = ::selectTab,
                     onDisconnect = handleDisconnect,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -121,11 +132,12 @@ fun ControlScreen(
                 ControlTab.MOUSE -> MouseControl(
                     transport = transport,
                     sender = sender,
+                    mouseEmulator = mouseEmulator,
                     targetName = target.name,
                     mode = mode,
                     latencyMs = latencyMs,
                     connected = connected,
-                    onSelectTab = { activeTab = it },
+                    onSelectTab = ::selectTab,
                     onDisconnect = handleDisconnect,
                     modifier = Modifier.fillMaxSize(),
                 )

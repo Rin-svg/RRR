@@ -89,6 +89,7 @@ private val MsTextDim = Color(0xFF8C9EB5)
 fun MouseControl(
     transport: Transport,
     sender: ControlSender,
+    mouseEmulator: MouseEmulator? = null,
     modifier: Modifier = Modifier,
     targetName: String = "PC Windows",
     mode: Mode = Mode.WIFI,
@@ -97,7 +98,7 @@ fun MouseControl(
     onSelectTab: (ControlTab) -> Unit = {},
     onDisconnect: () -> Unit = {},
 ) {
-    val mouse = remember { MouseEmulator() }
+    val mouse = mouseEmulator ?: remember { MouseEmulator() }
     val context = LocalContext.current
     val haptics = rememberRrrHaptics()
     val layoutDir = LocalLayoutDirection.current

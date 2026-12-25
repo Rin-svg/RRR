@@ -175,11 +175,19 @@ class RrrSessionTransport(
     }
 
     override suspend fun send(input: InputState) {
+        val session = activeSession
         check(state.value == ConnectionState.Connected) {
             "RRR session is not connected"
         }
-        RrrStateCodec.encode(device, input)
-        currentInput.set(snapshotInput(input))
+        checkNotNull(session) { "Connected RRR session has no active transport" }
+        val snapshot = snapshotInput(input)
+        RrrStateCodec.encode(device, snapshot)
+        currentInput.set(snapshot)
+        val queued = session.pendingInputs.trySend(snapshot)
+        if (queued.isFailure && activeSession === session && state.value == ConnectionState.Connected) {
+            throw queued.exceptionOrNull()
+                ?: IllegalStateException("RRR session could not queue the input state")
+        }
     }
 
     override suspend fun disconnect() {
@@ -194,6 +202,7 @@ class RrrSessionTransport(
             sessionWorker?.cancel()
             val session = activeSession
             activeSession = null
+            session?.pendingInputs?.close()
             val cleanupFailure = session?.let {
                 disposeSession(it.established, sendRelease = true)
             }
@@ -214,6 +223,7 @@ class RrrSessionTransport(
         sessionWorker = null
         val session = activeSession
         activeSession = null
+        session?.pendingInputs?.close()
         try {
             session?.established?.channel?.close()
         } finally {
@@ -236,7 +246,6 @@ class RrrSessionTransport(
                 byteArrayOf(device.wireValue.toByte()),
             )
             established.channel.send(openFrame)
-
             val retryDelays = if (established.channel.supportsDatagramRetransmission) {
                 policy.openRetryDelaysMillis
             } else {
@@ -371,6 +380,7 @@ class RrrSessionTransport(
                 throw exception
             } catch (exception: Exception) {
                 if (activeSession === session && !disconnectRequested) {
+                    println("RRR session worker failed (${exception.javaClass.simpleName})")
                     failures.trySend(SessionFailure(session, exception))
                 }
             }
@@ -399,7 +409,8 @@ class RrrSessionTransport(
                     if (plaintext.size != PING_TOKEN_SIZE) {
                         throw RrrProtocolException("Malformed PONG")
                     }
-                    if (pendingPings.remove(plaintext.toList()) != null) {
+                    val pingSentAt = pendingPings.remove(plaintext.toList())
+                    if (pingSentAt != null) {
                         lastPongAtMillis.set(monotonicMillis())
                     }
                 }
@@ -416,6 +427,7 @@ class RrrSessionTransport(
 
     private suspend fun heartbeatLoop(session: ActiveSession) {
         var nextPingAt = monotonicMillis() + policy.pingIntervalMillis
+        var nextStateAt = monotonicMillis() + policy.stateIntervalMillis
         while (true) {
             val now = monotonicMillis()
             if (now - lastPongAtMillis.get() >= policy.peerTimeoutMillis) {
@@ -436,26 +448,41 @@ class RrrSessionTransport(
                 throw timeout
             }
 
-            val input = currentInput.get()
-            session.established.channel.send(
-                session.established.cipher.seal(
-                    RrrMessageType.STATE,
-                    RrrStateCodec.encode(device, input),
-                ),
-            )
+            val waitUntilSend = minOf(nextStateAt, nextPingAt) - now
+            val changedInput = if (waitUntilSend > 0) {
+                withTimeoutOrNull(waitUntilSend) { session.pendingInputs.receive() }
+            } else {
+                null
+            }
+            if (changedInput != null) {
+                sendState(session, changedInput)
+            }
 
-            if (now >= nextPingAt) {
+            val afterInput = monotonicMillis()
+            if (afterInput >= nextStateAt) {
+                sendState(session, currentInput.get())
+                nextStateAt = afterInput + policy.stateIntervalMillis
+            }
+
+            if (afterInput >= nextPingAt) {
                 val token = ByteArray(PING_TOKEN_SIZE).also(secureRandom::nextBytes)
-                pendingPings[token.toList()] = now
-                expireOldPings(now)
+                pendingPings[token.toList()] = afterInput
+                expireOldPings(afterInput)
                 session.established.channel.send(
                     session.established.cipher.seal(RrrMessageType.PING, token),
                 )
-                nextPingAt = now + policy.pingIntervalMillis
+                nextPingAt = afterInput + policy.pingIntervalMillis
             }
-
-            delay(policy.stateIntervalMillis)
         }
+    }
+
+    private suspend fun sendState(session: ActiveSession, input: InputState) {
+        session.established.channel.send(
+            session.established.cipher.seal(
+                RrrMessageType.STATE,
+                RrrStateCodec.encode(device, input),
+            ),
+        )
     }
 
     private fun expireOldPings(now: Long) {
@@ -476,6 +503,7 @@ class RrrSessionTransport(
             transition(ConnectionState.Reconnecting)
             sessionWorker?.cancel()
             activeSession = null
+            failure.session.pendingInputs.close()
             withContext(NonCancellable) {
                 disposeSession(
                     failure.session.established,
@@ -525,6 +553,7 @@ class RrrSessionTransport(
                 } catch (exception: CancellationException) {
                     throw exception
                 } catch (exception: Exception) {
+                    println("RRR reconnect failed (${exception.javaClass.simpleName})")
                     lastFailure = exception
                 }
             }
@@ -626,6 +655,7 @@ class RrrSessionTransport(
     private data class ActiveSession(
         val established: EstablishedRrrSession,
         val readyFrame: ByteArray,
+        val pendingInputs: Channel<InputState> = Channel(Channel.UNLIMITED),
     )
 
     private data class SessionFailure(
@@ -644,12 +674,13 @@ class RrrSessionTransport(
         private fun neutralInput(device: Device): InputState = when (device) {
             Device.KEYBOARD -> KeyboardState(0, emptyList())
             Device.MOUSE -> MouseState(0, 0, 0, 0, 0)
+            Device.DESKTOP -> KeyboardState(0, emptyList())
             Device.XBOX, Device.PS4, Device.PS5 -> GamepadState(0, 0, 0, 0, 0, 0, 0, 0)
             Device.PS3 -> throw IllegalArgumentException("PS3 input is not supported")
         }
 
         private fun neutralize(device: Device, input: InputState): InputState = when {
-            device == Device.MOUSE && input is MouseState ->
+            device in setOf(Device.MOUSE, Device.DESKTOP) && input is MouseState ->
                 input.copy(buttons = 0)
             else -> neutralInput(device)
         }
@@ -664,6 +695,7 @@ class RrrSessionTransport(
             get() = when (this) {
                 Device.KEYBOARD -> 0x01
                 Device.MOUSE -> 0x02
+                Device.DESKTOP -> 0x03
                 Device.XBOX -> 0x10
                 Device.PS4 -> 0x11
                 Device.PS5 -> 0x12
