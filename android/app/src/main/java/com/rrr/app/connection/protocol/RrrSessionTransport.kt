@@ -106,6 +106,7 @@ class RrrSessionTransport(
     private val currentInput = AtomicReference(neutralInput(device))
     private val pendingPairingCode = AtomicReference<CompletableDeferred<CharArray>?>(null)
     private val pendingPings = ConcurrentHashMap<List<Byte>, Long>()
+    private val expiredPings = ConcurrentHashMap<List<Byte>, Long>()
     private val lastPongAtMillis = AtomicLong()
     private val gamepadEncodeBuffer = ByteArray(RrrStateCodec.GAMEPAD_PAYLOAD_SIZE)
     private var target: Target? = null
@@ -192,7 +193,7 @@ class RrrSessionTransport(
             RrrStateCodec.encode(device, snapshot)
         }
         if (snapshot !is UnicodeTextState) {
-            currentInput.set(snapshot)
+            if (currentInput.getAndSet(snapshot) == snapshot) return
         }
         session.enqueueInput(snapshot)
     }
@@ -378,6 +379,7 @@ class RrrSessionTransport(
 
     private fun startSessionWorker(session: ActiveSession) {
         pendingPings.clear()
+        expiredPings.clear()
         lastPongAtMillis.set(monotonicMillis())
         mutableLatencyMs.value = null
         sessionWorker = scope.launch {
@@ -390,7 +392,7 @@ class RrrSessionTransport(
                 throw exception
             } catch (exception: Exception) {
                 if (activeSession === session && !disconnectRequested) {
-                    println("RRR session worker failed (${exception.javaClass.simpleName})")
+                    println("RRR session worker failed (${exception.javaClass.simpleName}: ${exception.message})")
                     failures.trySend(SessionFailure(session, exception))
                 }
             }
@@ -419,11 +421,15 @@ class RrrSessionTransport(
                     if (plaintext.size != PING_TOKEN_SIZE) {
                         throw RrrProtocolException("Malformed PONG")
                     }
-                    val pingSentAt = pendingPings.remove(plaintext.toList())
-                    if (pingSentAt != null) {
+                    val token = plaintext.toList()
+                    val pingSentAt = pendingPings.remove(token)
+                    val wasExpired = expiredPings.remove(token) != null
+                    if (pingSentAt != null || wasExpired) {
                         val now = monotonicMillis()
                         lastPongAtMillis.set(now)
-                        mutableLatencyMs.value = (now - pingSentAt).toDouble()
+                        if (pingSentAt != null) {
+                            mutableLatencyMs.value = (now - pingSentAt).toDouble()
+                        }
                     }
                 }
                 RrrMessageType.ERROR -> {
@@ -513,7 +519,15 @@ class RrrSessionTransport(
     private fun expireOldPings(now: Long) {
         pendingPings.entries
             .filter { now - it.value >= policy.peerTimeoutMillis }
-            .forEach { pendingPings.remove(it.key, it.value) }
+            .forEach { (token, sentAt) ->
+                expiredPings[token] = sentAt
+                if (!pendingPings.remove(token, sentAt)) {
+                    expiredPings.remove(token, sentAt)
+                }
+            }
+        expiredPings.entries
+            .filter { now - it.value >= policy.peerTimeoutMillis * 2 }
+            .forEach { expiredPings.remove(it.key, it.value) }
     }
 
     private suspend fun recover(failure: SessionFailure) {

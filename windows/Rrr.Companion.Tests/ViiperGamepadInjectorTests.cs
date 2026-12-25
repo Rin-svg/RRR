@@ -345,6 +345,19 @@ public sealed class ViiperGamepadInjectorTests
         await server.WaitAsync(timeout.Token);
     }
 
+    [Fact]
+    public void MapsRrrSticksToXInputConvention()
+    {
+        RrrGamepadState state = new(0, 0, 1000, -2000, -3000, 4000, 0, 0);
+
+        byte[] encoded = ViiperGamepadInjector.EncodeState(state);
+
+        Assert.Equal(1000, BitConverter.ToInt16(encoded, 6));
+        Assert.Equal(2000, BitConverter.ToInt16(encoded, 8));
+        Assert.Equal(-3000, BitConverter.ToInt16(encoded, 10));
+        Assert.Equal(-4000, BitConverter.ToInt16(encoded, 12));
+    }
+
     private static async Task<byte[][]> ServeViiperAsync(
         TcpListener listener,
         ConcurrentQueue<string> commands,

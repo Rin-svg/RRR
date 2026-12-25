@@ -2,7 +2,7 @@
 
 > **Ton téléphone Android devient la manette, le clavier ou la souris de ton PC Windows.**
 
-![Statut](https://img.shields.io/badge/statut-conception-orange)
+![Statut](https://img.shields.io/badge/statut-en%20d%C3%A9veloppement-orange)
 ![Android](https://img.shields.io/badge/Android-9%2B-green)
 ![Windows](https://img.shields.io/badge/Windows-10%2F11-blue)
 ![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-purple)
@@ -44,14 +44,14 @@
 
 | Périphérique | 🔵 Bluetooth | 📶 Wi-Fi (UDP) | 🔌 USB (partage de connexion) |
 |---|:---:|:---:|:---:|
-| ⌨️ Clavier | ✅ RFCOMM + compagnon | ✅ | ✅ |
-| 🖱️ Souris | ✅ RFCOMM + compagnon | ✅ | ✅ |
-| 🎮 Xbox | ✅ RFCOMM | ✅ | ✅ |
-| 🎮 PS4 | ✅ RFCOMM | ✅ | ✅ |
-| 🎮 PS5 | ✅ RFCOMM | ✅ | ✅ |
+| ⌨️ Clavier | ⚠️ RFCOMM (en cours) | ✅ | ✅ |
+| 🖱️ Souris | ⚠️ RFCOMM (en cours) | ✅ | ✅ |
+| 🎮 Xbox | ⚠️ RFCOMM (en cours) | ✅ | ✅ |
+| 🎮 PS4 | ⚠️ RFCOMM (en cours) | ✅ | ✅ |
+| 🎮 PS5 | ⚠️ RFCOMM (en cours) | ✅ | ✅ |
 | 🎮 PS3 | ❌ | ❌ | ❌ |
 
-> **Essais matériels actuels :** sur le hotspot, l'ouverture Desktop clavier/souris, la touche A, le déplacement du curseur, les clics gauche et leurs relâchements ont été observés ; les pertes/reprises restent à valider. En Bluetooth, le Pixel 6a atteint PAIR mutuel et OPEN/READY via RFCOMM, mais le flux réel cesse ensuite de livrer des trames et déclenche une reconnexion ; les entrées clavier/souris soutenues ne sont pas encore validées. Les manettes Xbox/PS4/PS5 n'étaient pas connectées pendant ces essais.
+> **Essais matériels (Pixel 6a ↔ PC Windows, 25/12/2026) :** en Wi‑Fi (hotspot du Pixel) et en USB (partage de connexion NCM), les sessions sécurisées HELLO/PAIR/OPEN/READY aboutissent pour clavier/souris et pour les profils Xbox, PS4 et PS5. Le clavier écrit réellement dans Notepad, la souris déplace le curseur et le clic change la fenêtre active. Pour les manettes, les 16 entrées (A/B/X/Y, croix, LB/RB, LT/RT analogiques, Back, Start, L3, R3) et les deux sticks analogiques atteignent la manette XInput virtuelle VIIPER. Sur coupure brutale de l'app, les entrées sont relâchées côté PC en moins de 250 ms (clavier 95 ms en USB et 152 ms en Wi‑Fi, clic souris 119 ms en USB, manette 216 ms en USB). Après un arrêt de l'app ou du compagnon, la reconnexion crée une nouvelle session et les entrées reprennent. Les appareils enregistrés persistent après redémarrage et leur adresse se met à jour après un scan réseau ; le scan détecte aussi le compagnon en partage USB. Pour les manettes, rien n'est envoyé au PC si le pilote virtuel VIIPER n'est pas lancé (`DRIVER_MISSING`). En Bluetooth RFCOMM, PAIR/OPEN/READY aboutissent mais le flux réel reste instable : cette colonne est en cours de stabilisation par un autre membre. Le bouton Guide est visible sur le téléphone mais n'est pas exposé par XInput ; les boutons Touchpad et Mute n'ont pas d'équivalent XInput. Coupures réelles rejouées en bloquant temporairement l'UDP 45800 côté PC : 2,1 s de perte → session maintenue sans reconnexion (entrée relâchée puis réappliquée) ; 5,7 s de perte → timeout heartbeat puis reconnexion automatique réussie au premier essai. Le refus de `ACCESS_LOCAL_NETWORK` affiche le message du scan puis l'écran « Connexion impossible » ; sur Android 17, la permission est accordée sans boîte de dialogue si une autre permission du groupe « Appareils à proximité » (Bluetooth) est déjà accordée. Si l'app passe en arrière-plan pendant une session, Android 17 bloque les envois réseau local (`EPERM`) : le transport termine en erreur et il faut se reconnecter.
 
 - **Bluetooth RFCOMM, Wi-Fi, USB** : session RRR sécurisée ; le compagnon est obligatoire.
 - **Cible** : PC Windows uniquement.
@@ -299,9 +299,11 @@ RRR/
 │       └── test/
 └── windows/
     ├── Rrr.Companion/
-    │   ├── Network/
+    │   ├── Input/
+    │   ├── Protocol/
     │   ├── Security/
-    │   └── Injection/
+    │   ├── UdpCompanionServer.cs
+    │   └── RfcommCompanionServer.cs
     └── Rrr.Companion.Tests/
 ```
 
@@ -327,12 +329,12 @@ RRR/
 
 ### 🎨 Rayan
 
-- [ ] Créer les écrans du parcours et la navigation
-- [ ] Dessiner les interfaces manette, clavier et souris
-- [ ] Gérer le multitouch (deux sticks et des boutons à la fois)
-- [ ] Coder les émulateurs et les rapports HID
-- [ ] Coder la matrice de compatibilité et ses messages
-- [ ] Écrire les tests unitaires de ses modules
+- [x] Créer les écrans du parcours et la navigation
+- [x] Dessiner les interfaces manette, clavier et souris
+- [x] Gérer le multitouch (deux sticks et des boutons à la fois)
+- [x] Coder les émulateurs et les rapports HID
+- [x] Coder la matrice de compatibilité et ses messages
+- [x] Écrire les tests unitaires de ses modules
 
 ### ⚙️ Rivaldo
 
@@ -368,14 +370,29 @@ gantt
     J5 Stabilisation et version 1 :j5, after j4, 1w
 ```
 
-| Jalon | Rafael | Rayan | Rivaldo | ✅ Terminé quand |
-|---|---|---|---|---|
-| **J0** (S1-S2) | Dépôt, protocole v1 | Navigation vide | Prototype VIIPER | Une manette virtuelle apparaît sur Windows |
-| **J1** (S3-S5) | Transport UDP | Écrans clavier et souris | Réception et `SendInput` | On écrit dans le Bloc-notes depuis le téléphone, sur un réseau isolé |
-| **J2** (S6-S7) | Appairage, chiffrement Android | Écrans code et erreurs | Appairage, chiffrement C# | Un téléphone non appairé est rejeté |
-| **J3** (S8-S9) | États et reconnexion | Interfaces manettes | Injection des manettes | Les sticks et boutons répondent dans un testeur |
-| **J4** (S10-S11) | RFCOMM, USB | Compatibilité complète | RFCOMM côté PC | Chaque ✅ de la matrice est testé |
-| **J5** (S12) | Revue de sécurité | Finitions | Installation | Version 1.0 étiquetée |
+| Jalon | État | Rafael | Rayan | Rivaldo | ✅ Terminé quand |
+|---|---|---|---|---|---|
+| **J0** (S1-S2) | ✅ Terminé | Dépôt, protocole v1 | Navigation vide | Prototype VIIPER | Une manette virtuelle apparaît sur Windows |
+| **J1** (S3-S5) | ✅ Terminé | Transport UDP | Écrans clavier et souris | Réception et `SendInput` | On écrit dans le Bloc-notes depuis le téléphone, sur un réseau isolé |
+| **J2** (S6-S7) | ✅ Terminé | Appairage, chiffrement Android | Écrans code et erreurs | Appairage, chiffrement C# | Un téléphone non appairé est rejeté |
+| **J3** (S8-S9) | ✅ Terminé | États et reconnexion | Interfaces manettes | Injection des manettes | Les sticks et boutons répondent dans un testeur |
+| **J4** (S10-S11) | 🟡 En cours | RFCOMM, USB | Compatibilité complète | RFCOMM côté PC | Chaque ✅ de la matrice est testé |
+| **J5** (S12) | ⬜ À faire | Revue de sécurité | Finitions | Installation | Version 1.0 étiquetée |
+
+**État au 25/12/2026**
+
+- ✅ **J0** : dépôt, `protocole.md` v1, `securite.md` et vecteurs de test ; navigation ; prototype VIIPER (manette Xbox 360 virtuelle visible sous Windows).
+- ✅ **J1** : transport UDP, écrans clavier et souris, `SendInput` ; saisie réelle dans le Bloc-notes depuis le Pixel 6a sur le hotspot Wi‑Fi.
+- ✅ **J2** : J-PAKE et AES-256-GCM côté Android et C#, écran de code, messages d'erreur ; code erroné refusé, téléphone non appairé rejeté, refus de la permission réseau local géré.
+- ✅ **J3** : états complets, heartbeat, reconnexion ; interfaces Xbox, PS4 et PS5 ; les 16 entrées et les deux sticks répondent côté XInput (Wi‑Fi et USB).
+- 🟡 **J4** : USB et Wi‑Fi validés pour clavier, souris et les trois profils manette (voir la matrice). Bluetooth RFCOMM : PAIR/OPEN/READY atteint, mais le flux reste instable ; la matrice n'est pas encore entièrement testée.
+- ⬜ **J5** : revue de sécurité du protocole et du compagnon faite ; il reste l'installation, les finitions et l'étiquette `v1.0` (aucun tag pour l'instant).
+
+**Reste à faire**
+
+- Stabiliser le flux Bluetooth RFCOMM et tester les manettes en Bluetooth.
+- Préparer l'installation et la règle de pare-feu.
+- Finir les finitions, faire la revue finale et étiqueter la version 1.0.
 
 > 🚧 Aucune utilisation hors réseau de test avant la fin de **J2**.
 
@@ -447,7 +464,7 @@ flowchart LR
 
 ## 🚀 Démarrage
 
-> Le compagnon Windows accepte les sessions RRR v1 en UDP et RFCOMM. L'interopérabilité réelle en Bluetooth atteint OPEN/READY, mais le maintien de la session reste à stabiliser.
+> Le compagnon Windows accepte les sessions RRR v1 en UDP (Wi‑Fi et partage USB) et RFCOMM. Les essais réels Wi‑Fi et USB sont validés ; l'interopérabilité Bluetooth atteint OPEN/READY, mais la stabilité du flux RFCOMM reste en cours.
 
 **Prérequis :** Android Studio, un téléphone Android 9 ou plus, .NET 10 et Windows 10 ou 11. Les manettes nécessitent encore un pilote/backend virtuel qui n'est pas fourni.
 
