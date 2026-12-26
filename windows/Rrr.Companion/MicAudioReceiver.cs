@@ -10,22 +10,40 @@ internal sealed record MicAudioStatus(
     string OutputDeviceName,
     int Port,
     long PacketsReceived,
-    string UserMessage);
+    string UserMessage,
+    long PacketsLost = 0,
+    long OutOfOrderPackets = 0,
+    long Underruns = 0,
+    long Overflows = 0);
 
 /// <summary>
-/// Reçoit le flux audio micro du téléphone en PCM 16 bits mono (16 kHz) sur UDP 45801
+/// Reçoit le flux audio micro du téléphone en PCM 16 bits mono (48 kHz) sur UDP 45801
 /// et l'écrit vers la sortie audio virtuelle VB-CABLE (« CABLE Input ») via WinMM,
 /// afin que Discord et les jeux puissent utiliser le téléphone comme microphone.
+///
+/// Chaque datagramme = 4 octets de numéro de séquence (uint32 little-endian) + 960 octets PCM
+/// (10 ms). Les trames sont mises en file dans un anneau pré-alloué puis écrites vers 6 en-têtes
+/// WAVEHDR en rotation continue, avec 40 ms maintenus dans winmm.dll. Un paquet retardé ou
+/// perdu est ignoré/compté et une trame manquante est comblée par un fondu sortant court ;
+/// en cas de tampon vide, la sortie est remise à zéro en douceur (fondu sortant puis fondu entrant).
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal sealed class MicAudioReceiver : IDisposable
 {
     public const int DefaultPort = 45801;
-    public const int SampleRate = 16_000;
+    public const int SampleRate = 48_000;
     public const ushort Channels = 1;
     public const ushort BitsPerSample = 16;
-    public const int FrameBytes = 640; // 20 ms à 16 kHz mono 16 bits (320 échantillons)
-    private const int BufferCount = 4; // 80 ms max en vol pour rester à faible latence
+    public const int FrameBytes = 960; // 10 ms à 48 kHz mono 16 bits (480 échantillons)
+    public const int HeaderBytes = 4; // numéro de séquence uint32 little-endian
+    public const int PacketBytes = HeaderBytes + FrameBytes; // 964 octets
+    public const int BufferCount = 6; // 6 en-têtes WAVEHDR en rotation continue
+    private const int PrefillFrames = 4; // 40 ms avant le premier envoi winmm
+    private const int TargetInFlight = 4; // 40 ms maintenus dans winmm.dll
+    private const int MaxQueuedFrames = 10; // 100 ms max (file + en vol)
+    private const int QueueCapacityFrames = 16;
+    private const int FadeSamples = 120; // 2,5 ms à 48 kHz
+    private const int SequenceResetTimeoutMs = 500;
     private const int MaxDatagramBytes = 4096;
 
     public const string MissingCableUserMessage =
@@ -34,13 +52,31 @@ internal sealed class MicAudioReceiver : IDisposable
     private readonly UdpClient _udp;
     private readonly Action<string>? _statusReporter;
     private readonly object _audioLock = new();
+    private readonly byte[] _queue = new byte[QueueCapacityFrames * FrameBytes];
 
     private IntPtr _waveOut = IntPtr.Zero;
     private readonly AudioSlot?[] _slots = new AudioSlot?[BufferCount];
-    private int _nextSlot;
+    private int _queueRead;
+    private int _queueWrite;
+    private int _queueCount;
+    private int _inFlight;
+    private bool _playbackStarted;
+    private bool _needsFadeIn;
+    private short _lastSentSample;
+    private short _lastReceivedSample;
+    private bool _hasSequence;
+    private uint _lastSequence;
+    private long _lastPacketTick;
+    private Thread? _writerThread;
+    private volatile bool _writerStop;
+
     private string _deviceName = "Aucun câble audio virtuel";
     private bool _virtualCableDetected;
     private long _packetsReceived;
+    private long _packetsLost;
+    private long _outOfOrderPackets;
+    private long _underruns;
+    private long _overflows;
     private bool _disposed;
 
     public MicAudioReceiver(int port = DefaultPort, Action<string>? statusReporter = null)
@@ -72,7 +108,11 @@ internal sealed class MicAudioReceiver : IDisposable
             OutputDeviceName: _deviceName,
             Port: LocalPort,
             PacketsReceived: Interlocked.Read(ref _packetsReceived),
-            UserMessage: message);
+            UserMessage: message,
+            PacketsLost: Interlocked.Read(ref _packetsLost),
+            OutOfOrderPackets: Interlocked.Read(ref _outOfOrderPackets),
+            Underruns: Interlocked.Read(ref _underruns),
+            Overflows: Interlocked.Read(ref _overflows));
     }
 
     /// <summary>
@@ -93,6 +133,30 @@ internal sealed class MicAudioReceiver : IDisposable
         }
 
         return -1;
+    }
+
+    internal static uint ReadSequence(ReadOnlySpan<byte> datagram) =>
+        (uint)(datagram[0] | (datagram[1] << 8) | (datagram[2] << 16) | (datagram[3] << 24));
+
+    /// <summary>
+    /// Construit une trame de fondu sortant : décroissance linéaire douce depuis [startSample]
+    /// sur 2,5 ms (120 échantillons à 48 kHz), puis silence.
+    /// </summary>
+    internal static void WriteFadeOutFrame(Span<byte> destination, short startSample)
+    {
+        destination.Clear();
+        int totalSamples = destination.Length / 2;
+        int fadeCount = Math.Min(FadeSamples, totalSamples);
+        for (int i = 0; i < fadeCount; i++)
+        {
+            float gain = 1f - ((float)i / fadeCount);
+            short value = (short)Math.Clamp(
+                (int)MathF.Round(startSample * gain, MidpointRounding.AwayFromZero),
+                short.MinValue,
+                short.MaxValue);
+            destination[i * 2] = (byte)(value & 0xff);
+            destination[i * 2 + 1] = (byte)((value >> 8) & 0xff);
+        }
     }
 
     public async Task RunAsync(CancellationToken cancellationToken)
@@ -122,16 +186,92 @@ internal sealed class MicAudioReceiver : IDisposable
             }
 
             int length = result.ReceivedBytes;
-            if (length <= 0 || (length & 1) != 0)
+            if (length == PacketBytes)
             {
-                continue;
+                Interlocked.Increment(ref _packetsReceived);
+                if (_virtualCableDetected)
+                {
+                    HandleSequencedPacket(
+                        ReadSequence(receiveBuffer),
+                        receiveBuffer.AsSpan(HeaderBytes, FrameBytes));
+                }
+            }
+            else if (length == FrameBytes)
+            {
+                // Compatibilité avec une version Android plus ancienne (PCM brut sans en-tête).
+                Interlocked.Increment(ref _packetsReceived);
+                if (_virtualCableDetected)
+                {
+                    lock (_audioLock)
+                    {
+                        if (!_disposed && _waveOut != IntPtr.Zero)
+                        {
+                            _lastReceivedSample = ReadLastSample(receiveBuffer.AsSpan(0, FrameBytes));
+                            EnqueuePayloadLocked(receiveBuffer.AsSpan(0, FrameBytes));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static short ReadLastSample(ReadOnlySpan<byte> pcm)
+    {
+        if (pcm.Length < 2)
+        {
+            return 0;
+        }
+
+        int index = pcm.Length - 2;
+        return (short)(pcm[index] | (pcm[index + 1] << 8));
+    }
+
+    private void HandleSequencedPacket(uint sequence, ReadOnlySpan<byte> payload)
+    {
+        lock (_audioLock)
+        {
+            if (_disposed || _waveOut == IntPtr.Zero)
+            {
+                return;
             }
 
-            Interlocked.Increment(ref _packetsReceived);
-            if (_virtualCableDetected)
+            long now = Environment.TickCount64;
+            if (!_hasSequence || now - _lastPacketTick > SequenceResetTimeoutMs)
             {
-                WritePcm(receiveBuffer.AsSpan(0, length));
+                _hasSequence = true;
+                _lastSequence = sequence;
             }
+            else
+            {
+                int diff = unchecked((int)(sequence - _lastSequence));
+                if (diff <= 0)
+                {
+                    // Paquet retardé, dupliqué ou désordonné : ignoré pour ne pas casser l'onde.
+                    Interlocked.Increment(ref _outOfOrderPackets);
+                    return;
+                }
+
+                if (diff > 1)
+                {
+                    int missing = Math.Min(diff - 1, 1000);
+                    Interlocked.Add(ref _packetsLost, missing);
+                    if (missing <= 2)
+                    {
+                        Span<byte> fade = stackalloc byte[FrameBytes];
+                        for (int m = 0; m < missing; m++)
+                        {
+                            WriteFadeOutFrame(fade, _lastReceivedSample);
+                            EnqueuePayloadLocked(fade);
+                        }
+                    }
+                }
+
+                _lastSequence = sequence;
+            }
+
+            _lastPacketTick = now;
+            _lastReceivedSample = ReadLastSample(payload);
+            EnqueuePayloadLocked(payload);
         }
     }
 
@@ -185,74 +325,244 @@ internal sealed class MicAudioReceiver : IDisposable
             _waveOut = handle;
             for (int i = 0; i < _slots.Length; i++)
             {
-                _slots[i] = new AudioSlot(MaxDatagramBytes);
+                _slots[i] = new AudioSlot(FrameBytes);
             }
 
+            _queueRead = 0;
+            _queueWrite = 0;
+            _queueCount = 0;
+            _inFlight = 0;
+            _playbackStarted = false;
+            _needsFadeIn = false;
+            _lastSentSample = 0;
+            _lastReceivedSample = 0;
+            _hasSequence = false;
+            _lastPacketTick = 0;
+            _writerStop = false;
+            _writerThread = new Thread(WriterLoop)
+            {
+                IsBackground = true,
+                Name = "rrr-mic-winmm",
+            };
+            _writerThread.Start();
             return true;
         }
     }
 
-    private unsafe void WritePcm(ReadOnlySpan<byte> pcm)
+    private void WriterLoop()
     {
-        if (pcm.Length > MaxDatagramBytes)
+        while (!_writerStop)
         {
-            pcm = pcm[..MaxDatagramBytes];
-        }
-
-        lock (_audioLock)
-        {
-            if (_disposed || _waveOut == IntPtr.Zero)
+            Thread.Sleep(4);
+            lock (_audioLock)
             {
-                return;
-            }
-
-            AudioSlot? slot = _slots[_nextSlot];
-            if (slot is null)
-            {
-                return;
-            }
-
-            int headerSize = sizeof(WAVEHDR);
-            WAVEHDR* header = (WAVEHDR*)slot.HeaderPtr;
-            if (slot.Prepared)
-            {
-                if ((header->dwFlags & WHDR_DONE) == 0)
+                if (_writerStop || _disposed || _waveOut == IntPtr.Zero)
                 {
-                    // Tous les tampons sont occupés : on ignore cette trame pour éviter tout retard cumulé.
-                    return;
+                    break;
                 }
 
-                waveOutUnprepareHeader(_waveOut, slot.HeaderPtr, headerSize);
-                slot.Prepared = false;
-            }
-
-            Span<byte> target = new((void*)slot.DataPtr, MaxDatagramBytes);
-            pcm.CopyTo(target);
-            *header = new WAVEHDR
-            {
-                lpData = slot.DataPtr,
-                dwBufferLength = (uint)pcm.Length,
-                dwFlags = 0,
-            };
-
-            if (waveOutPrepareHeader(_waveOut, slot.HeaderPtr, headerSize) == 0)
-            {
-                slot.Prepared = true;
-                if (waveOutWrite(_waveOut, slot.HeaderPtr, headerSize) != 0)
+                try
                 {
-                    waveOutUnprepareHeader(_waveOut, slot.HeaderPtr, headerSize);
-                    slot.Prepared = false;
+                    PumpLocked();
                 }
-                else
+                catch
                 {
-                    _nextSlot = (_nextSlot + 1) % _slots.Length;
                 }
             }
         }
     }
 
+    /// <summary>
+    /// Recharge en continu les en-têtes WAVEHDR (40 ms = 4 trames maintenues dans winmm.dll).
+    /// Appelé sous [_audioLock].
+    /// </summary>
+    private void PumpLocked()
+    {
+        ReapDoneSlotsLocked();
+
+        if (!_playbackStarted)
+        {
+            // Pré-remplissage de 40 ms pour absorber la gigue réseau avant de démarrer.
+            if (_queueCount < PrefillFrames)
+            {
+                return;
+            }
+
+            _playbackStarted = true;
+        }
+
+        if (_inFlight == 0 && _queueCount == 0)
+        {
+            // Tampon vide : underrun -> fondu sortant doux puis remise à zéro progressive.
+            Interlocked.Increment(ref _underruns);
+            _playbackStarted = false;
+            _needsFadeIn = true;
+            WriteFadeOutToDeviceLocked();
+            return;
+        }
+
+        while (_inFlight < TargetInFlight && _queueCount > 0)
+        {
+            if (!DequeueAndWriteLocked())
+            {
+                break;
+            }
+        }
+    }
+
+    private unsafe void ReapDoneSlotsLocked()
+    {
+        int headerSize = sizeof(WAVEHDR);
+        for (int i = 0; i < _slots.Length; i++)
+        {
+            AudioSlot? slot = _slots[i];
+            if (slot is null || !slot.Prepared)
+            {
+                continue;
+            }
+
+            WAVEHDR* header = (WAVEHDR*)slot.HeaderPtr;
+            if ((header->dwFlags & WHDR_DONE) != 0)
+            {
+                waveOutUnprepareHeader(_waveOut, slot.HeaderPtr, headerSize);
+                slot.Prepared = false;
+                if (_inFlight > 0)
+                {
+                    _inFlight--;
+                }
+            }
+        }
+    }
+
+    private unsafe bool DequeueAndWriteLocked()
+    {
+        AudioSlot? slot = FindFreeSlotLocked();
+        if (slot is null)
+        {
+            return false;
+        }
+
+        int offset = _queueRead * FrameBytes;
+        Span<byte> target = new((void*)slot.DataPtr, FrameBytes);
+        _queue.AsSpan(offset, FrameBytes).CopyTo(target);
+        _queueRead = (_queueRead + 1) % QueueCapacityFrames;
+        _queueCount--;
+
+        if (_needsFadeIn)
+        {
+            ApplyFadeIn((short*)slot.DataPtr);
+            _needsFadeIn = false;
+        }
+
+        if (!WriteSlotLocked(slot))
+        {
+            return false;
+        }
+
+        _inFlight++;
+        _lastSentSample = ReadLastSample(target);
+        return true;
+    }
+
+    private unsafe void WriteFadeOutToDeviceLocked()
+    {
+        AudioSlot? slot = FindFreeSlotLocked();
+        if (slot is null)
+        {
+            return;
+        }
+
+        Span<byte> target = new((void*)slot.DataPtr, FrameBytes);
+        WriteFadeOutFrame(target, _lastSentSample);
+        _lastSentSample = 0;
+        if (WriteSlotLocked(slot))
+        {
+            _inFlight++;
+        }
+    }
+
+    private static unsafe void ApplyFadeIn(short* samples)
+    {
+        for (int i = 0; i < FadeSamples; i++)
+        {
+            float gain = (float)i / FadeSamples;
+            samples[i] = (short)(samples[i] * gain);
+        }
+    }
+
+    private AudioSlot? FindFreeSlotLocked()
+    {
+        for (int i = 0; i < _slots.Length; i++)
+        {
+            AudioSlot? slot = _slots[i];
+            if (slot is not null && !slot.Prepared)
+            {
+                return slot;
+            }
+        }
+
+        return null;
+    }
+
+    private bool WriteSlotLocked(AudioSlot slot)
+    {
+        int headerSize = Marshal.SizeOf<WAVEHDR>();
+        unsafe
+        {
+            WAVEHDR* header = (WAVEHDR*)slot.HeaderPtr;
+            *header = new WAVEHDR
+            {
+                lpData = slot.DataPtr,
+                dwBufferLength = FrameBytes,
+                dwFlags = 0,
+            };
+
+            if (waveOutPrepareHeader(_waveOut, slot.HeaderPtr, headerSize) != 0)
+            {
+                return false;
+            }
+
+            slot.Prepared = true;
+            if (waveOutWrite(_waveOut, slot.HeaderPtr, headerSize) != 0)
+            {
+                waveOutUnprepareHeader(_waveOut, slot.HeaderPtr, headerSize);
+                slot.Prepared = false;
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private void EnqueuePayloadLocked(ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length != FrameBytes)
+        {
+            return;
+        }
+
+        if (_queueCount + _inFlight >= MaxQueuedFrames && _queueCount > 0)
+        {
+            // Retard réseau trop élevé : on sacrifie la trame la plus ancienne (rattrapage).
+            _queueRead = (_queueRead + 1) % QueueCapacityFrames;
+            _queueCount--;
+            Interlocked.Increment(ref _overflows);
+        }
+
+        if (_queueCount >= QueueCapacityFrames)
+        {
+            return;
+        }
+
+        int offset = _queueWrite * FrameBytes;
+        payload.CopyTo(_queue.AsSpan(offset, FrameBytes));
+        _queueWrite = (_queueWrite + 1) % QueueCapacityFrames;
+        _queueCount++;
+    }
+
     public unsafe void Dispose()
     {
+        Thread? writer;
         lock (_audioLock)
         {
             if (_disposed)
@@ -262,45 +572,98 @@ internal sealed class MicAudioReceiver : IDisposable
 
             _disposed = true;
             _udp.Dispose();
+            writer = StopWriterLocked();
+            CloseWaveOutLocked();
+        }
 
-            if (_waveOut != IntPtr.Zero)
+        writer?.Join(250);
+    }
+
+    private Thread? StopWriterLocked()
+    {
+        _writerStop = true;
+        Thread? writer = _writerThread;
+        _writerThread = null;
+        return writer;
+    }
+
+    private unsafe void CloseWaveOutLocked()
+    {
+        if (_waveOut == IntPtr.Zero)
+        {
+            return;
+        }
+
+        try
+        {
+            waveOutReset(_waveOut);
+            int headerSize = sizeof(WAVEHDR);
+            for (int i = 0; i < _slots.Length; i++)
             {
-                try
+                AudioSlot? slot = _slots[i];
+                if (slot is null)
                 {
-                    waveOutReset(_waveOut);
-                    int headerSize = sizeof(WAVEHDR);
-                    for (int i = 0; i < _slots.Length; i++)
-                    {
-                        AudioSlot? slot = _slots[i];
-                        if (slot is null)
-                        {
-                            continue;
-                        }
-
-                        if (slot.Prepared)
-                        {
-                            waveOutUnprepareHeader(_waveOut, slot.HeaderPtr, headerSize);
-                            slot.Prepared = false;
-                        }
-
-                        slot.Dispose();
-                        _slots[i] = null;
-                    }
-
-                    waveOutClose(_waveOut);
+                    continue;
                 }
-                catch
+
+                if (slot.Prepared)
                 {
+                    waveOutUnprepareHeader(_waveOut, slot.HeaderPtr, headerSize);
+                    slot.Prepared = false;
                 }
-                finally
-                {
-                    _waveOut = IntPtr.Zero;
-                }
+
+                slot.Dispose();
+                _slots[i] = null;
             }
+
+            waveOutClose(_waveOut);
+        }
+        catch
+        {
+        }
+        finally
+        {
+            _waveOut = IntPtr.Zero;
+            _queueCount = 0;
+            _queueRead = 0;
+            _queueWrite = 0;
+            _inFlight = 0;
+            _playbackStarted = false;
+            _needsFadeIn = false;
         }
     }
 
-    private static string[] EnumerateWaveOutDevices()
+    /// <summary>
+    /// Vrai si un câble audio virtuel VB-CABLE (« CABLE Input ») est déjà installé sur Windows.
+    /// </summary>
+    internal static bool IsVirtualCablePresent() =>
+        SelectVirtualCableDeviceIndex(EnumerateWaveOutDevices()) >= 0;
+
+    /// <summary>
+    /// Relance la détection du câble virtuel et rouvre la sortie audio si le pilote vient d'être installé.
+    /// </summary>
+    public bool RefreshOutputDevice()
+    {
+        Thread? writer;
+        lock (_audioLock)
+        {
+            if (_disposed)
+            {
+                return _virtualCableDetected;
+            }
+
+            writer = StopWriterLocked();
+            CloseWaveOutLocked();
+            _virtualCableDetected = false;
+            _deviceName = "Aucun câble audio virtuel";
+        }
+
+        writer?.Join(250);
+        DetectAndOpenOutputDevice();
+        return _virtualCableDetected;
+    }
+
+    internal static string[] EnumerateWaveOutDevices()
     {
         try
         {

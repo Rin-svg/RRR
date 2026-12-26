@@ -23,7 +23,17 @@ data class RrrHelloAck(
 class RrrHelloClient(
     private val channel: RrrFrameChannel,
     private val secureRandom: SecureRandom = SecureRandom(),
+    /**
+     * Délai d'attente de la réponse HELLO_ACK : reste de 2 s en Wi-Fi/USB, porté à 8 s en
+     * mode Bluetooth, le temps que VIIPER expose la manette sur le PC (voir
+     * [com.rrr.app.connection.bluetooth.BLUETOOTH_SESSION_TIMEOUT_MILLIS]).
+     */
+    private val finalReplyTimeoutMillis: Int = FINAL_REPLY_TIMEOUT_MILLIS,
 ) {
+    init {
+        require(finalReplyTimeoutMillis > 0) { "HELLO reply timeout must be positive" }
+    }
+
     suspend fun begin(
         target: Target,
         pairingId: ByteArray,
@@ -68,7 +78,7 @@ class RrrHelloClient(
             channel.send(hello)
         }
 
-        val finalReply = tryReceive(FINAL_REPLY_TIMEOUT_MILLIS)
+        val finalReply = tryReceive(finalReplyTimeoutMillis)
             ?: throw SocketTimeoutException("RRR companion did not answer HELLO")
         return parseReply(finalReply, encodedHello)
     }

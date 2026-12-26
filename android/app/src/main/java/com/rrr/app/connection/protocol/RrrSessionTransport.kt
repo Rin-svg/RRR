@@ -73,6 +73,13 @@ data class RrrSessionPolicy(
     val peerTimeoutMillis: Long = 3500,
     val reconnectDelaysMillis: List<Long> = listOf(500, 1000, 2000),
     val releaseTimeoutMillis: Long = 250,
+    /**
+     * Keepalive du canal stream (RFCOMM) : un PING n'est envoyé qu'après cette durée sans
+     * aucune trame dans les deux sens. Le jeu envoie déjà des états bien plus souvent, seuls
+     * le repos sont protégés ainsi contre la veille de l'adaptateur Bluetooth (Android ou PC).
+     * La cadence [pingIntervalMillis] reste appliquée telle quelle en Wi-Fi et en USB.
+     */
+    val rfcommIdleKeepaliveMillis: Long = 2_000,
 ) {
     init {
         require(connectionAttemptTimeoutMillis > 0)
@@ -83,7 +90,32 @@ data class RrrSessionPolicy(
         require(peerTimeoutMillis > pingIntervalMillis)
         require(reconnectDelaysMillis.all { it > 0 })
         require(releaseTimeoutMillis > 0)
+        require(rfcommIdleKeepaliveMillis > 0)
     }
+}
+
+/**
+ * Vrai si [input] impose au compagnon de retenir les entrées (appui maintenu, stick dévié,
+ * molette de texte tenue) : c'est ce qui justifie l'état périodique STATE, lequel alimente
+ * le veilleur de libération du compagnon (200 ms sans trame). Un état neutre n'a rien à
+ * retenir — le compagnon relâche de toute façon — et permet au canal RFCOMM de devenir
+ * silencieux, réduit alors au keepalive léger [RrrSessionPolicy.rfcommIdleKeepaliveMillis].
+ */
+internal fun requiresHold(input: InputState): Boolean = when (input) {
+    is GamepadState ->
+        input.buttons != 0 ||
+            input.dpad != 0 ||
+            input.leftX.toInt() != 0 ||
+            input.leftY.toInt() != 0 ||
+            input.rightX.toInt() != 0 ||
+            input.rightY.toInt() != 0 ||
+            input.leftTrigger != 0 ||
+            input.rightTrigger != 0
+    // La souris transporte des deltas : seule la pression des boutons doit être maintenue.
+    is MouseState -> input.buttons != 0
+    is KeyboardState -> input.modifiers != 0 || input.usages.isNotEmpty()
+    // Le texte Unicode est injecté en une fois, sans état à maintenir.
+    is UnicodeTextState -> false
 }
 
 class RrrSessionTransport(
@@ -108,6 +140,13 @@ class RrrSessionTransport(
     private val pendingPings = ConcurrentHashMap<List<Byte>, Long>()
     private val expiredPings = ConcurrentHashMap<List<Byte>, Long>()
     private val lastPongAtMillis = AtomicLong()
+    /** Dernière trame quelconque (envoyée ou reçue, PING de keepalive compris). */
+    private val lastAnyActivityAtMillis = AtomicLong()
+    /**
+     * Dernière preuve réelle de liaison : toute trame reçue et toute trame envoyée sauf les
+     * PING de keepalive, qui n'éprouvent que notre propre écriture, pas la réponse du PC.
+     */
+    private val lastLinkAliveAtMillis = AtomicLong()
     private val gamepadEncodeBuffer = ByteArray(RrrStateCodec.GAMEPAD_PAYLOAD_SIZE)
     private var target: Target? = null
     @Volatile
@@ -380,7 +419,10 @@ class RrrSessionTransport(
     private fun startSessionWorker(session: ActiveSession) {
         pendingPings.clear()
         expiredPings.clear()
-        lastPongAtMillis.set(monotonicMillis())
+        val startedAt = monotonicMillis()
+        lastPongAtMillis.set(startedAt)
+        lastAnyActivityAtMillis.set(startedAt)
+        lastLinkAliveAtMillis.set(startedAt)
         mutableLatencyMs.value = null
         sessionWorker = scope.launch {
             try {
@@ -416,6 +458,9 @@ class RrrSessionTransport(
             }
 
             val plaintext = session.established.cipher.openIfFresh(frame) ?: continue
+            val receivedAt = monotonicMillis()
+            lastAnyActivityAtMillis.set(receivedAt)
+            lastLinkAliveAtMillis.set(receivedAt)
             when (frame.type) {
                 RrrMessageType.PONG -> {
                     if (plaintext.size != PING_TOKEN_SIZE) {
@@ -444,11 +489,25 @@ class RrrSessionTransport(
     }
 
     private suspend fun heartbeatLoop(session: ActiveSession) {
-        var nextPingAt = monotonicMillis() + policy.pingIntervalMillis
+        val streamChannel = !session.established.channel.supportsDatagramRetransmission
+        var nextPingAt = monotonicMillis() + if (streamChannel) {
+            policy.rfcommIdleKeepaliveMillis
+        } else {
+            policy.pingIntervalMillis
+        }
         var nextStateAt = monotonicMillis() + policy.stateIntervalMillis
         while (true) {
             val now = monotonicMillis()
-            if (now - lastPongAtMillis.get() >= policy.peerTimeoutMillis) {
+            // En stream, toute trame réelle (envoyée ou reçue, hors PING de keepalive) prouve
+            // que la liaison vit : les états de jeu évitent ainsi un faux timeout quand les
+            // PONG sont tardifs, tandis qu'un compagnon figé, qui ne répond jamais aux PING
+            // de repos, reste détecté au bout de peerTimeoutMillis.
+            val lastLinkAliveAt = if (streamChannel) {
+                lastLinkAliveAtMillis
+            } else {
+                lastPongAtMillis
+            }
+            if (now - lastLinkAliveAt.get() >= policy.peerTimeoutMillis) {
                 val timeout = SocketTimeoutException("RRR companion heartbeat timed out")
                 try {
                     withTimeout(policy.releaseTimeoutMillis) {
@@ -485,18 +544,33 @@ class RrrSessionTransport(
 
             val afterInput = monotonicMillis()
             if (afterInput >= nextStateAt) {
-                sendState(session, currentInput.get())
+                // En stream, l'état périodique ne sert qu'à maintenir les entrées tenues par le
+                // compagnon : au repos (rien à retenir) il s'arrête, et c'est le keepalive
+                // léger qui reprend la main sans rejouer d'anciens états.
+                if (!streamChannel || session.holdsInput()) {
+                    sendState(session, currentInput.get())
+                }
                 nextStateAt = afterInput + policy.stateIntervalMillis
             }
 
             if (afterInput >= nextPingAt) {
-                val token = ByteArray(PING_TOKEN_SIZE).also(secureRandom::nextBytes)
-                pendingPings[token.toList()] = afterInput
-                expireOldPings(afterInput)
-                session.established.channel.send(
-                    session.established.cipher.seal(RrrMessageType.PING, token),
-                )
-                nextPingAt = afterInput + policy.pingIntervalMillis
+                val idleFor = afterInput - lastAnyActivityAtMillis.get()
+                if (!streamChannel || idleFor >= policy.rfcommIdleKeepaliveMillis) {
+                    val token = ByteArray(PING_TOKEN_SIZE).also(secureRandom::nextBytes)
+                    pendingPings[token.toList()] = afterInput
+                    expireOldPings(afterInput)
+                    session.established.channel.send(
+                        session.established.cipher.seal(RrrMessageType.PING, token),
+                    )
+                    // Le PING de keepalive éveille la liaison mais ne prouve pas que le
+                    // compagnon répond : il retarde le prochain sans rétablir la preuve de vie.
+                    lastAnyActivityAtMillis.set(afterInput)
+                }
+                nextPingAt = if (streamChannel) {
+                    lastAnyActivityAtMillis.get() + policy.rfcommIdleKeepaliveMillis
+                } else {
+                    afterInput + policy.pingIntervalMillis
+                }
             }
         }
     }
@@ -514,6 +588,9 @@ class RrrSessionTransport(
                 payload,
             ),
         )
+        val sentAt = monotonicMillis()
+        lastAnyActivityAtMillis.set(sentAt)
+        lastLinkAliveAtMillis.set(sentAt)
     }
 
     private fun expireOldPings(now: Long) {
@@ -692,30 +769,55 @@ class RrrSessionTransport(
     private class CompanionErrorException(val remoteCode: Int) :
         IOException("RRR companion returned error code 0x${remoteCode.toString(16)}")
 
-    private class ActiveSession(
+    /**
+     * File d'entrée du canal : conflation en tête de file (règle
+     * [RrrInputConflation.coalescible]) et suivi des appuis retenus. Exposée en internal pour
+     * les tests unitaires de conflation RFCOMM.
+     */
+    internal class ActiveSession(
         val established: EstablishedRrrSession,
         val readyFrame: ByteArray,
     ) {
         private val lock = Any()
         private val queue = ArrayDeque<InputState>()
         private val signal = Channel<Unit>(Channel.CONFLATED)
+        /** Canal stream (RFCOMM) : active la fusion des mouvements souris en attente. */
+        private val streamChannel = !established.channel.supportsDatagramRetransmission
+        // Dernier état connu par type : tant qu'un appui est retenu, l'état périodique doit
+        // continuer d'alimenter le veilleur de libération du compagnon (200 ms sans trame).
+        private var gamepadHeld = false
+        private var mouseHeld = false
+        private var keyboardHeld = false
         @Volatile
         private var closed = false
 
         fun enqueueInput(item: InputState) {
             synchronized(lock) {
                 if (closed) return
-                if (queue.isNotEmpty() && item is GamepadState) {
-                    val tail = queue.last()
-                    if (tail is GamepadState && tail.buttons == item.buttons && tail.dpad == item.dpad) {
-                        queue[queue.lastIndex] = item
-                        signal.trySend(Unit)
-                        return
-                    }
+                when (item) {
+                    is GamepadState -> gamepadHeld = requiresHold(item)
+                    is MouseState -> mouseHeld = requiresHold(item)
+                    is KeyboardState -> keyboardHeld = requiresHold(item)
+                    is UnicodeTextState -> Unit
+                }
+                // Conflation en tête de file : seuls les états analogiques récents remplacent
+                // l'état conservé, jamais au-delà — les appuis et les touches restent ordonnés.
+                if (
+                    queue.isNotEmpty() &&
+                    RrrInputConflation.coalescible(queue.last(), item, streamChannel)
+                ) {
+                    queue[queue.lastIndex] = item
+                    signal.trySend(Unit)
+                    return
                 }
                 queue.addLast(item)
             }
             signal.trySend(Unit)
+        }
+
+        /** Vrai si le compagnon doit encore retenir des entrées (appuis ou sticks maintenus). */
+        fun holdsInput(): Boolean = synchronized(lock) {
+            gamepadHeld || mouseHeld || keyboardHeld
         }
 
         fun pollInput(): InputState? = synchronized(lock) {

@@ -1,8 +1,11 @@
 package com.rrr.app.ui.screens
 
 import android.Manifest
+import android.bluetooth.BluetoothAdapter
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -42,9 +45,12 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.rrr.app.compatibility.Device
 import com.rrr.app.compatibility.Mode
+import com.rrr.app.connection.AndroidLocalNetworks
 import com.rrr.app.connection.PcDiscovery
 import com.rrr.app.connection.SavedTargetStore
 import com.rrr.app.connection.Target
+import com.rrr.app.connection.bluetooth.BLUETOOTH_PAIRING_HINT
+import com.rrr.app.connection.bluetooth.enrichBondedTargets
 import com.rrr.app.ui.components.GlowDot
 import com.rrr.app.ui.components.NeonKey
 import com.rrr.app.ui.displayName
@@ -62,6 +68,7 @@ fun TargetSelectScreen(
     device: Device,
     mode: Mode,
     discovery: PcDiscovery,
+    bluetoothDiscovery: PcDiscovery,
     savedTargetStore: SavedTargetStore,
     onBack: () -> Unit,
     onSelect: (Target) -> Unit,
@@ -87,8 +94,32 @@ fun TargetSelectScreen(
         }
     }
 
+    // Permission Bluetooth demandée à la demande (jamais au démarrage) : elle sert uniquement
+    // à lire la liste des appareils appariés au niveau système.
+    val bluetoothPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            scanRequests++
+        } else {
+            scanError = "Autorise le Bluetooth pour lister les PC appariés."
+        }
+    }
+
     fun requestScan() {
-        if (
+        if (mode == Mode.BLUETOOTH) {
+            if (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.BLUETOOTH_CONNECT,
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                bluetoothPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+            } else {
+                scanRequests++
+            }
+        } else if (
             Build.VERSION.SDK_INT >= 37 &&
             ContextCompat.checkSelfPermission(
                 context,
@@ -99,6 +130,21 @@ fun TargetSelectScreen(
         } else {
             scanRequests++
         }
+    }
+
+    // En mode Bluetooth, la liste des appareils appariés est affichée dès l'arrivée sur l'écran :
+    // aucun balayage réseau n'est nécessaire pour proposer le PC déjà apparié.
+    LaunchedEffect(mode) {
+        if (mode == Mode.BLUETOOTH && scanRequests == 0) {
+            requestScan()
+        }
+    }
+
+    // En USB, une adresse hors du sous-réseau rndis0/usb0 vient d'une ancienne connexion Wi-Fi :
+    // on refuse cet endpoint plutôt que de viser une IP injoignable par le câble (« compagnon
+    // introuvable »). Le filtre est relevé à chaque scan, le partage pouvant s'activer après.
+    val usbSubnets = remember(mode, scanRequests, foundTargets) {
+        if (mode == Mode.USB) AndroidLocalNetworks.usbIpv4Subnets() else emptyList()
     }
 
     LaunchedEffect(Unit) {
@@ -115,10 +161,20 @@ fun TargetSelectScreen(
         if (scanRequests == 0) return@LaunchedEffect
         loading = true
         scanError = null
+        // En Bluetooth : appareils appariés uniquement, jamais de découverte IPv4.
+        // En Wi-Fi/USB : sous-réseau rndis0/usb0 relevé au moment du balayage, pour ne garder
+        // que les réponses du PC vues sur le lien USB et jamais l'adresse Wi-Fi d'une session
+        // antérieure.
+        val preferredSubnets =
+            if (mode == Mode.USB) AndroidLocalNetworks.usbIpv4Subnets() else emptyList()
         try {
-            foundTargets = discovery.findTargets()
+            foundTargets = discoveryForMode(mode, discovery, bluetoothDiscovery)
+                .findTargets(preferredSubnets)
         } catch (exception: CancellationException) {
             throw exception
+        } catch (exception: SecurityException) {
+            scanError = "Autorise le Bluetooth (paramètres de l'application) pour lister les PC appariés."
+            foundTargets = emptyList()
         } catch (exception: Exception) {
             scanError = exception.message ?: "La recherche réseau a échoué."
             foundTargets = emptyList()
@@ -127,9 +183,19 @@ fun TargetSelectScreen(
         }
     }
 
+    // En Bluetooth, un PC déjà enregistré est reconnu par son adresse MAC : on reprend son
+    // identité de compagnon pour réutiliser l'appairage mémorisé (code à 6 chiffres évité).
+    val effectiveFoundTargets = remember(foundTargets, savedTargets, mode) {
+        if (mode == Mode.BLUETOOTH) {
+            enrichBondedTargets(foundTargets, savedTargets)
+        } else {
+            foundTargets
+        }
+    }
+
     val displayedTargets = if (showSaved) {
         savedTargets.map { saved ->
-            val current = foundTargets.firstOrNull {
+            val current = effectiveFoundTargets.firstOrNull {
                 !saved.companionId.isNullOrBlank() && it.companionId == saved.companionId
             }
             if (current == null) saved else saved.copy(
@@ -139,7 +205,7 @@ fun TargetSelectScreen(
             )
         }
     } else {
-        foundTargets
+        effectiveFoundTargets
     }
 
     Column(
@@ -159,11 +225,25 @@ fun TargetSelectScreen(
         }
         if (mode == Mode.USB) {
             InfoBox("Le partage de connexion USB doit être actif sur le téléphone et sur le PC.")
+            if (usbSubnets.isEmpty() && !loading) {
+                InfoBox(
+                    "Aucune interface rndis0/usb0 détectée : active le partage de connexion USB " +
+                        "dans les réglages du téléphone, puis relance une recherche.",
+                )
+            }
+        }
+        if (mode == Mode.BLUETOOTH) {
+            InfoBox("Le PC doit être apparié au téléphone dans les paramètres Bluetooth système.")
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             NeonKey(
-                label = if (loading) "Recherche…" else "Scanner le réseau",
+                label = when {
+                    loading && mode == Mode.BLUETOOTH -> "Lecture des appareils…"
+                    loading -> "Recherche…"
+                    mode == Mode.BLUETOOTH -> "Appareils appariés"
+                    else -> "Scanner le réseau"
+                },
                 modifier = Modifier.weight(1f).height(44.dp),
                 fontSize = 12.sp,
                 active = loading,
@@ -196,7 +276,37 @@ fun TargetSelectScreen(
                 modifier = Modifier.padding(vertical = 12.dp),
             ) {
                 CircularProgressIndicator(color = RrrCyan, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                Text("Recherche sur les réseaux locaux…", color = RrrTextDim, fontSize = 13.sp)
+                Text(
+                    text = if (mode == Mode.BLUETOOTH) {
+                        "Lecture des appareils appariés…"
+                    } else {
+                        "Recherche sur les réseaux locaux…"
+                    },
+                    color = RrrTextDim,
+                    fontSize = 13.sp,
+                )
+            }
+
+            // Bluetooth : aucun PC apparié (ou Bluetooth coupé) -> message simple + raccourci
+            // vers les paramètres Bluetooth du téléphone.
+            mode == Mode.BLUETOOTH && displayedTargets.isEmpty() -> Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                HintText(
+                    text = BLUETOOTH_PAIRING_HINT,
+                    modifier = Modifier.padding(vertical = 4.dp),
+                )
+                NeonKey(
+                    label = "Ouvrir les paramètres Bluetooth",
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                    fontSize = 13.sp,
+                    onPress = {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                        }
+                    },
+                )
             }
 
             displayedTargets.isEmpty() && showSaved && savedError != null -> Unit
@@ -214,7 +324,13 @@ fun TargetSelectScreen(
             )
 
             else -> displayedTargets.forEach { target ->
-                val endpoint = targetForMode(target, mode)
+                val resolved = targetForMode(target, mode)
+                // En USB, valable uniquement si l'adresse appartient au sous-réseau rndis0/usb0
+                // courant (cible trouvée ou enregistrée) : une IP Wi-Fi héritée est injoignable.
+                val endpoint = resolved?.takeIf { candidate ->
+                    mode != Mode.USB || usbSubnets.isEmpty() ||
+                        usbSubnets.any { it.contains(candidate.address) }
+                }
                 TargetCard(
                     target = target,
                     endpoint = endpoint?.address,
@@ -268,6 +384,18 @@ internal fun targetForMode(target: Target, mode: Mode): Target? {
     } ?: return null
     return target.copy(address = address)
 }
+
+/**
+ * Choisit la découverte à appeler pour le connecteur actif.
+ *
+ * En mode Bluetooth, seule la découverte d'appareils appariés est utilisée : la découverte
+ * UDP/IPv4 n'est jamais appelée (et ne peut donc pas échouer sur « aucune interface IPv4 »).
+ */
+internal fun discoveryForMode(
+    mode: Mode,
+    network: PcDiscovery,
+    bluetooth: PcDiscovery,
+): PcDiscovery = if (mode == Mode.BLUETOOTH) bluetooth else network
 
 @Composable
 private fun TargetCard(target: Target, endpoint: String?, onClick: () -> Unit) {

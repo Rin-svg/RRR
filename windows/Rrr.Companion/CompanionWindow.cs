@@ -29,6 +29,7 @@ internal sealed class CompanionWindow : Form
 
     // ── En-tête ──────────────────────────────────────────────────────────────
     private readonly StatusPill _headerStatusPill = new();
+    private readonly Label _headerNoticeLabel = new();
 
     // ── Carte centrale ───────────────────────────────────────────────────────
     private readonly RoundedCardPanel _centralCard;
@@ -51,6 +52,7 @@ internal sealed class CompanionWindow : Form
     private readonly Label _connectedTitleLabel = new();
     private readonly Label _connectedModeLabel = new();
     private readonly Label _connectedMicLabel = new();
+    private readonly CheckBox _gameBarCheckBox = new();
     private readonly RoundedButton _disconnectButton = new();
     private readonly RoundedButton _forgetButton = new();
 
@@ -70,7 +72,10 @@ internal sealed class CompanionWindow : Form
     private Func<byte[], Task>? _forgetDeviceAction;
     private Func<GamepadDiagnostics>? _gamepadDiagnosticsProvider;
     private Func<MicAudioStatus>? _micStatusProvider;
+    private Func<GameAudioLoopbackStatus>? _gameAudioStatusProvider;
+    private Action<bool>? _gameBarOptionChanged;
     private string _lastTechSummary = string.Empty;
+    private long _lastTechSummaryTick;
 
     private bool _listeningRequested;
     private bool _detailsExpanded;
@@ -80,6 +85,7 @@ internal sealed class CompanionWindow : Form
     private bool _firewallBlocked;
     private string? _noticeMessage;
     private string _firewallSummary = $"Port UDP d'écoute : 0.0.0.0:{NetworkEnvironment.UdpPort}";
+    private string _rfcommStatus = "démarrage du serveur Bluetooth…";
     private DeviceConnectionInfo? _connectedDevice;
     private string? _lastCode;
     private bool _closed;
@@ -123,11 +129,12 @@ internal sealed class CompanionWindow : Form
             AutoSize = true,
             BackColor = BgDark,
             ColumnCount = 2,
-            RowCount = 1,
+            RowCount = 2,
             Margin = new Padding(0, 0, 0, 16),
         };
         headerPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
         headerPanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        headerPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         headerPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
         Label titleLabel = new()
@@ -144,8 +151,18 @@ internal sealed class CompanionWindow : Form
         _headerStatusPill.Margin = new Padding(12, 0, 0, 0);
         _headerStatusPill.SetState("Prêt", AccentCyan);
 
+        _headerNoticeLabel.AutoSize = true;
+        _headerNoticeLabel.ForeColor = AccentCyan;
+        _headerNoticeLabel.Font = new Font("Segoe UI", 9.5F);
+        _headerNoticeLabel.TextAlign = ContentAlignment.MiddleLeft;
+        _headerNoticeLabel.Anchor = AnchorStyles.Left;
+        _headerNoticeLabel.Margin = new Padding(0, 10, 0, 0);
+        _headerNoticeLabel.Visible = false;
+
         headerPanel.Controls.Add(titleLabel, 0, 0);
         headerPanel.Controls.Add(_headerStatusPill, 1, 0);
+        headerPanel.Controls.Add(_headerNoticeLabel, 0, 1);
+        headerPanel.SetColumnSpan(_headerNoticeLabel, 2);
 
         // ── Bloc 2 : Carte centrale d'action ────────────────────────────────
         _centralCard = new RoundedCardPanel
@@ -309,11 +326,20 @@ internal sealed class CompanionWindow : Form
 
     public void ConfigureDiagnostics(
         Func<GamepadDiagnostics> gamepadDiagnosticsProvider,
-        Func<MicAudioStatus> micStatusProvider)
+        Func<MicAudioStatus> micStatusProvider,
+        Func<GameAudioLoopbackStatus>? gameAudioStatusProvider = null,
+        Action<bool>? gameBarOptionChanged = null,
+        bool gameBarEnabledByDefault = true)
     {
         _gamepadDiagnosticsProvider = gamepadDiagnosticsProvider;
         _micStatusProvider = micStatusProvider;
-        RunOnUi(UpdateTechnicalSummary);
+        _gameAudioStatusProvider = gameAudioStatusProvider;
+        _gameBarOptionChanged = gameBarOptionChanged;
+        RunOnUi(() =>
+        {
+            _gameBarCheckBox.Checked = gameBarEnabledByDefault;
+            UpdateTechnicalSummary();
+        });
     }
 
     public void UpdateTransportAvailability(TransportAvailability availability)
@@ -324,6 +350,19 @@ internal sealed class CompanionWindow : Form
             _usbAvailable = availability.UsbAvailable;
             _bluetoothAvailable = availability.BluetoothAvailable;
             RefreshTransportPills();
+        });
+    }
+
+    /// <summary>
+    /// Publie l'état du serveur RFCOMM (écoute automatique dès le lancement, arrêt, motif) pour
+    /// l'afficher dans « Détails techniques ».
+    /// </summary>
+    public void UpdateRfcommStatus(string status)
+    {
+        RunOnUi(() =>
+        {
+            _rfcommStatus = status;
+            UpdateTechnicalSummary();
         });
     }
 
@@ -344,6 +383,8 @@ internal sealed class CompanionWindow : Form
         RunOnUi(() =>
         {
             _noticeMessage = message;
+            _headerNoticeLabel.Text = message;
+            _headerNoticeLabel.Visible = true;
             ApplyIdleBanner();
         });
     }
@@ -353,6 +394,8 @@ internal sealed class CompanionWindow : Form
         RunOnUi(() =>
         {
             _noticeMessage = null;
+            _headerNoticeLabel.Text = string.Empty;
+            _headerNoticeLabel.Visible = false;
             ApplyIdleBanner();
         });
     }
@@ -487,6 +530,7 @@ internal sealed class CompanionWindow : Form
         _idleWarningLabel.MaximumSize = new Size(560, 0);
         _idleWarningLabel.Anchor = AnchorStyles.None;
         _idleWarningLabel.Margin = new Padding(0, 14, 0, 0);
+        _idleWarningLabel.MaximumSize = new Size(560, 0);
         _idleWarningLabel.Visible = false;
 
         layout.Controls.Add(instruction, 0, 1);
@@ -593,6 +637,7 @@ internal sealed class CompanionWindow : Form
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 50F));
 
         _connectedTitleLabel.Text = "Téléphone connecté";
@@ -630,8 +675,18 @@ internal sealed class CompanionWindow : Form
         _connectedMicLabel.AutoSize = true;
         _connectedMicLabel.MaximumSize = new Size(560, 0);
         _connectedMicLabel.Anchor = AnchorStyles.None;
-        _connectedMicLabel.Margin = new Padding(0, 0, 0, 14);
+        _connectedMicLabel.Margin = new Padding(0, 0, 0, 8);
         _connectedMicLabel.Visible = false;
+
+        _gameBarCheckBox.Text = "Ouvrir la Xbox Game Bar avec le bouton Xbox / PS (Win + G)";
+        _gameBarCheckBox.AutoSize = true;
+        _gameBarCheckBox.Checked = true;
+        _gameBarCheckBox.ForeColor = TextSecondary;
+        _gameBarCheckBox.BackColor = CardBg;
+        _gameBarCheckBox.Font = new Font("Segoe UI", 9F);
+        _gameBarCheckBox.Anchor = AnchorStyles.None;
+        _gameBarCheckBox.Margin = new Padding(0, 0, 0, 12);
+        _gameBarCheckBox.CheckedChanged += (_, _) => _gameBarOptionChanged?.Invoke(_gameBarCheckBox.Checked);
 
         FlowLayoutPanel actions = new()
         {
@@ -662,7 +717,8 @@ internal sealed class CompanionWindow : Form
         layout.Controls.Add(_connectedModeLabel, 0, 2);
         layout.Controls.Add(savedLabel, 0, 3);
         layout.Controls.Add(_connectedMicLabel, 0, 4);
-        layout.Controls.Add(actions, 0, 5);
+        layout.Controls.Add(_gameBarCheckBox, 0, 5);
+        layout.Controls.Add(actions, 0, 6);
         _connectedView.Controls.Add(layout);
     }
 
@@ -757,8 +813,9 @@ internal sealed class CompanionWindow : Form
         }
 
         RefreshTransportPills();
-        if (_detailsExpanded)
+        if (_detailsExpanded && Environment.TickCount64 - _lastTechSummaryTick >= 500)
         {
+            _lastTechSummaryTick = Environment.TickCount64;
             UpdateTechnicalSummary();
         }
 
@@ -923,7 +980,9 @@ internal sealed class CompanionWindow : Form
     private string BuildTechnicalSummary()
     {
         int micPort = _micStatusProvider?.Invoke().Port ?? MicAudioReceiver.DefaultPort;
-        string header = $"UDP : 0.0.0.0:{NetworkEnvironment.UdpPort}  •  Micro UDP : 0.0.0.0:{micPort}  •  RFCOMM : {RfcommUuid}";
+        int gameAudioPort = _gameAudioStatusProvider?.Invoke().Port ?? GameAudioLoopbackSender.DefaultPort;
+        string header = $"UDP : 0.0.0.0:{NetworkEnvironment.UdpPort}  •  Micro : {micPort}  •  Son jeu : {gameAudioPort}";
+        string rfcommLine = $"RFCOMM : {RfcommUuid}  •  {_rfcommStatus}";
         string gamepadLine = "Manette : inactive";
         if (_gamepadDiagnosticsProvider is not null)
         {
@@ -938,10 +997,25 @@ internal sealed class CompanionWindow : Form
         if (_micStatusProvider is not null)
         {
             MicAudioStatus m = _micStatusProvider();
-            micLine = $"Micro : {m.OutputDeviceName} • paquets audio : {m.PacketsReceived}";
+            micLine = $"Micro tél → PC : {m.OutputDeviceName} • reçus : {m.PacketsReceived} • perdus/hors-ordre : {m.PacketsLost + m.OutOfOrderPackets} • underruns : {m.Underruns} • rattrapages : {m.Overflows}";
         }
 
-        return $"{header}{Environment.NewLine}{_firewallSummary}{Environment.NewLine}{gamepadLine}{Environment.NewLine}{micLine}";
+        string gameAudioLine = "Son jeu PC → tél : en veille";
+        if (_gameAudioStatusProvider is not null)
+        {
+            GameAudioLoopbackStatus a = _gameAudioStatusProvider();
+            gameAudioLine = $"Son jeu PC → tél : {a.StatusMessage} • envoyés : {a.PacketsSent} • reçus : {a.PacketsReceived} • perdus/hors-ordre : {a.PacketsLost} • underruns : {a.Underruns} • rattrapages : {a.Overflows}";
+        }
+
+        string summary =
+            $"{header}{Environment.NewLine}{rfcommLine}{Environment.NewLine}{_firewallSummary}{Environment.NewLine}{gamepadLine}{Environment.NewLine}{micLine}  |  {gameAudioLine}";
+        string replyPath = NetworkEnvironment.ReplyPathWarning;
+        if (!string.IsNullOrEmpty(replyPath))
+        {
+            summary += Environment.NewLine + replyPath;
+        }
+
+        return summary;
     }
 
     private static string FormatSpacedCode(string code) =>

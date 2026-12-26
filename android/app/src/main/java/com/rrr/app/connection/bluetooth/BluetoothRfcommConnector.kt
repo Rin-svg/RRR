@@ -10,10 +10,12 @@ import android.os.Build
 import com.rrr.app.connection.Target
 import com.rrr.app.connection.protocol.RfcommStreamChannel
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeout
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
 class BluetoothRfcommConnector(
     context: Context,
@@ -36,11 +38,16 @@ class BluetoothRfcommConnector(
         if (!adapter.isEnabled) {
             throw IOException("Bluetooth is disabled")
         }
+        // Libération immédiate du canal précédent : quand on passe du clavier/souris à la
+        // manette, l'ancien socket RFCOMM est fermé explicitement (close()) avant d'en ouvrir
+        // un nouveau vers le même PC, puis on laisse un court répit au lien pour se libérer.
+        releasePreviousSocket()
         val remote = adapter.getRemoteDevice(target.address)
         val socket = remote.createRfcommSocketToServiceRecord(serviceUuid)
         var channelOwnsSocket = false
         try {
             connectSocket(socket)
+            previousSocket.set(socket)
             val channel = RfcommStreamChannel(
                 input = socket.inputStream,
                 output = socket.outputStream,
@@ -50,9 +57,19 @@ class BluetoothRfcommConnector(
             return channel
         } finally {
             if (!channelOwnsSocket) {
-                socket.close()
+                runCatching { socket.close() }
             }
         }
+    }
+
+    private suspend fun releasePreviousSocket() {
+        val previous = previousSocket.getAndSet(null) ?: return
+        // Fermeture explicite de l'ancien socket (close() est idempotent)…
+        runCatching { previous.close() }
+        // …puis un répit de 150 à 250 ms si une fermeture vient d'avoir lieu, le temps que le
+        // canal RFCOMM soit réellement libéré avant la reconnexion (le serveur Windows ferme
+        // de son côté l'ancienne session dès que la nouvelle arrive).
+        delay(RFCOMM_RECONNECT_GRACE_MILLIS)
     }
 
     private suspend fun connectSocket(socket: BluetoothSocket) {
@@ -91,8 +108,20 @@ class BluetoothRfcommConnector(
     }
 
     companion object {
-        val RRR_RFCOMM_SERVICE_UUID: UUID =
-            UUID.fromString("29bfd374-9d37-44da-958b-1d2f9bd5b7ea")
+        /** UUID RFCOMM partagé avec RRR Compagnon (voir [RrrRfcomm.SERVICE_UUID]). */
+        val RRR_RFCOMM_SERVICE_UUID: UUID = RrrRfcomm.SERVICE_UUID
         private const val DEFAULT_TIMEOUT_MILLIS = 15_000L
+
+        /**
+         * Dernier socket RFCOMM ouvert par l'application : fermé explicitement avant toute
+         * reconnexion pour ne jamais garder deux canaux ouverts vers le même PC.
+         */
+        private val previousSocket = AtomicReference<BluetoothSocket?>(null)
+
+        /**
+         * Répit (150 à 250 ms) laissé au lien après la fermeture d'un socket RFCOMM
+         * précédent, le temps que le canal soit réellement libéré des deux côtés.
+         */
+        const val RFCOMM_RECONNECT_GRACE_MILLIS = 200L
     }
 }

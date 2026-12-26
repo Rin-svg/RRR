@@ -34,9 +34,9 @@ fun buildXboxHitZones(viewport: GamepadViewport): List<HitZone> {
     val dpadCenter = Offset(292f - lw * 0.45f, 378f)
     val rightStickCenter = Offset(708f + rw * 0.45f, 378f)
 
-    val faceCenter = Offset(832f + rw * 0.85f, 232f)
-    val faceOrbit = 58f
-    val faceR = 36f
+    val faceCenter = Offset(842f + rw * 0.85f, 248f)
+    val faceOrbit = 72f
+    val faceR = 45f // ~65 dp zone tactile, espacement confortable pour combos / jeux de combat
 
     val dockTop = 492f
     val dockBottom = 540f
@@ -68,6 +68,7 @@ fun buildXboxHitZones(viewport: GamepadViewport): List<HitZone> {
         HitZone.Button(GamepadButton.BACK, Offset(434f, 214f), 26f, priority = 15),
         HitZone.Button(GamepadButton.START, Offset(566f, 214f), 26f, priority = 15),
         HitZone.RectButton(GamepadButton.SHARE, Rect(450f, 248f, 550f, 286f), priority = 15),
+        HitZone.ToggleGameAudio(Offset(500f, 312f), 22f, priority = 18),
 
         // Bottom dock actions
         HitZone.OpenKeyboard(Rect(228f, dockTop, 636f, dockBottom), priority = 25),
@@ -215,7 +216,13 @@ fun DrawScope.drawXboxGamepad(
         letterSpacingUnits = 0.6f,
     )
 
-    // 5. Lower-center telemetry capsule pill
+    // 5. Lower-center telemetry capsule pill + audio jeu PC toggle
+    drawGameAudioToggleButton(
+        center = Offset(500f, 312f),
+        radius = 18f,
+        active = state.gameAudioActive,
+        accent = GamepadPalette.XboxTeal,
+    )
     val midPill = Rect(392f, 340f, 608f, 376f)
     drawRoundRect(
         brush = Brush.verticalGradient(listOf(Color(0xFF181D1F), Color(0xFF101415))),
@@ -289,10 +296,10 @@ fun DrawScope.drawXboxGamepad(
         density = density,
     )
 
-    // 10. ABXY Neon Action Buttons (upper-right)
-    val faceCenter = Offset(832f + rw * 0.85f, 232f)
-    val orbit = 58f
-    val faceR = 31f
+    // 10. ABXY Neon Action Buttons (upper-right) — agrandis pour le pouce / jeux de combat
+    val faceCenter = Offset(842f + rw * 0.85f, 248f)
+    val orbit = 72f
+    val faceR = 42f
     val faceList = listOf(
         Triple(GamepadButton.Y, Offset(faceCenter.x, faceCenter.y - orbit), "Y" to GamepadPalette.XboxY),
         Triple(GamepadButton.X, Offset(faceCenter.x - orbit, faceCenter.y), "X" to GamepadPalette.XboxX),

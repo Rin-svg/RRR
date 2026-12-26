@@ -44,14 +44,16 @@
 
 | Périphérique | 🔵 Bluetooth | 📶 Wi-Fi (UDP) | 🔌 USB (partage de connexion) |
 |---|:---:|:---:|:---:|
-| ⌨️ Clavier | ⚠️ RFCOMM (en cours) | ✅ | ✅ |
-| 🖱️ Souris | ⚠️ RFCOMM (en cours) | ✅ | ✅ |
-| 🎮 Xbox | ⚠️ RFCOMM (en cours) | ✅ | ✅ |
-| 🎮 PS4 | ⚠️ RFCOMM (en cours) | ✅ | ✅ |
-| 🎮 PS5 | ⚠️ RFCOMM (en cours) | ✅ | ✅ |
+| ⌨️ Clavier | 🟡 RFCOMM | ✅ | ✅ |
+| 🖱️ Souris | 🟡 RFCOMM | ✅ | ✅ |
+| 🎮 Xbox | 🟡 RFCOMM | ✅ | ✅ |
+| 🎮 PS4 | 🟡 RFCOMM | ✅ | ✅ |
+| 🎮 PS5 | 🟡 RFCOMM | ✅ | ✅ |
 | 🎮 PS3 | ❌ | ❌ | ❌ |
 
-> **Essais matériels (Pixel 6a ↔ PC Windows, 25/12/2026) :** en Wi‑Fi (hotspot du Pixel) et en USB (partage de connexion NCM), les sessions sécurisées HELLO/PAIR/OPEN/READY aboutissent pour clavier/souris et pour les profils Xbox, PS4 et PS5. Le clavier écrit réellement dans Notepad, la souris déplace le curseur et le clic change la fenêtre active. Pour les manettes, les 16 entrées (A/B/X/Y, croix, LB/RB, LT/RT analogiques, Back, Start, L3, R3) et les deux sticks analogiques atteignent la manette XInput virtuelle VIIPER. Sur coupure brutale de l'app, les entrées sont relâchées côté PC en moins de 250 ms (clavier 95 ms en USB et 152 ms en Wi‑Fi, clic souris 119 ms en USB, manette 216 ms en USB). Après un arrêt de l'app ou du compagnon, la reconnexion crée une nouvelle session et les entrées reprennent. Les appareils enregistrés persistent après redémarrage et leur adresse se met à jour après un scan réseau ; le scan détecte aussi le compagnon en partage USB. Pour les manettes, rien n'est envoyé au PC si le pilote virtuel VIIPER n'est pas lancé (`DRIVER_MISSING`). En Bluetooth RFCOMM, PAIR/OPEN/READY aboutissent mais le flux réel reste instable : cette colonne est en cours de stabilisation par un autre membre. Le bouton Guide est visible sur le téléphone mais n'est pas exposé par XInput ; les boutons Touchpad et Mute n'ont pas d'équivalent XInput. Coupures réelles rejouées en bloquant temporairement l'UDP 45800 côté PC : 2,1 s de perte → session maintenue sans reconnexion (entrée relâchée puis réappliquée) ; 5,7 s de perte → timeout heartbeat puis reconnexion automatique réussie au premier essai. Le refus de `ACCESS_LOCAL_NETWORK` affiche le message du scan puis l'écran « Connexion impossible » ; sur Android 17, la permission est accordée sans boîte de dialogue si une autre permission du groupe « Appareils à proximité » (Bluetooth) est déjà accordée. Si l'app passe en arrière-plan pendant une session, Android 17 bloque les envois réseau local (`EPERM`) : le transport termine en erreur et il faut se reconnecter.
+> 🟡 **Bluetooth RFCOMM** : le flux est **stabilisé côté logiciel** (conflation des trames, veille 2 s, reconnexion transparente, audio honnête) et couvert par les tests unitaires des deux côtés — voir [ce qui a été fait](#-bluetooth-rfcomm--ce-qui-a-été-fait-26122026). Reste la validation sur appareil réel.
+
+> **Essais matériels (Pixel 6a ↔ PC Windows, 25/12/2026) :** en Wi‑Fi (hotspot du Pixel) et en USB (partage de connexion NCM), les sessions sécurisées HELLO/PAIR/OPEN/READY aboutissent pour clavier/souris et pour les profils Xbox, PS4 et PS5. Le clavier écrit réellement dans Notepad, la souris déplace le curseur et le clic change la fenêtre active. Pour les manettes, les 16 entrées (A/B/X/Y, croix, LB/RB, LT/RT analogiques, Back, Start, L3, R3) et les deux sticks analogiques atteignent la manette XInput virtuelle VIIPER. Sur coupure brutale de l'app, les entrées sont relâchées côté PC en moins de 250 ms (clavier 95 ms en USB et 152 ms en Wi‑Fi, clic souris 119 ms en USB, manette 216 ms en USB). Après un arrêt de l'app ou du compagnon, la reconnexion crée une nouvelle session et les entrées reprennent. Les appareils enregistrés persistent après redémarrage et leur adresse se met à jour après un scan réseau ; le scan détecte aussi le compagnon en partage USB. Pour les manettes, rien n'est envoyé au PC si le pilote virtuel VIIPER n'est pas lancé (`DRIVER_MISSING`). En Bluetooth RFCOMM, PAIR/OPEN/READY aboutissent ; le flux a été stabilisé côté logiciel (conflation des trames avant écriture, keepalive de veille après 2 s, reconnexion transparente, message audio dédié) et reste à valider sur appareil réel. Le bouton Guide est visible sur le téléphone mais n'est pas exposé par XInput ; les boutons Touchpad et Mute n'ont pas d'équivalent XInput. Coupures réelles rejouées en bloquant temporairement l'UDP 45800 côté PC : 2,1 s de perte → session maintenue sans reconnexion (entrée relâchée puis réappliquée) ; 5,7 s de perte → timeout heartbeat puis reconnexion automatique réussie au premier essai. Le refus de `ACCESS_LOCAL_NETWORK` affiche le message du scan puis l'écran « Connexion impossible » ; sur Android 17, la permission est accordée sans boîte de dialogue si une autre permission du groupe « Appareils à proximité » (Bluetooth) est déjà accordée. Si l'app passe en arrière-plan pendant une session, Android 17 bloque les envois réseau local (`EPERM`) : le transport termine en erreur et il faut se reconnecter.
 
 - **Bluetooth RFCOMM, Wi-Fi, USB** : session RRR sécurisée ; le compagnon est obligatoire.
 - **Cible** : PC Windows uniquement.
@@ -238,8 +240,8 @@ L'en-tête est authentifié (données associées AES-GCM). Les messages `HELLO`,
 - On envoie l'état complet : un paquet perdu est corrigé par le suivant.
 - La souris envoie des **positions cumulées** : le mouvement perdu est rattrapé.
 - Un paquet plus ancien que le dernier reçu est ignoré.
-- L'état est renvoyé au moins toutes les 50 ms.
-- Après **250 ms** de silence, le compagnon **relâche tous les contrôles**. Une session authentifiée peut reprendre si le transport récupère ; elle est détruite après 10 s sans message valide.
+- L'état est renvoyé au moins toutes les 50 ms ; sur RFCOMM, l'état périodique ne tourne qu'en tant que des entrées sont maintenues (appui, stick, touche) — au repos, le canal se tait et un **PING de veille** part après **2 s** sans aucune trame, sans jamais rejouer un ancien état.
+- Après **250 ms** de silence, le compagnon **relâche tous les contrôles**. Une session authentifiée peut reprendre si le transport récupère ; elle est détruite après 10 s sans message valide. Sur RFCOMM, les états envoyés pendant un appui nourrissent ce veilleur, et un compagnon figé (jamais de réponse aux PING de veille) reste détecté au délai de timeout des pairs (3,5 s).
 - En RFCOMM (flux continu), chaque message est précédé de sa longueur sur 2 octets. La taille maximale d'un message est de 1 200 octets.
 
 ---
@@ -379,18 +381,41 @@ gantt
 | **J4** (S10-S11) | 🟡 En cours | RFCOMM, USB | Compatibilité complète | RFCOMM côté PC | Chaque ✅ de la matrice est testé |
 | **J5** (S12) | ⬜ À faire | Revue de sécurité | Finitions | Installation | Version 1.0 étiquetée |
 
-**État au 25/12/2026**
+**État au 26/12/2026**
 
 - ✅ **J0** : dépôt, `protocole.md` v1, `securite.md` et vecteurs de test ; navigation ; prototype VIIPER (manette Xbox 360 virtuelle visible sous Windows).
 - ✅ **J1** : transport UDP, écrans clavier et souris, `SendInput` ; saisie réelle dans le Bloc-notes depuis le Pixel 6a sur le hotspot Wi‑Fi.
 - ✅ **J2** : J-PAKE et AES-256-GCM côté Android et C#, écran de code, messages d'erreur ; code erroné refusé, téléphone non appairé rejeté, refus de la permission réseau local géré.
 - ✅ **J3** : états complets, heartbeat, reconnexion ; interfaces Xbox, PS4 et PS5 ; les 16 entrées et les deux sticks répondent côté XInput (Wi‑Fi et USB).
-- 🟡 **J4** : USB et Wi‑Fi validés pour clavier, souris et les trois profils manette (voir la matrice). Bluetooth RFCOMM : PAIR/OPEN/READY atteint, mais le flux reste instable ; la matrice n'est pas encore entièrement testée.
+- 🟡 **J4** : USB et Wi‑Fi validés pour clavier, souris et les trois profils manette (voir la matrice). Bluetooth RFCOMM : poignée de main **et flux stabilisés côté logiciel** (voir ci-dessous), livrés par la PR [#11](https://github.com/Rin-svg/RRR/pull/11) ; il reste la validation sur appareil réel, manettes en Bluetooth comprises. La matrice n'est pas encore entièrement testée.
 - ⬜ **J5** : revue de sécurité du protocole et du compagnon faite ; il reste l'installation, les finitions et l'étiquette `v1.0` (aucun tag pour l'instant).
+
+### ✅ Bluetooth RFCOMM : ce qui a été fait (26/12/2026)
+
+**Côté Android**
+
+- **Découverte et poignée de main** : la découverte IPv4 est désactivée en Bluetooth, l'état **RFCOMM** est affiché à côté de chaque cible, le canal est libéré immédiatement avant toute reconnexion, les délais HELLO/OPEN sont portés à **8 000 ms** (le temps que VIIPER expose la manette côté PC) et le message de délai dépassé est dédié : « Délai dépassé en Bluetooth : vérifiez que RRR Compagnon est ouvert sur le PC puis réessayez. ».
+- **Conflation des trames** : avant d'écrire sur le flux RFCOMM, les états analogiques en attente **fusionnent vers le plus récent** (`RrrInputConflation`) — plus de retard rejoué après une micro-coupure radio — en conservant l'ordre strict des appuis/relâchements de boutons et des touches clavier ; la souris n'est fusionnée que sur le canal stream, le UDP reste strictement inchangé.
+- **Reconnexion et veille** : une perte brève du socket RFCOMM déclenche une reconnexion automatique transparente avant l'erreur (répit 200 ms, délais existants) ; au repos, un **PING léger part après 2 s** sans aucune trame (anti-veille Android/adaptateur Windows) et l'état périodique de 50 ms ne tourne que tant qu'un appui, un stick ou une touche est maintenu — les deux veilleurs (libération 250 ms côté PC, timeout 3,5 s) restent nourris pendant le jeu, et un compagnon figé reste détecté au repos.
+- **Audio honnête** : en Bluetooth, les sockets UDP 45801/45802 ne sont pas lancés dans le vide — le clic micro/jeu affiche « **Audio disponible en Wi-Fi ou USB uniquement** » (notice éphémère), tandis que le bit **MUTE** de la manette continue d'être envoyé par le canal de commande.
+
+**Côté compagnon Windows**
+
+- **Conflation des rafales RFCOMM** : les trames reçues sont vidées en rafale sous un seul verrou (`ProcessStreamFrameBurstAsync`) ; quand plusieurs états analogiques s'accumulent pendant une micro-coupure radio, le **plus récent est appliqué directement** à l'injecteur (`RrrStateCoalescer`) au lieu de rejouer un vieux retard, en préservant chaque transition discrète de bouton ou de touche. Les trames hors de ce périmètre et tout le chemin UDP suivent l'ancien traitement, inchangé.
+
+**Tests — tout est vert**
+
+| Commande | Résultat |
+|---|---|
+| `dotnet test` | **91/91** (dont `RrrStateCoalescerTests`) |
+| `dotnet build -c Release` | **0 erreur / 0 avertissement** |
+| `./gradlew :app:testDebugUnitTest` | **153/153** (dont conflation, veille RFCOMM, message audio Bluetooth) |
+
+> 🔬 **Reste à valider sur appareil** : le débogage USB doit être accepté sur le téléphone (`adb` non autorisé pour l'instant), puis essais manettes en Bluetooth et tenue du flux sur coupure radio réelle.
 
 **Reste à faire**
 
-- Stabiliser le flux Bluetooth RFCOMM et tester les manettes en Bluetooth.
+- Valider le flux Bluetooth RFCOMM sur appareil réel (clavier, souris et manettes) une fois le débogage USB accepté sur le téléphone.
 - Préparer l'installation et la règle de pare-feu.
 - Finir les finitions, faire la revue finale et étiqueter la version 1.0.
 
@@ -464,7 +489,7 @@ flowchart LR
 
 ## 🚀 Démarrage
 
-> Le compagnon Windows accepte les sessions RRR v1 en UDP (Wi‑Fi et partage USB) et RFCOMM. Les essais réels Wi‑Fi et USB sont validés ; l'interopérabilité Bluetooth atteint OPEN/READY, mais la stabilité du flux RFCOMM reste en cours.
+> Le compagnon Windows accepte les sessions RRR v1 en UDP (Wi‑Fi et partage USB) et RFCOMM. Les essais réels Wi‑Fi et USB sont validés ; le flux Bluetooth RFCOMM est stabilisé côté logiciel (conflation des trames, veille 2 s, reconnexion transparente) et reste à valider sur appareil réel.
 
 **Prérequis :** Android Studio, un téléphone Android 9 ou plus, .NET 10 et Windows 10 ou 11. Les manettes nécessitent encore un pilote/backend virtuel qui n'est pas fourni.
 

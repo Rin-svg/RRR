@@ -42,6 +42,7 @@ import com.rrr.app.connection.PlaceholderPcDiscovery
 import com.rrr.app.connection.PlaceholderTransport
 import com.rrr.app.connection.Target
 import com.rrr.app.connection.Transport
+import com.rrr.app.connection.bluetooth.AndroidBluetoothDiscovery
 import com.rrr.app.connection.protocol.RrrSessionTransport
 import com.rrr.app.ui.components.NeonBackground
 import com.rrr.app.ui.screens.ConnectingScreen
@@ -61,10 +62,14 @@ fun RrrApp(
     checker: CompatibilityMatrix = remember { CompatibilityMatrix() },
     transport: Transport = remember { PlaceholderTransport() },
     discovery: PcDiscovery = remember { PlaceholderPcDiscovery() },
+    bluetoothDiscovery: PcDiscovery? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val savedTargetStore = remember(context) { AndroidSavedTargetStore(context) }
+    // Découverte dédiée Bluetooth (appareils appariés) : distincte de la découverte UDP/IPv4.
+    val activeBluetoothDiscovery =
+        bluetoothDiscovery ?: remember(context) { AndroidBluetoothDiscovery(context) }
 
     var route by remember { mutableStateOf<Route>(Route.DeviceSelect) }
     var incompatibility by remember { mutableStateOf<CompatibilityResult.Incompatible?>(null) }
@@ -225,6 +230,7 @@ fun RrrApp(
                     device = current.device,
                     mode = current.mode,
                     discovery = discovery,
+                    bluetoothDiscovery = activeBluetoothDiscovery,
                     savedTargetStore = savedTargetStore,
                     onBack = { route = Route.ModeSelect(current.device) },
                     onSelect = { target ->

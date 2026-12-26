@@ -28,4 +28,13 @@
           Link="ThirdParty\VIIPER\%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
+  <!-- Installateur embarqué VB-CABLE : copié automatiquement s'il est présent. -->
+  <ItemGroup Condition="Exists('ThirdParty\VBCABLE')">
+    <None Include="ThirdParty\VBCABLE\**\*.*"
+          Exclude="ThirdParty\VBCABLE\README.md"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest"
+          Link="ThirdParty\VBCABLE\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
 </Project>

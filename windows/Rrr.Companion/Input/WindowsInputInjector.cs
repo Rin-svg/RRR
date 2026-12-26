@@ -194,6 +194,29 @@ internal sealed class WindowsInputInjector : IRrrInputInjector
         return (int)Math.Clamp(scaled, int.MinValue, int.MaxValue);
     }
 
+    /// <summary>
+    /// Envoie un raccourci Win + G ponctuel via SendInput pour ouvrir la Xbox Game Bar
+    /// lorsque le bouton logo Xbox ou PS est pressé (front montant).
+    /// </summary>
+    internal static void SendXboxGameBarShortcut()
+    {
+        INPUT[] combo = BuildXboxGameBarShortcutEvents();
+        SendInput((uint)combo.Length, combo, InputStructSize);
+    }
+
+    internal static INPUT[] BuildXboxGameBarShortcutEvents()
+    {
+        VirtualKey win = new(0x5b, 0x5b, true); // VK_LWIN
+        VirtualKey g = new(0x47, 0x22, false);  // G (position physique)
+        return
+        [
+            KeyboardInput(win, 0),
+            KeyboardInput(g, 0),
+            KeyboardInput(g, KeyUp),
+            KeyboardInput(win, KeyUp),
+        ];
+    }
+
     private void EnqueueInput(in INPUT input)
     {
         if (_inputCount == _inputBuffer.Length)
