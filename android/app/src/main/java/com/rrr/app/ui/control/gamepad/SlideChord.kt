@@ -96,6 +96,8 @@ object SlideChord {
         is HitZone.Customize -> rectHits(zone.rect, p, 0f)
         is HitZone.Disconnect -> rectHits(zone.rect, p, 0f)
         is HitZone.ToggleGameAudio -> hypot(p.x - zone.center.x, p.y - zone.center.y) <= zone.radius
+        is HitZone.ToggleGameAudioRect -> rectHits(zone.rect, p, 0f)
+        is HitZone.ToggleProfile -> rectHits(zone.rect, p, 0f)
     }
 
     private fun rectHits(rect: Rect, p: Offset, margin: Float): Boolean =

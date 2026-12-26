@@ -65,6 +65,35 @@ fun DeviceIcon(device: Device, color: Color, modifier: Modifier = Modifier) {
                 drawCircle(color = color, radius = 2.dp.toPx(), center = Offset(size.width / 2f, size.height * 0.26f))
             }
 
+            Device.ARCADE -> {
+                // Stick arcade : embase, levier à boule et quatre boutons
+                val cx = size.width * 0.36f
+                val baseY = size.height * 0.78f
+                drawCircle(
+                    color = color,
+                    radius = size.width * 0.20f,
+                    center = Offset(cx, baseY),
+                    style = Stroke(width = stroke),
+                )
+                drawCircle(color = color, radius = size.width * 0.05f, center = Offset(cx, baseY))
+                drawLine(
+                    color = color,
+                    start = Offset(cx, baseY),
+                    end = Offset(cx, size.height * 0.40f),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round,
+                )
+                drawCircle(color = color, radius = size.width * 0.14f, center = Offset(cx, size.height * 0.30f))
+                val bx = size.width * 0.76f
+                val by = size.height * 0.58f
+                val gap = size.width * 0.16f
+                val r = 2.1.dp.toPx()
+                drawCircle(color = color, radius = r, center = Offset(bx - gap, by - gap))
+                drawCircle(color = color, radius = r, center = Offset(bx + gap, by - gap))
+                drawCircle(color = color, radius = r, center = Offset(bx - gap, by + gap))
+                drawCircle(color = color, radius = r, center = Offset(bx + gap, by + gap))
+            }
+
             else -> {
                 val top = size.height * 0.22f
                 val bodyH = size.height * 0.56f

@@ -948,7 +948,6 @@ class RrrSessionTransportTest {
         Device.XBOX -> 0x10
         Device.PS4 -> 0x11
         Device.PS5 -> 0x12
-        Device.PS3 -> throw IllegalArgumentException("PS3 is unsupported")
     }
 
     private data class InputCase(

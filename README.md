@@ -35,8 +35,10 @@
 | 📱 Application | Kotlin, Jetpack Compose | Capte les gestes et produit les états d'entrée |
 | 🖥️ Compagnon | C# (.NET) | Reçoit les états et les injecte dans Windows |
 
-**Périphériques :** Xbox, PS4, PS5, clavier, souris.
-**Hors périmètre :** la PS3, faute de solution fiable et prête à l'emploi identifiée.
+**Périphériques :** Xbox, manette arcade (stick), PS4, PS5, clavier, souris.
+**Hors périmètre :** la PS3 (retirée de l'application, remplacée par la manette arcade).
+
+> **Manette arcade :** stick de combat à levier 8 directions sur porte octogonale et 8 boutons (X, Y, RB, LB, A, B, RT, LT), avec SELECT / SHARE (Back), START / OPTIONS (Start) et AUDIO. Le levier est numérique : il alimente à la fois la croix directionnelle et le stick gauche ; LT et RT sont des gâchettes numériques (0 ou 255). Le sélecteur **XBOX / PS4** du bandeau choisit le profil exposé au PC : manette Xbox 360 (XInput, profil par défaut) ou DualShock 4. Le PC reçoit donc exactement les mêmes commandes que pour les manettes Xbox ou PS4, sans nouveau périphérique côté compagnon.
 
 ---
 
@@ -49,7 +51,7 @@
 | 🎮 Xbox | 🟡 RFCOMM | ✅ | ✅ |
 | 🎮 PS4 | 🟡 RFCOMM | ✅ | ✅ |
 | 🎮 PS5 | 🟡 RFCOMM | ✅ | ✅ |
-| 🎮 PS3 | ❌ | ❌ | ❌ |
+| 🕹️ Manette arcade | 🟡 RFCOMM | ✅ | ✅ |
 
 > 🟡 **Bluetooth RFCOMM** : le flux est **stabilisé côté logiciel** (conflation des trames, veille 2 s, reconnexion transparente, audio honnête) et couvert par les tests unitaires des deux côtés — voir [ce qui a été fait](#-bluetooth-rfcomm--ce-qui-a-été-fait-26122026). Reste la validation sur appareil réel.
 
@@ -64,7 +66,6 @@ L'écran de sélection propose **Scanner le réseau** pour détecter les compagn
 
 | Code | Message affiché |
 |---|---|
-| `PS3_UNSUPPORTED` | « La manette PS3 n'est pas prise en charge. Choisissez PS4 ou PS5. » |
 | `DEVICE_MODE_UNSUPPORTED` | « Cette connexion ne prend pas en charge ce périphérique. » |
 | `BT_HID_UNAVAILABLE` | « Le clavier/souris Bluetooth direct n'est pas disponible. Utilisez le compagnon RRR en Bluetooth, Wi-Fi ou USB. » |
 | `BLUETOOTH_UNAVAILABLE` | « Activez le Bluetooth du téléphone pour utiliser RFCOMM. » |
@@ -127,7 +128,7 @@ flowchart LR
 ### Interfaces (contrat de départ)
 
 ```kotlin
-enum class Device { KEYBOARD, MOUSE, XBOX, PS3, PS4, PS5 }
+enum class Device { KEYBOARD, MOUSE, XBOX, ARCADE, PS4, PS5 }
 enum class Mode { BLUETOOTH, WIFI, USB }
 
 /** La cible est toujours un PC Windows. */

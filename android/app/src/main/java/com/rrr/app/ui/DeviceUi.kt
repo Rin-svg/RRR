@@ -7,7 +7,7 @@ fun Device.displayName(): String = when (this) {
     Device.KEYBOARD -> "Clavier"
     Device.MOUSE -> "Souris"
     Device.XBOX -> "Manette Xbox"
-    Device.PS3 -> "Manette PS3"
+    Device.ARCADE -> "Manette arcade"
     Device.PS4 -> "Manette PS4"
     Device.PS5 -> "Manette PS5"
 }
@@ -16,7 +16,7 @@ fun Device.description(): String = when (this) {
     Device.KEYBOARD -> "Écrire sur le PC"
     Device.MOUSE -> "Piloter le curseur"
     Device.XBOX -> "Xbox 360, One, Series"
-    Device.PS3 -> "Non prise en charge"
+    Device.ARCADE -> "Levier 8 directions"
     Device.PS4 -> "DualShock 4"
     Device.PS5 -> "DualSense"
 }

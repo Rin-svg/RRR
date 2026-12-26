@@ -233,7 +233,12 @@ fun controlIdOf(zone: HitZone): GamepadControlId? = when (zone) {
         else -> null
     }
     is HitZone.Trigger -> if (zone.isLeft) GamepadControlId.L2 else GamepadControlId.R2
-    is HitZone.OpenKeyboard, is HitZone.Customize, is HitZone.Disconnect, is HitZone.ToggleGameAudio -> null
+    is HitZone.OpenKeyboard,
+    is HitZone.Customize,
+    is HitZone.Disconnect,
+    is HitZone.ToggleGameAudio,
+    is HitZone.ToggleGameAudioRect,
+    is HitZone.ToggleProfile -> null
 }
 
 /**
@@ -254,6 +259,7 @@ fun buildVisualControlGeometries(
 
     val result = LinkedHashMap<GamepadControlId, GamepadControlGeometry>()
     when (device) {
+        Device.ARCADE -> return emptyMap()
         Device.XBOX -> {
             result[GamepadControlId.L2] = geom(GamepadControlId.L2, Rect(36f - lw, 26f, 148f - lw, 126f))
             result[GamepadControlId.L1] = geom(GamepadControlId.L1, Rect(158f - lw, 26f, 266f - lw, 108f))

@@ -52,7 +52,6 @@ import kotlinx.coroutines.delay
 
 /** Traduit tous les codes d'erreur réseau/protocole de Rafael en messages clairs en français. */
 fun rrrErrorMessage(code: RrrErrorCode, mode: Mode): String = when (code) {
-    RrrErrorCode.PS3_UNSUPPORTED -> CompatibilityMessages.messageFor(IncompatibilityCode.PS3_UNSUPPORTED)
     RrrErrorCode.BT_HID_UNAVAILABLE -> CompatibilityMessages.messageFor(IncompatibilityCode.BT_HID_UNAVAILABLE)
     RrrErrorCode.COMPANION_UNREACHABLE -> CompatibilityMessages.messageFor(IncompatibilityCode.COMPANION_UNREACHABLE)
     RrrErrorCode.USB_TETHERING_OFF -> CompatibilityMessages.messageFor(IncompatibilityCode.USB_TETHERING_OFF)

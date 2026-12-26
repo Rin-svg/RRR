@@ -20,7 +20,8 @@ fun UiDevice.toConnectionDevice(): ConnectionDevice = when (this) {
     UiDevice.KEYBOARD -> ConnectionDevice.KEYBOARD
     UiDevice.MOUSE -> ConnectionDevice.MOUSE
     UiDevice.XBOX -> ConnectionDevice.XBOX
-    UiDevice.PS3 -> ConnectionDevice.PS3
+    // La manette arcade est toujours exposée comme une manette Xbox ou une DualShock 4.
+    UiDevice.ARCADE -> ConnectionDevice.XBOX
     UiDevice.PS4 -> ConnectionDevice.PS4
     UiDevice.PS5 -> ConnectionDevice.PS5
 }
@@ -37,6 +38,7 @@ object TransportProvider {
         mode: Mode,
         target: Target,
         fallbackTransport: Transport,
+        arcadeProfile: ArcadeProfile = ArcadeProfile.XBOX,
     ): Transport {
         if (target.isDemo) {
             return fallbackTransport
@@ -60,6 +62,7 @@ object TransportProvider {
         return RrrSessionTransport(
             device = when (device) {
                 UiDevice.KEYBOARD, UiDevice.MOUSE -> ConnectionDevice.DESKTOP
+                UiDevice.ARCADE -> arcadeProfile.toConnectionDevice()
                 else -> device.toConnectionDevice()
             },
             sessionFactory = sessionFactory,

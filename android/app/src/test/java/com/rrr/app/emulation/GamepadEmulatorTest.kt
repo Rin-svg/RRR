@@ -9,8 +9,39 @@ import org.junit.Test
 class GamepadEmulatorTest {
 
     @Test
-    fun ps3_cannot_be_emulated() {
-        assertThrows(IllegalArgumentException::class.java) { GamepadEmulator(Device.PS3) }
+    fun arcade_stick_is_emulated_as_xbox_by_default_and_ps4_with_ps4_profile() {
+        val xbox = GamepadEmulator(Device.ARCADE)
+        assertEquals(Device.ARCADE, xbox.device)
+        assertEquals(20, xbox.toHidReport().size)
+
+        val ps4 = GamepadEmulator(Device.ARCADE, profile = Device.PS4)
+        val report = ps4.toHidReport()
+        assertEquals(64, report.size)
+        assertEquals(0x01, report[0].toInt() and 0xFF)
+
+        assertThrows(IllegalArgumentException::class.java) { GamepadEmulator(Device.ARCADE, Device.ARCADE) }
+        assertThrows(IllegalArgumentException::class.java) { GamepadEmulator(Device.KEYBOARD) }
+    }
+
+    @Test
+    fun arcade_stick_buttons_lt_rt_and_dpad_reach_the_xbox_report() {
+        val emulator = GamepadEmulator(Device.ARCADE)
+        emulator.apply(GamepadEvent.ButtonDown(GamepadButton.X))
+        emulator.apply(GamepadEvent.ButtonDown(GamepadButton.BACK))
+        emulator.apply(GamepadEvent.ButtonDown(GamepadButton.START))
+        emulator.apply(GamepadEvent.ButtonDown(GamepadButton.DPAD_DOWN))
+        emulator.apply(GamepadEvent.ButtonDown(GamepadButton.DPAD_RIGHT))
+        emulator.apply(GamepadEvent.LeftTrigger(1f))
+        val state = emulator.apply(GamepadEvent.RightTrigger(1f)) as InputState.Gamepad
+        val report = emulator.toHidReport(state)
+
+        // X + LB? non : X (0x04), BACK (0x40), START (0x80) dans l'octet bas
+        assertEquals(0xC4, report[2].toInt() and 0xFF)
+        // DPAD_DOWN (0x10) + DPAD_RIGHT (0x40) dans l'octet haut
+        assertEquals(0x50, report[3].toInt() and 0xFF)
+        // LT et RT numériques = 255
+        assertEquals(0xFF.toByte(), report[4])
+        assertEquals(0xFF.toByte(), report[5])
     }
 
     @Test
