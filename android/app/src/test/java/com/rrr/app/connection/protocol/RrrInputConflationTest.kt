@@ -1,0 +1,253 @@
+package com.rrr.app.connection.protocol
+
+import com.rrr.app.connection.GamepadState
+import com.rrr.app.connection.InputState
+import com.rrr.app.connection.KeyboardState
+import com.rrr.app.connection.MouseState
+import com.rrr.app.connection.UnicodeTextState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Conflation RFCOMM : les états analogiques en attente fusionnent vers le plus récent, les
+ * transitions discrètes (boutons, D-Pad, touches) restent ordonnées, et le canal UDP
+ * (Wi-Fi/USB) ne bouge pas.
+ */
+class RrrInputConflationTest {
+
+    // ----- Règle RrrInputConflation.coalescible -----
+
+    @Test
+    fun gamepadAnalogStatesWithEqualButtonsAndDpadCoalesce() {
+        assertTrue(
+            RrrInputConflation.coalescible(
+                gamepad(buttons = 1, leftX = 100),
+                gamepad(buttons = 1, leftX = 900),
+                streamChannel = true,
+            ),
+        )
+        // La règle ne dépend pas du type de canal : la manette se comporte pareout.
+        assertTrue(
+            RrrInputConflation.coalescible(
+                gamepad(buttons = 1, leftX = 100),
+                gamepad(buttons = 1, leftX = 900),
+                streamChannel = false,
+            ),
+        )
+    }
+
+    @Test
+    fun gamepadButtonOrDpadChangeIsNeverCoalesced() {
+        assertFalse(
+            RrrInputConflation.coalescible(
+                gamepad(buttons = 1, leftX = 100),
+                gamepad(buttons = 0, leftX = 900),
+                streamChannel = true,
+            ),
+        )
+        assertFalse(
+            RrrInputConflation.coalescible(
+                gamepad(buttons = 0, dpad = 0, leftX = 100),
+                gamepad(buttons = 0, dpad = 4, leftX = 900),
+                streamChannel = true,
+            ),
+        )
+    }
+
+    @Test
+    fun mouseMovementCoalescesOnlyOnStreamChannels() {
+        val pending = MouseState(buttons = 0, x = 10, y = 10, wheelVertical = 0, wheelHorizontal = 0)
+        val incoming = MouseState(buttons = 0, x = 90, y = 40, wheelVertical = 3, wheelHorizontal = 0)
+
+        // RFCOMM : mouvements fusionnés (les X/Y sont des cumuls, le plus récent suffit).
+        assertTrue(RrrInputConflation.coalescible(pending, incoming, streamChannel = true))
+        // UDP : strictement inchangé, jamais de fusion de la souris.
+        assertFalse(RrrInputConflation.coalescible(pending, incoming, streamChannel = false))
+    }
+
+    @Test
+    fun mouseButtonChangeIsNeverCoalesced() {
+        val pressed = MouseState(buttons = 1, x = 10, y = 10, wheelVertical = 0, wheelHorizontal = 0)
+        val released = MouseState(buttons = 0, x = 20, y = 15, wheelVertical = 0, wheelHorizontal = 0)
+
+        assertFalse(RrrInputConflation.coalescible(pressed, released, streamChannel = true))
+        assertFalse(RrrInputConflation.coalescible(released, pressed, streamChannel = true))
+    }
+
+    @Test
+    fun keyboardAndUnicodeStatesAreNeverCoalesced() {
+        val keyDown = KeyboardState(0, listOf(0x04))
+        val keyDownAgain = KeyboardState(0, listOf(0x04))
+        val text = UnicodeTextState("a")
+        val textAgain = UnicodeTextState("a")
+
+        assertFalse(RrrInputConflation.coalescible(keyDown, keyDownAgain, streamChannel = true))
+        assertFalse(RrrInputConflation.coalescible(keyDown, keyDownAgain, streamChannel = false))
+        assertFalse(RrrInputConflation.coalescible(text, textAgain, streamChannel = true))
+    }
+
+    @Test
+    fun statesOfDifferentTypesAreNeverCoalesced() {
+        assertFalse(
+            RrrInputConflation.coalescible(
+                KeyboardState(0, listOf(0x04)),
+                MouseState(0, 10, 10, 0, 0),
+                streamChannel = true,
+            ),
+        )
+        assertFalse(
+            RrrInputConflation.coalescible(
+                gamepad(buttons = 1),
+                KeyboardState(0, listOf(0x04)),
+                streamChannel = true,
+            ),
+        )
+    }
+
+    // ----- Règle requiresHold (métronome d'état) -----
+
+    @Test
+    fun neutralStatesRequireNoHold() {
+        assertFalse(requiresHold(gamepad(buttons = 0, dpad = 0, leftX = 0)))
+        assertFalse(requiresHold(MouseState(0, 0, 0, 0, 0)))
+        assertFalse(requiresHold(KeyboardState(0, emptyList())))
+        assertFalse(requiresHold(UnicodeTextState("hello")))
+    }
+
+    @Test
+    fun heldInputsRequireHold() {
+        assertTrue(requiresHold(gamepad(buttons = 1)))
+        assertTrue(requiresHold(gamepad(dpad = 4)))
+        assertTrue(requiresHold(gamepad(leftX = 12_000)))
+        assertTrue(requiresHold(gamepad(rightTrigger = 255)))
+        assertTrue(requiresHold(MouseState(buttons = 1, x = 0, y = 0, wheelVertical = 0, wheelHorizontal = 0)))
+        assertTrue(requiresHold(KeyboardState(0, listOf(0x04))))
+        assertTrue(requiresHold(KeyboardState(modifiers = 2, usages = emptyList())))
+    }
+
+    // ----- File ActiveSession (conflation en tête + suivi des appuis) -----
+
+    @Test
+    fun gamepadBurstCollapsesToLatestWhileButtonTransitionsSurviveInOrder() {
+        val session = activeSession(streamChannel = true)
+        session.enqueueInput(gamepad(buttons = 0, leftX = 0))
+        session.enqueueInput(gamepad(buttons = 1, leftX = 100))
+        session.enqueueInput(gamepad(buttons = 1, leftX = 500))
+        session.enqueueInput(gamepad(buttons = 1, leftX = 900))
+        session.enqueueInput(gamepad(buttons = 0, leftX = 950))
+
+        val drained = drain(session)
+
+        // Neutre initial, appui avec l'analogique le plus récent, relâchement idem :
+        // jamais de retour en arrière sur les positions de stick.
+        assertEquals(
+            listOf(
+                gamepad(buttons = 0, leftX = 0),
+                gamepad(buttons = 1, leftX = 900),
+                gamepad(buttons = 0, leftX = 950),
+            ),
+            drained,
+        )
+    }
+
+    @Test
+    fun keyboardTransitionsAreNeverMerged() {
+        val session = activeSession(streamChannel = true)
+        val down = KeyboardState(0, listOf(0x04))
+        val up = KeyboardState(0, emptyList())
+        // Appui, relâchement, nouvel appui : chaque transition reste à sa place exacte
+        // (le rejet des doublons consécutifs est le travail de RrrSessionTransport.send).
+        session.enqueueInput(down)
+        session.enqueueInput(up)
+        session.enqueueInput(down)
+
+        assertEquals(listOf(down, up, down), drain(session))
+    }
+
+    @Test
+    fun mouseMovementsMergeOnStreamButNotOnDatagramChannels() {
+        val first = MouseState(0, 10, 10, 0, 0)
+        val second = MouseState(0, 40, 25, 1, 0)
+        val third = MouseState(0, 80, 60, 2, 0)
+
+        val stream = activeSession(streamChannel = true)
+        stream.enqueueInput(first)
+        stream.enqueueInput(second)
+        stream.enqueueInput(third)
+        assertEquals(listOf(third), drain(stream))
+
+        val datagram = activeSession(streamChannel = false)
+        datagram.enqueueInput(first)
+        datagram.enqueueInput(second)
+        datagram.enqueueInput(third)
+        assertEquals(listOf(first, second, third), drain(datagram))
+    }
+
+    @Test
+    fun holdsInputFollowsPressAndReleasePerType() {
+        val session = activeSession(streamChannel = true)
+        assertFalse(session.holdsInput())
+
+        session.enqueueInput(gamepad(buttons = 1))
+        assertTrue(session.holdsInput())
+
+        // Un appui souris distinct ne libère pas la manette.
+        session.enqueueInput(MouseState(1, 0, 0, 0, 0))
+        assertTrue(session.holdsInput())
+
+        session.enqueueInput(gamepad(buttons = 0, dpad = 0, leftX = 0, leftY = 0, rightX = 0, rightY = 0))
+        assertTrue(session.holdsInput())
+
+        session.enqueueInput(MouseState(0, 0, 0, 0, 0))
+        assertFalse(session.holdsInput())
+
+        session.enqueueInput(KeyboardState(0, listOf(0x04)))
+        assertTrue(session.holdsInput())
+        session.enqueueInput(KeyboardState(0, emptyList()))
+        assertFalse(session.holdsInput())
+    }
+
+    private fun activeSession(streamChannel: Boolean) = RrrSessionTransport.ActiveSession(
+        established = EstablishedRrrSession(
+            channel = FakeChannel(streamChannel),
+            cipher = RrrSessionCipher.fromPrk(ByteArray(32) { it.toByte() }, 0x1234L, SessionRole.PHONE),
+        ),
+        readyFrame = byteArrayOf(),
+    )
+
+    private fun drain(session: RrrSessionTransport.ActiveSession): List<InputState> {
+        val drained = mutableListOf<InputState>()
+        while (true) {
+            drained += session.pollInput() ?: break
+        }
+        return drained
+    }
+
+    private fun gamepad(
+        buttons: Int = 0,
+        dpad: Int = 0,
+        leftX: Short = 0,
+        leftY: Short = 0,
+        rightX: Short = 0,
+        rightY: Short = 0,
+        leftTrigger: Int = 0,
+        rightTrigger: Int = 0,
+    ) = GamepadState(buttons, dpad, leftX, leftY, rightX, rightY, leftTrigger, rightTrigger)
+
+    /** Canal factice : seul le flag de rétransposition intéresse la conflation. */
+    private class FakeChannel(
+        streamChannel: Boolean,
+    ) : RrrFrameChannel {
+        // RFCOMM (stream) : pas de rétransmission de datagramme — c'est le signal utilisé
+        // par ActiveSession et heartbeatLoop pour reconnaître le canal Bluetooth.
+        override val supportsDatagramRetransmission: Boolean = !streamChannel
+        override suspend fun send(frame: RrrFrame) = Unit
+
+        override suspend fun receive(timeoutMillis: Int?): RrrFrame =
+            throw UnsupportedOperationException("no receive in conflation tests")
+
+        override fun close() = Unit
+    }
+}

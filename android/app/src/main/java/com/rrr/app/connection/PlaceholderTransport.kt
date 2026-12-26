@@ -34,7 +34,9 @@ class PlaceholderTransport(
 class PlaceholderPcDiscovery(
     private val delayMs: Long = 400L,
 ) : PcDiscovery {
-    override suspend fun findTargets(): List<Target> {
+    override suspend fun findTargets(
+        preferredSubnets: List<AndroidLocalNetworks.Subnet>,
+    ): List<Target> {
         delay(delayMs)
         return listOf(Target(name = "PC Windows (demo)", address = "192.168.1.42", isDemo = true))
     }

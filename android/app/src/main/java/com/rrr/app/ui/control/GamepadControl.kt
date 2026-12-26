@@ -8,16 +8,22 @@ import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import com.rrr.app.connection.audio.GameAudioReceiver
+import com.rrr.app.connection.audio.GamepadAudioPolicy
 import com.rrr.app.connection.audio.MicAudioStreamer
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -32,6 +38,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -44,8 +51,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.rrr.app.compatibility.Device
 import com.rrr.app.compatibility.Mode
 import com.rrr.app.emulation.GamepadButton
@@ -69,6 +78,9 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+
+/** Durée d'affichage du notice éphémère (audio IP indisponible en Bluetooth). */
+private const val AUDIO_NOTICE_DURATION_MILLIS = 2_500L
 
 /**
  * Full-screen responsive dark-neon gamepad controller matching PS4 (DualShock 4),
@@ -111,15 +123,56 @@ fun GamepadControl(
     var keyboardPressed by remember { mutableStateOf(false) }
     var disconnectPressed by remember { mutableStateOf(false) }
     var micActive by remember { mutableStateOf(false) }
+    var gameAudioActive by remember { mutableStateOf(false) }
+    var guidePressedAtMs by remember(device) { mutableLongStateOf(0L) }
 
-    val micStreamer = remember(targetAddress, sender.isDemoMode) {
-        if (!sender.isDemoMode && !targetAddress.isNullOrBlank()) {
+    // En Bluetooth, aucune route IP n'atteint le PC : les sockets UDP 45801/45802 ne sont
+    // même pas créées, le clic se contente d'un message clair (voir GamepadAudioPolicy).
+    val micStreamer = remember(targetAddress, sender.isDemoMode, mode) {
+        if (mode != Mode.BLUETOOTH && !sender.isDemoMode && !targetAddress.isNullOrBlank()) {
             MicAudioStreamer(
                 targetAddress = targetAddress,
                 onError = { micActive = false },
+                context = context.applicationContext,
             )
         } else {
             null
+        }
+    }
+
+    val gameAudioReceiver = remember(targetAddress, sender.isDemoMode, mode) {
+        if (mode != Mode.BLUETOOTH && !sender.isDemoMode && !targetAddress.isNullOrBlank()) {
+            GameAudioReceiver(
+                targetAddress = targetAddress,
+                onError = { gameAudioActive = false },
+                context = context.applicationContext,
+            )
+        } else {
+            null
+        }
+    }
+
+    // Notice éphémère affichée au clic audio quand le connecteur ne permet pas l'audio IP.
+    var audioNotice by remember { mutableStateOf<String?>(null) }
+    var audioNoticeId by remember { mutableLongStateOf(0L) }
+
+    fun showAudioNotice(message: String) {
+        audioNoticeId += 1
+        val noticeId = audioNoticeId
+        audioNotice = message
+        scope.launch {
+            delay(AUDIO_NOTICE_DURATION_MILLIS)
+            if (audioNoticeId == noticeId) {
+                audioNotice = null
+            }
+        }
+    }
+
+    fun startMicAsync() {
+        val streamer = micStreamer ?: return
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val started = streamer.start()
+            micActive = started
         }
     }
 
@@ -127,17 +180,21 @@ fun GamepadControl(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted && micStreamer != null) {
-            micActive = micStreamer.start()
+            startMicAsync()
         } else {
             micActive = false
         }
     }
 
     fun toggleMic() {
+        GamepadAudioPolicy.unavailableMessage(mode)?.let { message ->
+            showAudioNotice(message)
+            return
+        }
         val streamer = micStreamer ?: return
         if (micActive) {
-            streamer.stop()
             micActive = false
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) { streamer.stop() }
             return
         }
         val granted = ContextCompat.checkSelfPermission(
@@ -145,16 +202,37 @@ fun GamepadControl(
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
         if (granted) {
-            micActive = streamer.start()
+            startMicAsync()
         } else {
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
-    DisposableEffect(micStreamer) {
+    fun toggleGameAudio() {
+        GamepadAudioPolicy.unavailableMessage(mode)?.let { message ->
+            showAudioNotice(message)
+            return
+        }
+        val receiver = gameAudioReceiver ?: return
+        if (gameAudioActive) {
+            gameAudioActive = false
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) { receiver.stop() }
+        } else {
+            gameAudioActive = true
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                if (!receiver.start()) {
+                    gameAudioActive = false
+                }
+            }
+        }
+    }
+
+    DisposableEffect(micStreamer, gameAudioReceiver) {
         onDispose {
             micStreamer?.close()
+            gameAudioReceiver?.close()
             micActive = false
+            gameAudioActive = false
         }
     }
 
@@ -219,8 +297,17 @@ fun GamepadControl(
             heldButtons = heldButtons + button
             if (button == GamepadButton.MUTE) {
                 toggleMic()
+            } else if (button == GamepadButton.GUIDE) {
+                guidePressedAtMs = SystemClock.uptimeMillis()
             }
             send(GamepadEvent.ButtonDown(button))
+        }
+    }
+
+    fun releaseButtonNow(button: GamepadButton) {
+        if (button in heldButtons) {
+            heldButtons = heldButtons - button
+            send(GamepadEvent.ButtonUp(button))
         }
     }
 
@@ -228,10 +315,21 @@ fun GamepadControl(
         val current = buttonCounts[button] ?: 0
         if (current <= 1) {
             buttonCounts.remove(button)
-            if (button in heldButtons) {
-                heldButtons = heldButtons - button
-                send(GamepadEvent.ButtonUp(button))
+            if (button == GamepadButton.GUIDE) {
+                // Maintien minimal de 60 ms pour un front montant/descendant fiable sur Windows (Xbox Game Bar).
+                val elapsed = SystemClock.uptimeMillis() - guidePressedAtMs
+                val remaining = 60L - elapsed
+                if (remaining > 0L) {
+                    scope.launch {
+                        delay(remaining)
+                        if (!buttonCounts.containsKey(GamepadButton.GUIDE)) {
+                            releaseButtonNow(GamepadButton.GUIDE)
+                        }
+                    }
+                    return
+                }
             }
+            releaseButtonNow(button)
         } else {
             buttonCounts[button] = current - 1
         }
@@ -308,11 +406,13 @@ fun GamepadControl(
         keyboardZonePressed = keyboardPressed,
         disconnectZonePressed = disconnectPressed,
         micActive = micActive,
+        gameAudioActive = gameAudioActive,
     )
 
     GamepadSurface(
         state = visualState,
         mode = mode,
+        notice = audioNotice,
         recoilDp = recoilOffset.value,
         chassisTiltX = tiltX.value,
         chassisTiltY = tiltY.value,
@@ -394,6 +494,7 @@ fun GamepadControl(
         onDisconnectPressedChange = { disconnectPressed = it },
         onOpenKeyboard = onOpenKeyboard,
         onDisconnect = onDisconnect,
+        onToggleGameAudio = ::toggleGameAudio,
     )
 }
 
@@ -401,6 +502,7 @@ fun GamepadControl(
 private fun GamepadSurface(
     state: GamepadVisualState,
     mode: Mode,
+    notice: String? = null,
     recoilDp: Offset = Offset.Zero,
     chassisTiltX: Float = 0f,
     chassisTiltY: Float = 0f,
@@ -415,6 +517,7 @@ private fun GamepadSurface(
     onDisconnectPressedChange: (Boolean) -> Unit = {},
     onOpenKeyboard: () -> Unit = {},
     onDisconnect: () -> Unit = {},
+    onToggleGameAudio: () -> Unit = {},
 ) {
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
@@ -454,6 +557,7 @@ private fun GamepadSurface(
     val latestDiscPressed = rememberUpdatedState(onDisconnectPressedChange)
     val latestOpenKb = rememberUpdatedState(onOpenKeyboard)
     val latestDisconnect = rememberUpdatedState(onDisconnect)
+    val latestToggleGameAudio = rememberUpdatedState(onToggleGameAudio)
 
     val profileAccent = when (state.device) {
         Device.XBOX -> GamepadPalette.XboxTeal
@@ -580,6 +684,11 @@ private fun GamepadSurface(
                                                 latestDiscPressed.value(true)
                                                 active[change.id] = ActiveTouch.DockDisconnect(zone.rect)
                                             }
+                                            is HitZone.ToggleGameAudio -> {
+                                                haptics.buttonPress()
+                                                latestToggleGameAudio.value()
+                                                active[change.id] = ActiveTouch.AudioToggle
+                                            }
                                         }
                                     }
                                 } else if (change.pressed && change.id in active) {
@@ -648,6 +757,7 @@ private fun GamepadSurface(
                                         is ActiveTouch.DockDisconnect -> {
                                             latestDiscPressed.value(t.rect.contains(designPos))
                                         }
+                                        ActiveTouch.AudioToggle -> Unit
                                         null -> Unit
                                     }
                                 } else if (!change.pressed && change.id in active) {
@@ -682,6 +792,7 @@ private fun GamepadSurface(
                                             latestDiscPressed.value(false)
                                             if (t.rect.contains(designPos)) latestDisconnect.value()
                                         }
+                                        ActiveTouch.AudioToggle -> Unit
                                         null -> Unit
                                     }
                                 }
@@ -707,6 +818,21 @@ private fun GamepadSurface(
                 shockwaves.draw(this, nowMs = nowMs)
             }
         }
+
+        // Notice éphémère (auto-masquée par GamepadControl) : audio IP indisponible en BT.
+        notice?.let { message ->
+            Text(
+                text = message,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 92.dp, start = 32.dp, end = 32.dp)
+                    .background(Color(0xE6161B22), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                color = Color.White,
+                fontSize = 14.sp,
+                textAlign = TextAlign.Center,
+            )
+        }
     }
 }
 
@@ -723,6 +849,7 @@ private sealed interface ActiveTouch {
     ) : ActiveTouch
     data class DockKeyboard(val rect: Rect) : ActiveTouch
     data class DockDisconnect(val rect: Rect) : ActiveTouch
+    data object AudioToggle : ActiveTouch
 }
 
 private fun buttonAccent(button: GamepadButton, device: Device, fallback: Color): Color {
@@ -763,6 +890,7 @@ private fun findHitZone(zones: List<HitZone>, p: Offset): HitZone? {
                 is HitZone.Dpad -> hypot(p.x - zone.center.x, p.y - zone.center.y) <= zone.outerRadius
                 is HitZone.OpenKeyboard -> zone.rect.contains(p)
                 is HitZone.Disconnect -> zone.rect.contains(p)
+                is HitZone.ToggleGameAudio -> hypot(p.x - zone.center.x, p.y - zone.center.y) <= zone.radius
             }
         }
         .maxByOrNull { it.priority }

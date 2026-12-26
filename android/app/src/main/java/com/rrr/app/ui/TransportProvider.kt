@@ -8,6 +8,8 @@ import com.rrr.app.connection.PlaceholderTransport
 import com.rrr.app.connection.Target
 import com.rrr.app.connection.Transport
 import com.rrr.app.connection.bluetooth.BluetoothRfcommConnector
+import com.rrr.app.connection.bluetooth.sessionPolicyForMode
+import com.rrr.app.connection.bluetooth.sessionTimeoutForMode
 import com.rrr.app.connection.protocol.BcSecureRrrSessionFactory
 import com.rrr.app.connection.protocol.RrrSessionTransport
 import com.rrr.app.connection.protocol.UdpDatagramChannel
@@ -41,6 +43,8 @@ object TransportProvider {
         }
 
         val applicationContext = context.applicationContext
+        // Bluetooth : HELLO et OPEN attendent au moins 8 s (VIIPER + usbip-win2 prennent
+        // 300 à 600 ms, parfois plus au premier montage HID, pour exposer la manette).
         val sessionFactory = BcSecureRrrSessionFactory(
             channelProvider = { selectedTarget ->
                 if (mode == Mode.BLUETOOTH) {
@@ -51,6 +55,7 @@ object TransportProvider {
                 }
             },
             pairingSecretStore = AndroidPairingSecretStore(applicationContext),
+            finalReplyTimeoutMillis = sessionTimeoutForMode(mode),
         )
         return RrrSessionTransport(
             device = when (device) {
@@ -58,6 +63,7 @@ object TransportProvider {
                 else -> device.toConnectionDevice()
             },
             sessionFactory = sessionFactory,
+            policy = sessionPolicyForMode(mode),
         )
     }
 }

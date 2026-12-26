@@ -47,17 +47,34 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
     private static readonly TimeSpan WatchdogTimeout = TimeSpan.FromMilliseconds(200);
     private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan OpenHandshakeTimeout = TimeSpan.FromSeconds(10);
-    private static readonly ConcurrentDictionary<IPAddress, string> TransportModeCache = new();
+    private const long TransportModeCacheTtlMillis = 2000;
+    private readonly record struct TransportModeEntry(string Mode, long ExpiresAtMillis);
+    private static readonly ConcurrentDictionary<IPAddress, TransportModeEntry> TransportModeCache = new();
 
     static UdpCompanionServer()
     {
         try
         {
             NetworkChange.NetworkAddressChanged += (_, _) => TransportModeCache.Clear();
+            NetworkChange.NetworkAvailabilityChanged += (_, _) => TransportModeCache.Clear();
         }
         catch
         {
         }
+    }
+
+    private static string ResolveTransportMode(IPAddress address)
+    {
+        long now = Environment.TickCount64;
+        if (TransportModeCache.TryGetValue(address, out TransportModeEntry entry) &&
+            entry.ExpiresAtMillis > now)
+        {
+            return entry.Mode;
+        }
+
+        string mode = NetworkEnvironment.DetectUdpTransportMode(address);
+        TransportModeCache[address] = new TransportModeEntry(mode, now + TransportModeCacheTtlMillis);
+        return mode;
     }
 
     private readonly UdpClient _udp;
@@ -65,11 +82,16 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
     private readonly PairingCodeManager _pairingCodes;
     private readonly Func<IRrrInputInjector> _inputInjectorFactory;
     private readonly Func<RrrDeviceType, IRrrGamepadInjector> _gamepadInjectorFactory;
+    private readonly Action _gameBarShortcutSender;
     private readonly byte[]? _companionId;
     private readonly ulong? _bluetoothAddress;
     private readonly Action<string>? _statusReporter;
     private readonly SemaphoreSlim _processing = new(1, 1);
     private readonly Dictionary<uint, Session> _sessions = [];
+
+    // Option utilisateur (activée par défaut) : déclenche Win + G sur front montant du bouton Xbox / PS.
+    private volatile bool _guideGameBarShortcutEnabled = true;
+    private ushort _lastGamepadButtonsForGuide;
 
     // Compteurs de diagnostic atomiques (lus au maximum toutes les 250 ms par l'UI).
     private long _gamepadStatesReceived;
@@ -89,7 +111,8 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         Func<RrrDeviceType, IRrrGamepadInjector>? gamepadInjectorFactory = null,
         byte[]? companionId = null,
         ulong? bluetoothAddress = null,
-        Action<string>? statusReporter = null)
+        Action<string>? statusReporter = null,
+        Action? gameBarShortcutSender = null)
     {
         _udp = new UdpClient(new IPEndPoint(IPAddress.Any, port));
         // Sur Windows, un ICMP Port Unreachable d'un client fermé provoque sinon
@@ -107,6 +130,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         _inputInjectorFactory = inputInjectorFactory ?? (() => new WindowsInputInjector());
         _gamepadInjectorFactory = gamepadInjectorFactory ??
             (deviceType => ViiperGamepadInjector.CreateWithFallback(deviceType, onFallbackMessage: Report));
+        _gameBarShortcutSender = gameBarShortcutSender ?? WindowsInputInjector.SendXboxGameBarShortcut;
         _statusReporter = statusReporter;
         if (companionId is not null && companionId.Length != 16)
         {
@@ -118,6 +142,12 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
     }
 
     public int LocalPort => ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
+
+    public bool GuideGameBarShortcutEnabled
+    {
+        get => _guideGameBarShortcutEnabled;
+        set => _guideGameBarShortcutEnabled = value;
+    }
 
     public GamepadDiagnostics GetGamepadDiagnostics()
     {
@@ -190,9 +220,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                 try
                 {
                     IPEndPoint remote = datagram.RemoteEndPoint;
-                    string transportMode = TransportModeCache.GetOrAdd(
-                        remote.Address,
-                        static address => NetworkEnvironment.DetectUdpTransportMode(address));
+                    string transportMode = ResolveTransportMode(remote.Address);
                     CompanionPeer peer = new(
                         remote,
                         async (frame, token) => _ = await _udp.SendAsync(frame, remote, token),
@@ -244,11 +272,211 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         return ValueTask.CompletedTask;
     }
 
-    internal async Task ProcessStreamFrameAsync(
-        byte[] datagram,
+    /// <summary>
+    /// Traite une rafale de trames RFCOMM sous un seul verrou : les trames STATE analogiques
+    /// consécutives d'une même session sont ouvertes puis réduites à leurs survivantes, si
+    /// bien qu'une micro-coupure radio ayant fait s'accumuler d'anciens états applique
+    /// directement le plus récent à l'injecteur au lieu de rejouer un vieux retard — chaque
+    /// transition discrète de bouton ou de touche reste appliquée, dans l'ordre. Toute trame
+    /// hors de ce périmètre suit le chemin normal, strictement inchangé.
+    /// </summary>
+    internal async Task ProcessStreamFrameBurstAsync(
+        IReadOnlyList<byte[]> burst,
         CompanionPeer peer,
-        CancellationToken cancellationToken) =>
-        await ProcessDatagramAsync(datagram, peer, cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        if (burst.Count == 0)
+        {
+            return;
+        }
+
+        await _processing.WaitAsync(cancellationToken);
+        try
+        {
+            ExpireSessions();
+            int index = 0;
+            while (index < burst.Count)
+            {
+                if (!TryClassifyStateFrame(burst[index], peer, out Session? classified))
+                {
+                    await ProcessDatagramLockedAsync(burst[index], peer, cancellationToken);
+                    index++;
+                    continue;
+                }
+
+                Session session = classified!;
+                List<byte[]> opened = [];
+                int runEnd = index;
+                while (runEnd < burst.Count &&
+                    TryClassifyStateFrame(burst[runEnd], peer, out Session? runSession) &&
+                    ReferenceEquals(runSession, session))
+                {
+                    byte[]? plaintext;
+                    try
+                    {
+                        if (!session.Cipher!.TryOpen(burst[runEnd], out _, out plaintext))
+                        {
+                            // Trame non fraîche (rejeu ou répétition) : déjà appliquée ailleurs.
+                            runEnd++;
+                            continue;
+                        }
+                    }
+                    catch (CryptographicException)
+                    {
+                        // Étiquette invalide (radio corrompue) : trame perdue, jamais rejouée.
+                        runEnd++;
+                        continue;
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        // Session refermée : rien de plus à ouvrir dans cette rafale.
+                        break;
+                    }
+                    catch (RrrProtocolException)
+                    {
+                        // Ouvrable par le chemin normal, qui refera échouer au bon endroit.
+                        break;
+                    }
+
+                    opened.Add(plaintext!);
+                    runEnd++;
+                }
+
+                if (runEnd == index)
+                {
+                    // Aucune progression : le chemin normal se charge de l'erreur.
+                    await ProcessDatagramLockedAsync(burst[index], peer, cancellationToken);
+                    index++;
+                    continue;
+                }
+
+                await ApplyStateRunAsync(session, opened, cancellationToken);
+                index = runEnd;
+            }
+        }
+        finally
+        {
+            _processing.Release();
+        }
+    }
+
+    /// <summary>
+    /// Vrai si la trame est une trame STATE ouverte d'une session du pair déjà apparée et
+    /// dotée à la fois de son chiffrement et de son périphérique — exactement le périmètre où
+    /// la conflation s'applique. La classification lit seulement l'en-tête en clair : le déchiffrement
+    /// (TryOpen, qui consomme la séquence) n'a lieu qu'une fois, dans la boucle de rafale.
+    /// </summary>
+    private bool TryClassifyStateFrame(byte[] frame, CompanionPeer peer, out Session? session)
+    {
+        session = null;
+        RrrPacket packet;
+        try
+        {
+            packet = RrrFrame.Decode(frame);
+        }
+        catch (RrrProtocolException)
+        {
+            // Trame illisible : le chemin normal la refera échouer au bon endroit.
+            return false;
+        }
+
+        if (packet.Type != RrrMessageType.State ||
+            !_sessions.TryGetValue(packet.SessionId, out Session? candidate) ||
+            !candidate.Peer.IsSamePeer(peer) ||
+            candidate.Cipher is null ||
+            candidate.Device is null)
+        {
+            return false;
+        }
+
+        session = candidate;
+        return true;
+    }
+
+    /// <summary>
+    /// Applique les états survivants d'une rafale STATE : réduction par
+    /// <see cref="RrrStateCoalescer"/>, puis application miroir du chemin normal — rejet des
+    /// états malformés sans couper la rafale, erreurs d'injection vers 0x0007/0x0006 avec
+    /// libération de la session, dernière validation horodatée. Les clairs sont mis à zéro
+    /// quoi qu'il arrive.
+    /// </summary>
+    private async Task ApplyStateRunAsync(
+        Session session,
+        List<byte[]> opened,
+        CancellationToken cancellationToken)
+    {
+        if (opened.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            List<RrrInputState> states = new(opened.Count);
+            for (int position = 0; position < opened.Count; position++)
+            {
+                try
+                {
+                    states.Add(RrrStateCodec.Decode(session.Device!.Value, opened[position]));
+                }
+                catch (RrrProtocolException)
+                {
+                    Console.WriteLine("Message de session rejeté.");
+                }
+            }
+
+            List<int> survivors = RrrStateCoalescer.SelectSurvivors(states);
+            foreach (int survivor in survivors)
+            {
+                if (!_sessions.ContainsKey(session.SessionId))
+                {
+                    // Une erreur d'injection a refermé la session : rien de plus à appliquer.
+                    break;
+                }
+
+                await ApplyDecodedStateAsync(session, states[survivor], cancellationToken);
+            }
+        }
+        finally
+        {
+            foreach (byte[] plaintext in opened)
+            {
+                CryptographicOperations.ZeroMemory(plaintext);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Application d'un état STATE déjà déchiffré, miroir exact des catches de
+    /// <see cref="HandleProtectedAsync"/> pour le même type de message.
+    /// </summary>
+    private async Task ApplyDecodedStateAsync(
+        Session session,
+        RrrInputState state,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            ApplyDecodedState(session, state);
+            session.LastValidAt = Stopwatch.GetTimestamp();
+        }
+        catch (RrrProtocolException)
+        {
+            Console.WriteLine("Message de session rejeté.");
+        }
+        catch (Win32Exception exception)
+        {
+            Report($"Échec d'injection Windows : {exception.Message}");
+            await SendErrorAsync(session, 0x0007, cancellationToken);
+            RemoveSession(session);
+        }
+        catch (GamepadBackendUnavailableException exception)
+        {
+            Report($"Manette virtuelle indisponible : {exception.Message}");
+            await SendErrorAsync(session, 0x0006, cancellationToken);
+            RemoveSession(session);
+        }
+    }
 
     internal async Task ClosePeerAsync(CompanionPeer peer, CancellationToken cancellationToken)
     {
@@ -274,48 +502,68 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         await _processing.WaitAsync(cancellationToken);
         try
         {
-            ExpireSessions();
-            RrrPacket packet = RrrFrame.Decode(datagram);
-            if (RrrDiscoveryCodec.IsRequest(packet))
-            {
-                if (_companionId is not null)
-                {
-                    byte[] response = RrrDiscoveryCodec.CreateResponse(
-                        _companionId,
-                        Environment.MachineName,
-                        _bluetoothAddress);
-                    await peer.SendAsync(response, cancellationToken);
-                }
-
-                return;
-            }
-
-            if (packet.Type == RrrMessageType.Hello)
-            {
-                await HandleHelloAsync(datagram, packet, peer, cancellationToken);
-                return;
-            }
-
-            if (!_sessions.TryGetValue(packet.SessionId, out Session? session) ||
-                !session.Peer.IsSamePeer(peer))
-            {
-                return;
-            }
-
-            if (packet.Type == RrrMessageType.Pair)
-            {
-                await HandlePairAsync(datagram, packet, session, cancellationToken);
-                return;
-            }
-
-            if (session.Cipher is not null)
-            {
-                await HandleProtectedAsync(datagram, session, cancellationToken);
-            }
+            await ProcessDatagramLockedAsync(datagram, peer, cancellationToken);
         }
         finally
         {
             _processing.Release();
+        }
+    }
+
+    /// <summary>
+    /// Corps de traitement sous le verrou [_processing] tenu par l'appelant : la rafale
+    /// RFCOMM ne prend le verrou qu'une fois pour tout le lot, le chemin UDP le prend par
+    /// datagramme comme avant.
+    /// </summary>
+    private async Task ProcessDatagramLockedAsync(
+        byte[] datagram,
+        CompanionPeer peer,
+        CancellationToken cancellationToken)
+    {
+        ExpireSessions();
+        RrrPacket packet = RrrFrame.Decode(datagram);
+        if (RrrDiscoveryCodec.IsRequest(packet))
+        {
+            // Vérifie que la réponse de découverte repartira par l'interface qui a reçu la
+            // requête (deux interfaces sur le même sous-réseau feraient sortir l'IP Wi-Fi).
+            if (peer.Identity is IPEndPoint discoverySource)
+            {
+                NetworkEnvironment.CheckDiscoveryReplyPath(discoverySource.Address);
+            }
+
+            if (_companionId is not null)
+            {
+                byte[] response = RrrDiscoveryCodec.CreateResponse(
+                    _companionId,
+                    Environment.MachineName,
+                    _bluetoothAddress);
+                await peer.SendAsync(response, cancellationToken);
+            }
+
+            return;
+        }
+
+        if (packet.Type == RrrMessageType.Hello)
+        {
+            await HandleHelloAsync(datagram, packet, peer, cancellationToken);
+            return;
+        }
+
+        if (!_sessions.TryGetValue(packet.SessionId, out Session? session) ||
+            !session.Peer.IsSamePeer(peer))
+        {
+            return;
+        }
+
+        if (packet.Type == RrrMessageType.Pair)
+        {
+            await HandlePairAsync(datagram, packet, session, cancellationToken);
+            return;
+        }
+
+        if (session.Cipher is not null)
+        {
+            await HandleProtectedAsync(datagram, session, cancellationToken);
         }
     }
 
@@ -714,6 +962,10 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
 
         session.Device = requested;
         session.ApplicationActive = false;
+        // READY envoyé dès que le périphérique existe sur le bus VIIPER : c'est lui qui
+        // libère l'attente d'ouverture côté téléphone, les notifications d'interface
+        // suivantes ne doivent jamais retarder ce chemin.
+        byte[] readyFrame = await SendProtectedAsync(session, RrrMessageType.Ready, [], cancellationToken);
         string endpointText = session.Peer.Identity is IPEndPoint endpoint
             ? endpoint.Address.ToString()
             : session.Peer.DisplayName;
@@ -728,7 +980,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
             EndpointText: endpointText,
             PairingId: (byte[])session.PairingId.Clone(),
             DeviceType: requested));
-        return await SendProtectedAsync(session, RrrMessageType.Ready, [], cancellationToken);
+        return readyFrame;
     }
 
     private void ApplyState(Session session, byte[] payload)
@@ -738,7 +990,15 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
             throw new RrrProtocolException("STATE received before OPEN");
         }
 
-        RrrInputState state = RrrStateCodec.Decode(session.Device.Value, payload);
+        ApplyDecodedState(session, RrrStateCodec.Decode(session.Device.Value, payload));
+    }
+
+    /// <summary>
+    /// Applique un état STATE déjà décodé : commun au chemin normal et aux rafales RFCOMM
+    /// confluées, afin que les deux voies injectent exactement les mêmes transitions.
+    /// </summary>
+    private void ApplyDecodedState(Session session, RrrInputState state)
+    {
         switch (state)
         {
             case RrrKeyboardState keyboard:
@@ -775,6 +1035,20 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                 }
 
                 session.GamepadInjector.Apply(gamepad);
+                bool guideNow = (gamepad.Buttons & RrrGamepadButtons.Guide) != 0;
+                bool guidePrev = (_lastGamepadButtonsForGuide & RrrGamepadButtons.Guide) != 0;
+                _lastGamepadButtonsForGuide = gamepad.Buttons;
+                if (guideNow && !guidePrev && _guideGameBarShortcutEnabled)
+                {
+                    try
+                    {
+                        _gameBarShortcutSender();
+                    }
+                    catch
+                    {
+                    }
+                }
+
                 Interlocked.Increment(ref _gamepadStatesReceived);
                 Volatile.Write(
                     ref _gamepadLastButtonsAndDpad,
@@ -800,6 +1074,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         _gamepadActive = false;
         _gamepadProfileName = "aucun";
         _gamepadViiperTarget = "—";
+        _lastGamepadButtonsForGuide = 0;
         Volatile.Write(ref _activeViiperInjector, null);
         Interlocked.Exchange(ref _gamepadStatesReceived, 0);
         Volatile.Write(ref _gamepadLastButtonsAndDpad, 0);

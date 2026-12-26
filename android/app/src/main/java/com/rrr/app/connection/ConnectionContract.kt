@@ -88,7 +88,16 @@ data class GamepadState(
 ) : InputState
 
 interface PcDiscovery {
-    suspend fun findTargets(): List<Target>
+    /**
+     * Recherche les compagnons sur les réseaux IPv4 locaux.
+     *
+     * [preferredSubnets] contient les sous-réseaux USB actifs (rndis0/usb0) en mode partage de
+     * connexion : une réponse du PC vue sur un autre sous-réseau (ancien Wi-Fi) est alors écartée
+     * au profit de l'adresse USB, qui est la seule atteignable par le câble.
+     */
+    suspend fun findTargets(
+        preferredSubnets: List<AndroidLocalNetworks.Subnet> = emptyList(),
+    ): List<Target>
 }
 
 interface SavedTargetStore {

@@ -97,6 +97,7 @@ data class GamepadVisualState(
     val keyboardZonePressed: Boolean = false,
     val disconnectZonePressed: Boolean = false,
     val micActive: Boolean = false,
+    val gameAudioActive: Boolean = false,
 )
 
 /**
@@ -147,6 +148,12 @@ sealed interface HitZone {
     data class Disconnect(
         val rect: Rect,
         override val priority: Int = 20,
+    ) : HitZone
+
+    data class ToggleGameAudio(
+        val center: Offset,
+        val radius: Float,
+        override val priority: Int = 22,
     ) : HitZone
 }
 

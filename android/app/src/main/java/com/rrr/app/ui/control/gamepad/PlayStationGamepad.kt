@@ -39,9 +39,9 @@ fun buildPlayStationHitZones(
     val dpadCenter = Offset(if (isPs5) 166f - lw else 160f - lw, if (isPs5) 280f else 284f)
     val dpadR = if (isPs5) 104f else 108f
 
-    val faceCenter = Offset(if (isPs5) 834f + rw else 840f + rw, if (isPs5) 280f else 284f)
-    val faceOrbit = if (isPs5) 64f else 66f
-    val faceR = 39f
+    val faceCenter = Offset(if (isPs5) 850f + rw else 850f + rw, if (isPs5) 280f else 284f)
+    val faceOrbit = 72f
+    val faceR = 45f // ~65 dp zone tactile, espacement net en losange pour jeux de combat
 
     val leftStickCenter = Offset(if (isPs5) 326f else 318f, if (isPs5) 392f else 394f)
     val rightStickCenter = Offset(if (isPs5) 674f else 682f, if (isPs5) 392f else 394f)
@@ -86,6 +86,7 @@ fun buildPlayStationHitZones(
         HitZone.Button(GamepadButton.GUIDE, Offset(500f, if (isPs5) 390f else 398f), 36f, priority = 16),
         HitZone.Button(GamepadButton.MUTE, Offset(430f, if (isPs5) 390f else 402f), 24f, priority = 15),
         HitZone.Button(GamepadButton.TOUCHPAD, Offset(570f, if (isPs5) 390f else 402f), 24f, priority = 15),
+        HitZone.ToggleGameAudio(Offset(500f, 340f), 22f, priority = 18),
 
         // Bottom telemetry dock interactive buttons
         HitZone.OpenKeyboard(Rect(478f, dockTop, 658f, dockBottom), priority = 25),
@@ -256,11 +257,11 @@ fun DrawScope.drawPs4Gamepad(
         isPs5 = false,
     )
 
-    // 8. Right neon PlayStation action buttons (△ ○ ✕ □)
+    // 8. Right neon PlayStation action buttons (△ ○ ✕ □) — agrandis pour le pouce / jeux de combat
     drawPlayStationFaceCluster(
-        center = Offset(840f + rw, 284f),
-        orbitRadius = 66f,
-        buttonRadius = 35f,
+        center = Offset(850f + rw, 284f),
+        orbitRadius = 72f,
+        buttonRadius = 42f,
         held = state.heldButtons,
     )
 
@@ -307,6 +308,12 @@ fun DrawScope.drawPs4Gamepad(
         radius = 30f,
         ringColor = GamepadPalette.Ps4Blue,
         pressed = GamepadButton.GUIDE in state.heldButtons,
+    )
+    drawGameAudioToggleButton(
+        center = Offset(500f, 340f),
+        radius = 18f,
+        active = state.gameAudioActive,
+        accent = GamepadPalette.Ps4Cyan,
     )
 
     drawSmallRoundConsoleButton(
@@ -515,11 +522,11 @@ fun DrawScope.drawPs5Gamepad(
         isPs5 = true,
     )
 
-    // 9. Right neon PlayStation action buttons (△ ○ ✕ □)
+    // 9. Right neon PlayStation action buttons (△ ○ ✕ □) — agrandis pour le pouce / jeux de combat
     drawPlayStationFaceCluster(
-        center = Offset(834f + rw, 280f),
-        orbitRadius = 64f,
-        buttonRadius = 33f,
+        center = Offset(850f + rw, 280f),
+        orbitRadius = 72f,
+        buttonRadius = 42f,
         held = state.heldButtons,
     )
 
@@ -557,6 +564,12 @@ fun DrawScope.drawPs5Gamepad(
         radius = 28f,
         ringColor = Color(0xFF9AC2FF),
         pressed = GamepadButton.GUIDE in state.heldButtons,
+    )
+    drawGameAudioToggleButton(
+        center = Offset(500f, 340f),
+        radius = 18f,
+        active = state.gameAudioActive,
+        accent = GamepadPalette.Ps5Blue,
     )
     drawPs5HorizontalPill(
         center = Offset(568f, 390f),

@@ -74,6 +74,9 @@ class RrrSessionTransportTest {
             transport.connect(Target("loopback", "127.0.0.1"))
             assertEquals(ConnectionState.Connected, transport.state.value)
             channel.replayConfirmation()
+            // Sur RFCOMM l'état périodique ne tourne plus au repos : une entrée réelle prouve
+            // que la session rejoue bien des trames STATE après la répétition de confirmation.
+            transport.send(KeyboardState(0, listOf(0x04)))
             channel.awaitStateAfterReplay()
             assertEquals(ConnectionState.Connected, transport.state.value)
             transport.disconnect()
@@ -200,6 +203,9 @@ class RrrSessionTransportTest {
                 peerTimeoutMillis = 300,
                 reconnectDelaysMillis = listOf(1000),
                 releaseTimeoutMillis = 50,
+                // Au repos sur RFCOMM, le PING de keepalive part après cette durée sans trame :
+                // le test doit en voir bien avant le timeout de 300 ms.
+                rfcommIdleKeepaliveMillis = 50,
             ),
         )
 

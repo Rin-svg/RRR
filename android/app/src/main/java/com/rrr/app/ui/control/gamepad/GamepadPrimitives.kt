@@ -1225,3 +1225,82 @@ fun DrawScope.drawStickClickPill(
         )
     }
 }
+
+/**
+ * Bouton rond compact pour activer / couper le son du jeu PC -> téléphone (UDP 45802).
+ * Affiche une icône haut-parleur verte lumineuse quand actif, grise barrée quand coupé.
+ */
+fun DrawScope.drawGameAudioToggleButton(
+    center: Offset,
+    radius: Float,
+    active: Boolean,
+    accent: Color,
+) {
+    val ring = if (active) GamepadPalette.StatusConnected else Color(0xFF3E485B)
+    if (active) {
+        drawGlowCircle(center, radius, GamepadPalette.StatusConnected, coreWidth = 1.6f, intensity = 1.15f)
+    } else {
+        drawCircle(Color(0xFF06080B), radius + 3f, center)
+    }
+    drawCircle(
+        brush = Brush.verticalGradient(
+            if (active) listOf(Color(0xFF142A20), Color(0xFF0B1813))
+            else listOf(Color(0xFF272E3B), Color(0xFF13171F)),
+        ),
+        radius = radius,
+        center = center,
+    )
+    drawCircle(
+        color = if (active) ring else accent.copy(alpha = 0.35f),
+        radius = radius,
+        center = center,
+        style = Stroke(if (active) 1.8f else 1.2f),
+    )
+
+    val fg = if (active) GamepadPalette.StatusConnected else GamepadPalette.TextSecondary
+    val speaker = Path().apply {
+        moveTo(center.x - 7.5f, center.y - 3.2f)
+        lineTo(center.x - 3.8f, center.y - 3.2f)
+        lineTo(center.x + 1.0f, center.y - 6.8f)
+        lineTo(center.x + 1.0f, center.y + 6.8f)
+        lineTo(center.x - 3.8f, center.y + 3.2f)
+        lineTo(center.x - 7.5f, center.y + 3.2f)
+        close()
+    }
+    drawPath(speaker, fg)
+    if (active) {
+        drawArc(
+            color = fg,
+            startAngle = -45f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = Offset(center.x - 1.5f, center.y - 4.8f),
+            size = Size(8.5f, 9.6f),
+            style = Stroke(1.6f, cap = StrokeCap.Round),
+        )
+        drawArc(
+            color = fg.copy(alpha = 0.72f),
+            startAngle = -45f,
+            sweepAngle = 90f,
+            useCenter = false,
+            topLeft = Offset(center.x - 2.0f, center.y - 7.6f),
+            size = Size(13.0f, 15.2f),
+            style = Stroke(1.4f, cap = StrokeCap.Round),
+        )
+    } else {
+        drawLine(
+            color = GamepadPalette.DisconnectRed.copy(alpha = 0.9f),
+            start = Offset(center.x + 3.2f, center.y - 4.2f),
+            end = Offset(center.x + 8.5f, center.y + 4.2f),
+            strokeWidth = 1.8f,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = GamepadPalette.DisconnectRed.copy(alpha = 0.9f),
+            start = Offset(center.x + 8.5f, center.y - 4.2f),
+            end = Offset(center.x + 3.2f, center.y + 4.2f),
+            strokeWidth = 1.8f,
+            cap = StrokeCap.Round,
+        )
+    }
+}

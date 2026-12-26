@@ -3,6 +3,7 @@ package com.rrr.app.connection.protocol
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.rrr.app.connection.AndroidLocalNetworks
 import com.rrr.app.connection.Target
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +60,14 @@ class UdpDatagramChannel(
 
     private fun bindToTargetNetwork(socket: DatagramSocket, destination: InetAddress) {
         val appContext = context ?: return
+        // Destination sur le lien de partage USB (rndis0/usb0) : le routage noyau de cette
+        // interface fait foi. Sans ce garde-fou, un Wi-Fi dont le sous-réseau recouvre celui du
+        // tethering ferait lier le socket au Wi-Fi et la session partirait sur la mauvaise
+        // interface (le PC n'y répond pas : « compagnon introuvable »).
+        val host = destination.hostAddress
+        if (host != null && AndroidLocalNetworks.usbIpv4Subnets().any { it.contains(host) }) {
+            return
+        }
         val manager = appContext.getSystemService(ConnectivityManager::class.java)
             ?: return
         val isLocalDestination = destination.isSiteLocalAddress ||

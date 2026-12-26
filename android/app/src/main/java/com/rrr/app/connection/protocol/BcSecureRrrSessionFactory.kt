@@ -14,7 +14,17 @@ class BcSecureRrrSessionFactory(
     private val channelProvider: suspend (Target) -> RrrFrameChannel,
     private val pairingSecretStore: PairingSecretStore,
     private val secureRandom: SecureRandom = SecureRandom(),
+    /**
+     * Délai d'attente des réponses finales HELLO/PAIR : 2 s en Wi-Fi/USB, 8 s en Bluetooth
+     * ([com.rrr.app.connection.bluetooth.BLUETOOTH_SESSION_TIMEOUT_MILLIS]) car VIIPER met
+     * 300 à 600 ms (parfois plus au premier montage HID) avant de répondre.
+     */
+    private val finalReplyTimeoutMillis: Int = FINAL_REPLY_TIMEOUT_MILLIS,
 ) : SecureRrrSessionFactory {
+    init {
+        require(finalReplyTimeoutMillis > 0) { "Final reply timeout must be positive" }
+    }
+
     override suspend fun establish(
         target: Target,
         requestPairingCode: suspend () -> CharArray,
@@ -39,7 +49,11 @@ class BcSecureRrrSessionFactory(
         var established = false
         try {
             channel = channelProvider(target)
-            val helloAck = RrrHelloClient(channel, secureRandom).begin(pairingId)
+            val helloAck = RrrHelloClient(
+                channel,
+                secureRandom,
+                finalReplyTimeoutMillis,
+            ).begin(pairingId)
             if (helloAck.pairingKnown != (storedSecret != null)) {
                 throw SecurityException("Phone and PC disagree about the pairing state")
             }
@@ -162,7 +176,7 @@ class BcSecureRrrSessionFactory(
         }
         return receiveExpected(
             channel,
-            FINAL_REPLY_TIMEOUT_MILLIS,
+            finalReplyTimeoutMillis,
             sessionId,
             expectedSequence,
             expectedStage,
@@ -184,7 +198,7 @@ class BcSecureRrrSessionFactory(
         val response = async {
             receiveExpected(
                 channel,
-                FINAL_REPLY_TIMEOUT_MILLIS,
+                finalReplyTimeoutMillis,
                 sessionId,
                 expectedSequence,
                 expectedStage,

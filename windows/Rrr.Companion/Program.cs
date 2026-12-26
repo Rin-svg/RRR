@@ -45,6 +45,12 @@ internal static class Program
                 : null;
 
             using MicAudioReceiver micReceiver = new(statusReporter: window.ReportStatus);
+            using VbcableRuntimeManager vbcableRuntime = new(
+                statusReporter: window.ReportStatus,
+                noticeShower: window.ShowNotice,
+                noticeClearer: window.ClearNotice,
+                micRefreshRequested: () => micReceiver.RefreshOutputDevice());
+            using GameAudioLoopbackSender gameAudioSender = new(statusReporter: window.ReportStatus);
             await using UdpCompanionServer udpServer = new(
                 companionId: Security.CompanionIdentity.LoadOrCreate(),
                 bluetoothAddress: bluetoothAddress,
@@ -60,7 +66,10 @@ internal static class Program
                 udpServer.ForgetDeviceAsync);
             window.ConfigureDiagnostics(
                 udpServer.GetGamepadDiagnostics,
-                micReceiver.GetStatus);
+                micReceiver.GetStatus,
+                gameAudioSender.GetStatus,
+                enabled => udpServer.GuideGameBarShortcutEnabled = enabled,
+                udpServer.GuideGameBarShortcutEnabled);
 
             bool bluetoothReady = false;
             RfcommCompanionServer? rfcommServer = null;
@@ -68,23 +77,30 @@ internal static class Program
             [
                 udpServer.RunAsync(cancellation.Token),
                 micReceiver.RunAsync(cancellation.Token),
+                gameAudioSender.RunAsync(cancellation.Token),
             ];
 
             if (bluetoothAddress is not null)
             {
                 try
                 {
-                    rfcommServer = new RfcommCompanionServer(udpServer, window.ReportStatus);
+                    rfcommServer = new RfcommCompanionServer(
+                        udpServer,
+                        window.ReportStatus,
+                        listeningStarted: () => window.UpdateRfcommStatus(
+                            "écoute active — le serveur démarre automatiquement avec le compagnon"));
                     bluetoothReady = true;
                     servers.Add(RunRfcommSafelyAsync(rfcommServer, window, cancellation.Token));
                 }
                 catch (Exception exception)
                 {
+                    window.UpdateRfcommStatus($"indisponible — {exception.Message}");
                     window.ReportStatus($"Serveur Bluetooth RFCOMM indisponible : {exception.Message}");
                 }
             }
             else
             {
+                window.UpdateRfcommStatus("indisponible — adaptateur Bluetooth absent sur ce PC");
                 window.ReportStatus("Bluetooth indisponible sur ce PC (Wi-Fi et USB restent actifs).");
             }
 
@@ -96,7 +112,12 @@ internal static class Program
                 window.UpdateFirewallStatus(firewall);
             }, cancellation.Token);
 
-            _ = Task.Run(() => viiperRuntime.EnsureStartedAsync(cancellation.Token), cancellation.Token);
+            // Séquence unique : préparer VB-CABLE d'abord, puis VIIPER, pour ne pas mélanger les bandeaux.
+            _ = Task.Run(async () =>
+            {
+                await vbcableRuntime.EnsureInstalledAsync(cancellation.Token);
+                await viiperRuntime.EnsureStartedAsync(cancellation.Token);
+            }, cancellation.Token);
 
             try
             {
@@ -170,6 +191,7 @@ internal static class Program
         }
         catch (Exception exception)
         {
+            window.UpdateRfcommStatus($"arrêté — {exception.Message}");
             window.ReportStatus($"Bluetooth RFCOMM arrêté ({exception.Message}) — Wi-Fi et USB restent actifs.");
             window.UpdateTransportAvailability(NetworkEnvironment.DetectTransports(bluetoothServerReady: false));
         }

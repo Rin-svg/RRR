@@ -51,7 +51,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
 /** Traduit tous les codes d'erreur réseau/protocole de Rafael en messages clairs en français. */
-fun rrrErrorMessage(code: RrrErrorCode): String = when (code) {
+fun rrrErrorMessage(code: RrrErrorCode, mode: Mode): String = when (code) {
     RrrErrorCode.PS3_UNSUPPORTED -> CompatibilityMessages.messageFor(IncompatibilityCode.PS3_UNSUPPORTED)
     RrrErrorCode.BT_HID_UNAVAILABLE -> CompatibilityMessages.messageFor(IncompatibilityCode.BT_HID_UNAVAILABLE)
     RrrErrorCode.COMPANION_UNREACHABLE -> CompatibilityMessages.messageFor(IncompatibilityCode.COMPANION_UNREACHABLE)
@@ -63,7 +63,14 @@ fun rrrErrorMessage(code: RrrErrorCode): String = when (code) {
     RrrErrorCode.PAIRING_REJECTED -> "Code d'appairage refusé ou expiré. Relancez l'appairage sur le PC."
     RrrErrorCode.AUTHENTICATION_FAILED -> "Authentification échouée. Réappairez ce téléphone avec le PC."
     RrrErrorCode.MALFORMED_MESSAGE -> "Message invalide reçu du compagnon. Vérifiez les versions des deux apps."
-    RrrErrorCode.TIMEOUT -> "Délai dépassé : aucune réponse du compagnon Windows. Vérifiez que le PC et le téléphone sont sur le même réseau et que le pare-feu Windows autorise RRR Compagnon."
+    // En Bluetooth, le pare-feu Windows n'a aucun rapport avec le lien : on donne la seule
+    // piste utile (compagnon ouvert sur le PC) au lieu de renvoyer vers le réseau local.
+    RrrErrorCode.TIMEOUT ->
+        if (mode == Mode.BLUETOOTH) {
+            "Délai dépassé en Bluetooth : vérifiez que RRR Compagnon est ouvert sur le PC puis réessayez."
+        } else {
+            "Délai dépassé : aucune réponse du compagnon Windows. Vérifiez que le PC et le téléphone sont sur le même réseau et que le pare-feu Windows autorise RRR Compagnon."
+        }
 }
 
 @Composable
@@ -117,7 +124,7 @@ fun ConnectingScreen(
                 Text(text = "Échec de la connexion", color = RrrRed, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = rrrErrorMessage(current.error.code),
+                    text = rrrErrorMessage(current.error.code, mode),
                     color = RrrTextDim,
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center,

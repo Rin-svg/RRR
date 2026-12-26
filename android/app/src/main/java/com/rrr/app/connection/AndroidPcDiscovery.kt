@@ -31,7 +31,9 @@ class AndroidPcDiscovery(
         require(scanWindowMillis > 0)
     }
 
-    override suspend fun findTargets(): List<Target> = withContext(Dispatchers.IO) {
+    override suspend fun findTargets(
+        preferredSubnets: List<AndroidLocalNetworks.Subnet>,
+    ): List<Target> = withContext(Dispatchers.IO) {
         val manager = appContext.getSystemService(ConnectivityManager::class.java)
             ?: throw IOException("Android network service is unavailable")
         val networks = manager.allNetworks.mapNotNull { network ->
@@ -42,25 +44,18 @@ class AndroidPcDiscovery(
         }
         val request = RrrDiscoveryCodec.request()
         val found = LinkedHashMap<String, Target>()
-        if (networks.isNotEmpty()) {
-            networks.forEach { (_, broadcasts) ->
-                scanNetwork(broadcasts, request).forEach { target ->
-                    found.putIfAbsent(target.companionId.orEmpty(), target)
-                }
-            }
+        // Les réseaux déclarés par ConnectivityManager (Wi-Fi, cellulaire…)…
+        val declaredBroadcasts = networks.flatMap { (_, broadcasts) -> broadcasts }
+        // …ne couvrent jamais rndis0/usb0 : le partage de connexion n'expose pas d'objet Network.
+        // On balaie donc aussi les broadcasts IPv4 vus par le noyau, sinon l'adresse USB du PC
+        // n'est découverte que si le PC ne répond nulle part ailleurs (sinon l'IP Wi-Fi gagne).
+        val broadcasts = (declaredBroadcasts + localIpv4BroadcastAddresses()).distinct()
+        if (broadcasts.isEmpty() && networks.isEmpty()) {
+            throw IOException("No local IPv4 network is available for companion discovery")
         }
-        // Certains appareils exposent une interface Wi-Fi ou USB locale sans la déclarer
-        // correctement dans ConnectivityManager : si rien n'est trouvé (ou aucun réseau
-        // déclaré), on balaie aussi les adresses de broadcast IPv4 du noyau.
-        if (found.isEmpty()) {
-            val broadcasts = localIpv4BroadcastAddresses()
-            if (broadcasts.isEmpty() && networks.isEmpty()) {
-                throw IOException("No local IPv4 network is available for companion discovery")
-            }
-            if (broadcasts.isNotEmpty()) {
-                scanNetwork(broadcasts, request).forEach { target ->
-                    found.putIfAbsent(target.companionId.orEmpty(), target)
-                }
+        if (broadcasts.isNotEmpty()) {
+            scanNetwork(broadcasts, request, preferredSubnets).forEach { target ->
+                mergeDiscoveredTarget(found, target, preferredSubnets)
             }
         }
         found.values.toList()
@@ -79,6 +74,7 @@ class AndroidPcDiscovery(
     private fun scanNetwork(
         broadcasts: List<InetAddress>,
         request: ByteArray,
+        preferredSubnets: List<AndroidLocalNetworks.Subnet>,
     ): List<Target> {
         val targets = LinkedHashMap<String, Target>()
         DatagramSocket(null).use { socket ->
@@ -116,12 +112,16 @@ class AndroidPcDiscovery(
                 } ?: continue
 
                 val address = normalizeHostAddress(packet.address) ?: continue
-                targets[response.companionId] = Target(
-                    name = response.name,
-                    address = address,
-                    companionId = response.companionId,
-                    networkAddress = address,
-                    bluetoothAddress = response.bluetoothAddress,
+                mergeDiscoveredTarget(
+                    targets,
+                    Target(
+                        name = response.name,
+                        address = address,
+                        companionId = response.companionId,
+                        networkAddress = address,
+                        bluetoothAddress = response.bluetoothAddress,
+                    ),
+                    preferredSubnets,
                 )
             }
         }
@@ -156,4 +156,35 @@ class AndroidPcDiscovery(
         private const val DEFAULT_SCAN_WINDOW_MILLIS = 500L
         private const val NANOS_PER_MILLI = 1_000_000L
     }
+}
+
+/**
+ * Fusionne une réponse de découverte dans [found] (clé : identifiant du compagnon).
+ *
+ * En partage de connexion USB, le PC répond aussi sur son lien Wi-Fi : si l'IP Wi-Fi est reçue
+ * en premier, elle remplaçait l'adresse USB et la session partait vers une adresse injoignable
+ * (« compagnon introuvable »). Avec [preferredSubnets] (sous-réseaux rndis0/usb0 actifs),
+ * l'adresse USB l'emporte ; sans préférence, la première réponse gagne comme avant.
+ */
+internal fun mergeDiscoveredTarget(
+    found: MutableMap<String, Target>,
+    candidate: Target,
+    preferredSubnets: List<AndroidLocalNetworks.Subnet>,
+) {
+    val key = candidate.companionId.orEmpty()
+    found[key] = pickPreferredTarget(found[key], candidate, preferredSubnets)
+}
+
+/** Renvoie [candidate] uniquement si son adresse est dans un sous-réseau privilégié et pas [existing]. */
+internal fun pickPreferredTarget(
+    existing: Target?,
+    candidate: Target,
+    preferredSubnets: List<AndroidLocalNetworks.Subnet>,
+): Target {
+    if (existing == null) return candidate
+    if (preferredSubnets.isEmpty()) return existing
+    val candidatePreferred = preferredSubnets.any { it.contains(candidate.address) }
+    if (!candidatePreferred) return existing
+    val existingPreferred = preferredSubnets.any { it.contains(existing.address) }
+    return if (existingPreferred) existing else candidate
 }

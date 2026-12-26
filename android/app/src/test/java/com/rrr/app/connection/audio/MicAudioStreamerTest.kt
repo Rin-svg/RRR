@@ -1,15 +1,69 @@
 package com.rrr.app.connection.audio
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.abs
 
 class MicAudioStreamerTest {
     @Test
-    fun frameSizeMatches20msAt16kHzMono16Bit() {
+    fun frameSizeMatches10msAt48kHzMono16Bit() {
         assertEquals(45801, MicAudioStreamer.DEFAULT_PORT)
-        assertEquals(16_000, MicAudioStreamer.SAMPLE_RATE_HZ)
-        assertEquals(320, MicAudioStreamer.FRAME_SAMPLES)
-        assertEquals(640, MicAudioStreamer.FRAME_BYTES)
+        assertEquals(48_000, MicAudioStreamer.SAMPLE_RATE_HZ)
+        assertEquals(480, MicAudioStreamer.FRAME_SAMPLES)
+        assertEquals(960, MicAudioStreamer.FRAME_BYTES)
+        assertEquals(4, MicAudioStreamer.HEADER_BYTES)
+        assertEquals(964, MicAudioStreamer.PACKET_BYTES)
+    }
+
+    @Test
+    fun writesLittleEndianSequenceHeader() {
+        val packet = ByteArray(MicAudioStreamer.PACKET_BYTES)
+        MicAudioStreamer.writeSequenceHeader(packet, 0x01020304)
+        assertEquals(0x04.toByte(), packet[0])
+        assertEquals(0x03.toByte(), packet[1])
+        assertEquals(0x02.toByte(), packet[2])
+        assertEquals(0x01.toByte(), packet[3])
+        assertEquals(0.toByte(), packet[4])
+    }
+
+    @Test
+    fun softClipLeavesQuietSignalAndLimitsLoudOne() {
+        assertEquals(0.5f, MicAudioStreamer.softClip(0.5f), 1e-6f)
+        val clipped = MicAudioStreamer.softClip(2f)
+        assertTrue(clipped > 0.85f && clipped < 1f)
+        val negative = MicAudioStreamer.softClip(-2f)
+        assertTrue(negative < -0.85f && negative > -1f)
+        assertTrue(MicAudioStreamer.softClip(4f) <= 1f)
+        assertTrue(MicAudioStreamer.softClip(-4f) >= -1f)
+    }
+
+    @Test
+    fun highPassRemovesDcOffsetOverFrames() {
+        val sendBuffer = ByteArray(MicAudioStreamer.PACKET_BYTES)
+        val samples = FloatArray(MicAudioStreamer.FRAME_SAMPLES)
+        val filter = MicAudioStreamer.MicSignalFilter()
+        fun fill(pcm: Short) {
+            for (i in 0 until MicAudioStreamer.FRAME_SAMPLES) {
+                val offset = MicAudioStreamer.HEADER_BYTES + i * 2
+                sendBuffer[offset] = (pcm.toInt() and 0xff).toByte()
+                sendBuffer[offset + 1] = ((pcm.toInt() shr 8) and 0xff).toByte()
+            }
+        }
+        fun readSample(index: Int): Short {
+            val offset = MicAudioStreamer.HEADER_BYTES + index * 2
+            return ((sendBuffer[offset].toInt() and 0xff) or
+                (sendBuffer[offset + 1].toInt() shl 8)).toShort()
+        }
+
+        fill(8000)
+        MicAudioStreamer.processFrame(sendBuffer, samples, filter)
+        val first = abs(readSample(0).toInt())
+        fill(8000)
+        MicAudioStreamer.processFrame(sendBuffer, samples, filter)
+        MicAudioStreamer.processFrame(sendBuffer, samples, filter)
+        val later = abs(readSample(MicAudioStreamer.FRAME_SAMPLES - 1).toInt())
+        assertTrue(later < first)
     }
 
     @Test
