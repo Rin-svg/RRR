@@ -93,6 +93,7 @@ object SlideChord {
         is HitZone.Stick -> hypot(p.x - zone.center.x, p.y - zone.center.y) <= zone.radius
         is HitZone.Dpad -> hypot(p.x - zone.center.x, p.y - zone.center.y) <= zone.outerRadius + margin
         is HitZone.OpenKeyboard -> rectHits(zone.rect, p, 0f)
+        is HitZone.Customize -> rectHits(zone.rect, p, 0f)
         is HitZone.Disconnect -> rectHits(zone.rect, p, 0f)
         is HitZone.ToggleGameAudio -> hypot(p.x - zone.center.x, p.y - zone.center.y) <= zone.radius
     }
@@ -180,7 +181,7 @@ class SlideChordState(val group: SlideGroup, val claimed: HitZone) {
     var triggerExited: Boolean = false
         private set
 
-    private var triggerInside = false
+    private var triggerEngaged = false
     private var triggerLatched = false
     private var lastAnalog = 0f
     private var triggerRect: Rect? = null
@@ -211,12 +212,13 @@ class SlideChordState(val group: SlideGroup, val claimed: HitZone) {
         heldMask = heldMask or slideBit(button)
     }
 
-    /** Contact initial sur un trigger : progression analogique existante (seuil 0.03 conservé). */
+    /** Contact initial sur un trigger : progression analogique bornée dans [0f, 1f]. */
     fun beginTrigger(progress: Float) {
-        triggerInside = true
+        val clamped = progress.coerceIn(0f, 1f)
+        triggerEngaged = true
         triggerLatched = false
-        lastAnalog = progress
-        triggerValue = progress
+        lastAnalog = clamped
+        triggerValue = clamped
     }
 
     /** Contact initial sur le D-pad : masque du secteur touché. */
@@ -248,40 +250,41 @@ class SlideChordState(val group: SlideGroup, val claimed: HitZone) {
                 heldMask = mask
             }
             SlideGroup.SHOULDER_LEFT, SlideGroup.SHOULDER_RIGHT -> {
-                // Bumper (LB/RB/L1/R1) : cumul jusqu'au up, aucune sortie.
+                // Bumper (LB/RB/L1/R1) : cumul symétrique jusqu'au up, aucune sortie.
                 val bRect = bumperRect
                 val bButton = bumperButton
-                if (bRect != null && bButton != null && bRect.contains(p)) {
+                val onBumper = bRect != null && bButton != null && bRect.contains(p)
+                if (bButton != null && onBumper) {
                     val bit = slideBit(bButton)
                     if (heldMask and bit == 0) {
                         heldMask = heldMask or bit
                         addedMask = bit
                     }
                 }
-                // Trigger : contact = analogique ; entrée par glisse = 1.0 forcée ; sortie = 0.
+                // Trigger (LT/RT/L2/R2) :
+                //  - entrée par glisse depuis bumper → 1.0 forcée et maintenue jusqu'au up/cancel.
+                //  - contact initial sur trigger → suivi analogique borné dans [0f, 1f], maintenu
+                //    même si le doigt glisse vers le bumper voisin ou sort du rectangle.
+                //  - jamais remis à 0 pendant un move() (relâché uniquement au UP/CANCEL).
                 val tRect = triggerRect
                 if (tRect != null) {
-                    val inside = tRect.contains(p)
-                    if (inside && !triggerInside) {
-                        triggerInside = true
+                    val insideTrigger = tRect.contains(p)
+                    if (insideTrigger && !triggerEngaged) {
+                        triggerEngaged = true
                         triggerLatched = true
                         triggerValue = 1f
                         triggerChanged = true
                         triggerEntered = true
-                    } else if (inside && !triggerLatched) {
-                        val progress = triggerProgress(p, tRect)
-                        if (abs(progress - lastAnalog) >= 0.03f) {
-                            lastAnalog = progress
-                            triggerValue = progress
-                            triggerChanged = true
-                        }
-                    } else if (!inside && triggerInside) {
-                        triggerInside = false
-                        triggerLatched = false
-                        if (triggerValue != 0f) {
-                            triggerValue = 0f
-                            triggerChanged = true
-                            triggerExited = true
+                    } else if (triggerEngaged && !triggerLatched && !onBumper) {
+                        val nearTriggerX = p.x >= tRect.left - tRect.width * 0.5f &&
+                            p.x <= tRect.right + tRect.width * 0.5f
+                        if (insideTrigger || (nearTriggerX && p.y > tRect.bottom)) {
+                            val progress = triggerProgress(p, tRect).coerceIn(0f, 1f)
+                            if (abs(progress - lastAnalog) >= 0.03f) {
+                                lastAnalog = progress
+                                triggerValue = progress
+                                triggerChanged = true
+                            }
                         }
                     }
                 }

@@ -80,6 +80,11 @@ data class RrrSessionPolicy(
      * La cadence [pingIntervalMillis] reste appliquée telle quelle en Wi-Fi et en USB.
      */
     val rfcommIdleKeepaliveMillis: Long = 2_000,
+    /**
+     * Cadence d'envoi des mouvements souris cumulés sur le canal stream (RFCOMM Bluetooth) :
+     * 8 ms (~120 Hz) avec flush immédiat des clics/molettes. Wi-Fi et USB inchangés.
+     */
+    val rfcommMouseMoveIntervalMillis: Long = 8,
 ) {
     init {
         require(connectionAttemptTimeoutMillis > 0)
@@ -91,6 +96,7 @@ data class RrrSessionPolicy(
         require(reconnectDelaysMillis.all { it > 0 })
         require(releaseTimeoutMillis > 0)
         require(rfcommIdleKeepaliveMillis > 0)
+        require(rfcommMouseMoveIntervalMillis > 0)
     }
 }
 
@@ -496,6 +502,9 @@ class RrrSessionTransport(
             policy.pingIntervalMillis
         }
         var nextStateAt = monotonicMillis() + policy.stateIntervalMillis
+        var nextRfcommMouseAt = 0L
+        var pendingRfcommMouse: MouseState? = null
+        var lastSentMouse: MouseState? = null
         while (true) {
             val now = monotonicMillis()
             // En stream, toute trame réelle (envoyée ou reçue, hors PING de keepalive) prouve
@@ -525,7 +534,11 @@ class RrrSessionTransport(
                 throw timeout
             }
 
-            val waitUntilSend = minOf(nextStateAt, nextPingAt) - now
+            var nextDeadline = minOf(nextStateAt, nextPingAt)
+            if (pendingRfcommMouse != null) {
+                nextDeadline = minOf(nextDeadline, nextRfcommMouseAt)
+            }
+            val waitUntilSend = nextDeadline - now
             val changedInput = session.pollInput() ?: if (waitUntilSend > 0) {
                 withTimeoutOrNull(waitUntilSend) {
                     session.waitForInput()
@@ -533,22 +546,70 @@ class RrrSessionTransport(
             } else {
                 null
             }
+
+            suspend fun dispatchInput(item: InputState) {
+                if (streamChannel && item is MouseState) {
+                    val prev = lastSentMouse
+                    val isDiscrete = prev == null ||
+                        item.buttons != prev.buttons ||
+                        item.wheelVertical != prev.wheelVertical ||
+                        item.wheelHorizontal != prev.wheelHorizontal
+                    val dispatchNow = monotonicMillis()
+                    if (isDiscrete || dispatchNow >= nextRfcommMouseAt) {
+                        // Clic/molette ou tick 8 ms atteint : envoi immédiat avec le cumul le plus récent.
+                        pendingRfcommMouse = null
+                        sendState(session, item)
+                        lastSentMouse = item
+                        nextRfcommMouseAt = monotonicMillis() + policy.rfcommMouseMoveIntervalMillis
+                    } else {
+                        // Mouvement pur entre deux ticks 8 ms : on conserve uniquement le cumul le plus récent.
+                        pendingRfcommMouse = item
+                    }
+                } else {
+                    // Si un mouvement souris RFCOMM attendait et qu'une entrée non-souris arrive,
+                    // on vide d'abord le mouvement pour préserver l'ordre exact.
+                    val flushedMouse = pendingRfcommMouse
+                    if (flushedMouse != null) {
+                        pendingRfcommMouse = null
+                        sendState(session, flushedMouse)
+                        lastSentMouse = flushedMouse
+                        nextRfcommMouseAt = monotonicMillis() + policy.rfcommMouseMoveIntervalMillis
+                    }
+                    sendState(session, item)
+                    if (item is MouseState) {
+                        lastSentMouse = item
+                    }
+                }
+            }
+
             if (changedInput != null) {
-                sendState(session, changedInput)
-                // Vide rapidement toute rafale restante (boutons déjà ordonnés, sticks fusionnés).
+                dispatchInput(changedInput)
+                // Vide rapidement toute rafale restante (boutons déjà ordonnés, sticks/souris fusionnés).
                 while (true) {
                     val next = session.pollInput() ?: break
-                    sendState(session, next)
+                    dispatchInput(next)
                 }
             }
 
             val afterInput = monotonicMillis()
+            val readyMouse = pendingRfcommMouse
+            if (streamChannel && readyMouse != null && afterInput >= nextRfcommMouseAt) {
+                pendingRfcommMouse = null
+                sendState(session, readyMouse)
+                lastSentMouse = readyMouse
+                nextRfcommMouseAt = afterInput + policy.rfcommMouseMoveIntervalMillis
+            }
+
             if (afterInput >= nextStateAt) {
                 // En stream, l'état périodique ne sert qu'à maintenir les entrées tenues par le
                 // compagnon : au repos (rien à retenir) il s'arrête, et c'est le keepalive
                 // léger qui reprend la main sans rejouer d'anciens états.
                 if (!streamChannel || session.holdsInput()) {
-                    sendState(session, currentInput.get())
+                    val snapshot = currentInput.get()
+                    sendState(session, snapshot)
+                    if (snapshot is MouseState) {
+                        lastSentMouse = snapshot
+                    }
                 }
                 nextStateAt = afterInput + policy.stateIntervalMillis
             }

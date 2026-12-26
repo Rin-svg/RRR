@@ -138,6 +138,7 @@ fun KeyboardControl(
     connected: Boolean = true,
     onSelectTab: (ControlTab) -> Unit = {},
     onDisconnect: () -> Unit = {},
+    onToggleOrientation: (currentlyPortrait: Boolean) -> Unit = {},
 ) {
     val machine = remember { KeyboardStateMachine() }
     val scope = rememberCoroutineScope()
@@ -289,20 +290,33 @@ fun KeyboardControl(
     val cutout = WindowInsets.displayCutout.asPaddingValues()
     val padL = cutout.calculateLeftPadding(layoutDir).coerceAtLeast(8.dp)
     val padR = cutout.calculateRightPadding(layoutDir).coerceAtLeast(8.dp)
+    val padTop = cutout.calculateTopPadding().coerceAtLeast(4.dp)
+    val padBottom = cutout.calculateBottomPadding().coerceAtLeast(4.dp)
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(Color(0xFF0C121A), Color(0xFF080C12))))
-            .padding(start = padL, end = padR, top = 4.dp, bottom = 4.dp),
+            .padding(start = padL, end = padR, top = padTop, bottom = padBottom),
     ) {
+        val isPortrait = maxHeight > maxWidth
         val compact = maxHeight < 340.dp
-        val baseFont = if (compact) 15.sp else 17.sp
+        val baseFont = when {
+            isPortrait -> 13.5.sp
+            compact -> 15.sp
+            else -> 17.sp
+        }
         val keyFont = if (largeFonts) (baseFont.value + 2.5f).sp else baseFont
-        val keyGap = 4.dp
+        val keyGap = if (isPortrait) 3.dp else 4.dp
         val barH = if (compact) 30.dp else 34.dp
-        val btnRowH = if (compact) 29.dp else 33.dp
+        val btnRowH = when {
+            isPortrait -> 48.dp
+            compact -> 29.dp
+            else -> 33.dp
+        }
         val crossWidth = if (compact) 104.dp else 122.dp
+        val effectiveKbWeight = if (isPortrait) 0.42f else balance.keyboardWeight
+        val effectivePadWeight = if (isPortrait) 0.58f else balance.padWeight
 
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             // ── Barre du haut compacte ─────────────────────────────────────────
@@ -383,6 +397,13 @@ fun KeyboardControl(
                     }
                 }
                 AccessToggle(
+                    label = if (isPortrait) "Paysage" else "Portrait",
+                    description = "Basculer entre mode Portrait et Paysage",
+                    active = isPortrait,
+                    modifier = Modifier.height(26.dp),
+                    onClick = { onToggleOrientation(isPortrait) },
+                )
+                AccessToggle(
                     label = "A+",
                     description = "Options d'accessibilité et répartition écran",
                     active = showOptions,
@@ -457,13 +478,11 @@ fun KeyboardControl(
                 }
             }
 
-            // ── Clavier : 58 % de la hauteur utile (5 rangées fixes) ───────────
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(balance.keyboardWeight),
-                verticalArrangement = Arrangement.spacedBy(keyGap),
-            ) {
+            val keyboardBlock: @Composable (Modifier) -> Unit = { kbMod ->
+                Column(
+                    modifier = kbMod,
+                    verticalArrangement = Arrangement.spacedBy(keyGap),
+                ) {
                 visibleRows.forEach { row ->
                     Row(
                         modifier = Modifier.fillMaxWidth().weight(1f),
@@ -525,100 +544,111 @@ fun KeyboardControl(
                         }
                     }
                 }
+                }
             }
 
-            // ── Trackpad + croix + clics : 42 % de la hauteur utile ────────────
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(balance.padWeight),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+            val touchpadBlock: @Composable (Modifier) -> Unit = { padMod ->
+                Column(
+                    modifier = padMod,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    TouchpadSurface(
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                        showDots = true,
-                        showCrosshair = true,
-                        showScrollRail = true,
-                        scrollRailWidth = if (compact) 28.dp else 34.dp,
-                        scrollModeHeld = scrollHeld,
-                        cornerRadius = 10.dp,
-                        glowBorder = true,
-                        moveScalePxPerDp = 2.0f,
-                        onMove = { dx, dy -> mouseEvent(MouseEvent.Move(dx, dy)) },
-                        onLeftClick = {
-                            mouseEvent(MouseEvent.ButtonDown(MouseButton.LEFT))
-                            mouseEvent(MouseEvent.ButtonUp(MouseButton.LEFT))
-                        },
-                        onRightClick = {
-                            mouseEvent(MouseEvent.ButtonDown(MouseButton.RIGHT))
-                            mouseEvent(MouseEvent.ButtonUp(MouseButton.RIGHT))
-                        },
-                        onScroll = { steps -> mouseEvent(MouseEvent.Scroll(steps)) },
-                        onScrollHV = { v, h -> mouseEvent(MouseEvent.Scroll(v, h)) },
+                    Row(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        Text(
-                            text = if (scrollHeld) "MODE DÉFILEMENT — glissez sur le pavé"
-                            else if (layout == KeyboardLayout.AZERTY) "PAVÉ TACTILE · 1 doigt : curseur · 2 doigts : défilement"
-                            else "TRACKPAD · 1 finger: move · 2 fingers: scroll",
-                            color = if (scrollHeld) KbCyan else KbTextDim,
-                            fontSize = if (compact) 9.sp else 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 4.dp),
+                        TouchpadSurface(
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            showDots = true,
+                            showCrosshair = true,
+                            showScrollRail = true,
+                            scrollRailWidth = if (compact) 28.dp else 34.dp,
+                            scrollModeHeld = scrollHeld,
+                            cornerRadius = if (isPortrait) 16.dp else 10.dp,
+                            glowBorder = true,
+                            moveScalePxPerDp = 2.0f,
+                            onMove = { dx, dy -> mouseEvent(MouseEvent.Move(dx, dy)) },
+                            onLeftClick = {
+                                mouseEvent(MouseEvent.ButtonDown(MouseButton.LEFT))
+                                mouseEvent(MouseEvent.ButtonUp(MouseButton.LEFT))
+                            },
+                            onRightClick = {
+                                mouseEvent(MouseEvent.ButtonDown(MouseButton.RIGHT))
+                                mouseEvent(MouseEvent.ButtonUp(MouseButton.RIGHT))
+                            },
+                            onScroll = { steps -> mouseEvent(MouseEvent.Scroll(steps)) },
+                            onScrollHV = { v, h -> mouseEvent(MouseEvent.Scroll(v, h)) },
+                        ) {
+                            Text(
+                                text = if (scrollHeld) "MODE DÉFILEMENT — glissez sur le pavé"
+                                else if (layout == KeyboardLayout.AZERTY) "PAVÉ TACTILE · 1 doigt : curseur · 2 doigts : défilement"
+                                else "TRACKPAD · 1 finger: move · 2 fingers: scroll",
+                                color = if (scrollHeld) KbCyan else KbTextDim,
+                                fontSize = if (compact) 9.sp else 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp),
+                            )
+                        }
+                        if (!isPortrait) {
+                            DirectionalCross(
+                                modifier = Modifier.width(crossWidth).fillMaxHeight(),
+                                fnActive = fnActive,
+                                highContrast = highContrast,
+                                pressedKeys = pressedKeys,
+                                onPress = { rawKeyDown(it) },
+                                onRelease = { rawKeyUp(it) },
+                            )
+                        }
+                    }
+
+                    // ── Boutons de souris ──────────────────────────────────────────
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(btnRowH),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        MouseBarButton(
+                            label = if (layout == KeyboardLayout.AZERTY) "CLIC GAUCHE" else "LEFT CLICK",
+                            pressed = MouseButton.LEFT in mouseButtons,
+                            highlight = true,
+                            highContrast = highContrast,
+                            fontSize = if (isPortrait) 11.5.sp else 10.5.sp,
+                            modifier = Modifier.weight(1.2f).fillMaxHeight(),
+                            onPress = { mouseEvent(MouseEvent.ButtonDown(MouseButton.LEFT)) },
+                            onRelease = { mouseEvent(MouseEvent.ButtonUp(MouseButton.LEFT)) },
+                        )
+                        MiddleScrollPillButton(
+                            label = if (layout == KeyboardLayout.AZERTY) "SCROLL" else "MIDDLE / SCROLL",
+                            active = scrollHeld || MouseButton.MIDDLE in mouseButtons,
+                            highContrast = highContrast,
+                            fontSize = 10.5.sp,
+                            modifier = Modifier.weight(0.85f).fillMaxHeight(),
+                            onHoldStart = { scrollHeld = true },
+                            onHoldEnd = { scrollHeld = false },
+                            onTapMiddleClick = {
+                                mouseEvent(MouseEvent.ButtonDown(MouseButton.MIDDLE))
+                                mouseEvent(MouseEvent.ButtonUp(MouseButton.MIDDLE))
+                            },
+                        )
+                        MouseBarButton(
+                            label = if (layout == KeyboardLayout.AZERTY) "CLIC DROIT" else "RIGHT CLICK",
+                            pressed = MouseButton.RIGHT in mouseButtons,
+                            highlight = false,
+                            highContrast = highContrast,
+                            fontSize = if (isPortrait) 11.5.sp else 10.5.sp,
+                            modifier = Modifier.weight(1.2f).fillMaxHeight(),
+                            onPress = { mouseEvent(MouseEvent.ButtonDown(MouseButton.RIGHT)) },
+                            onRelease = { mouseEvent(MouseEvent.ButtonUp(MouseButton.RIGHT)) },
                         )
                     }
-                    DirectionalCross(
-                        modifier = Modifier.width(crossWidth).fillMaxHeight(),
-                        fnActive = fnActive,
-                        highContrast = highContrast,
-                        pressedKeys = pressedKeys,
-                        onPress = { rawKeyDown(it) },
-                        onRelease = { rawKeyUp(it) },
-                    )
                 }
+            }
 
-                // ── Boutons de souris ──────────────────────────────────────────
-                Row(
-                    modifier = Modifier.fillMaxWidth().height(btnRowH),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    MouseBarButton(
-                        label = if (layout == KeyboardLayout.AZERTY) "CLIC GAUCHE" else "LEFT CLICK",
-                        pressed = MouseButton.LEFT in mouseButtons,
-                        highlight = true,
-                        highContrast = highContrast,
-                        fontSize = 10.5.sp,
-                        modifier = Modifier.weight(1.2f).fillMaxHeight(),
-                        onPress = { mouseEvent(MouseEvent.ButtonDown(MouseButton.LEFT)) },
-                        onRelease = { mouseEvent(MouseEvent.ButtonUp(MouseButton.LEFT)) },
-                    )
-                    MiddleScrollPillButton(
-                        label = if (layout == KeyboardLayout.AZERTY) "SCROLL" else "MIDDLE / SCROLL",
-                        active = scrollHeld || MouseButton.MIDDLE in mouseButtons,
-                        highContrast = highContrast,
-                        fontSize = 10.5.sp,
-                        modifier = Modifier.weight(0.85f).fillMaxHeight(),
-                        onHoldStart = { scrollHeld = true },
-                        onHoldEnd = { scrollHeld = false },
-                        onTapMiddleClick = {
-                            mouseEvent(MouseEvent.ButtonDown(MouseButton.MIDDLE))
-                            mouseEvent(MouseEvent.ButtonUp(MouseButton.MIDDLE))
-                        },
-                    )
-                    MouseBarButton(
-                        label = if (layout == KeyboardLayout.AZERTY) "CLIC DROIT" else "RIGHT CLICK",
-                        pressed = MouseButton.RIGHT in mouseButtons,
-                        highlight = false,
-                        highContrast = highContrast,
-                        fontSize = 10.5.sp,
-                        modifier = Modifier.weight(1.2f).fillMaxHeight(),
-                        onPress = { mouseEvent(MouseEvent.ButtonDown(MouseButton.RIGHT)) },
-                        onRelease = { mouseEvent(MouseEvent.ButtonUp(MouseButton.RIGHT)) },
-                    )
-                }
+            if (isPortrait) {
+                // Portrait : maximum de place en haut pour la souris au pouce + clavier accessible en bas.
+                touchpadBlock(Modifier.fillMaxWidth().weight(effectivePadWeight))
+                keyboardBlock(Modifier.fillMaxWidth().weight(effectiveKbWeight))
+            } else {
+                keyboardBlock(Modifier.fillMaxWidth().weight(effectiveKbWeight))
+                touchpadBlock(Modifier.fillMaxWidth().weight(effectivePadWeight))
             }
         }
     }

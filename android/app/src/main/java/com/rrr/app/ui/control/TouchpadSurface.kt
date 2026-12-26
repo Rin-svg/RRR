@@ -35,8 +35,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -210,6 +210,8 @@ fun TouchpadSurface(
                                 var rawTravel = 0f
                                 var accumScrollV = 0f
                                 var accumScrollH = 0f
+                                var activePointerId: PointerId? = null
+                                var hasLastSingle = false
                                 var lastSingleX = 0f
                                 var lastSingleY = 0f
                                 var hasLastCentroid = false
@@ -229,6 +231,8 @@ fun TouchpadSurface(
                                     val px = c.position.x
                                     val py = c.position.y
                                     if (initialCount == 0) {
+                                        activePointerId = c.id
+                                        hasLastSingle = true
                                         lastSingleX = px
                                         lastSingleY = py
                                         c.consume()
@@ -252,6 +256,8 @@ fun TouchpadSurface(
 
                                 maxPointers = initialCount
                                 if (initialCount >= 2) {
+                                    activePointerId = null
+                                    hasLastSingle = false
                                     hasLastCentroid = true
                                     lastCentroidX = sumInitX / initialCount
                                     lastCentroidY = sumInitY / initialCount
@@ -288,7 +294,16 @@ fun TouchpadSurface(
                                     if (pressedCount > maxPointers) maxPointers = pressedCount
 
                                     if (pressedCount >= 2) {
+                                        // Scroll à deux doigts : aucun déplacement curseur (dx = 0, dy = 0).
+                                        // On réinitialise activePointerId afin d'éviter tout saut lors de la
+                                        // transition 2 doigts -> 1 doigt.
                                         isDraggingMove = false
+                                        synchronized(moveLock) {
+                                            pendingMove[0] = 0f
+                                            pendingMove[1] = 0f
+                                        }
+                                        activePointerId = null
+                                        hasLastSingle = false
                                         val cx = sumX / pressedCount
                                         val cy = sumY / pressedCount
                                         if (hasLastCentroid) {
@@ -319,18 +334,33 @@ fun TouchpadSurface(
                                     } else {
                                         hasLastCentroid = false
                                         val p = changes[firstPressedIdx]
-                                        // Lire positionChange() AVANT consume() (sinon Compose renvoie Offset.Zero).
-                                        val delta = p.positionChange()
-                                        lastSingleX = p.position.x
-                                        lastSingleY = p.position.y
-                                        rawTravel += hypot(delta.x, delta.y)
+                                        val px = p.position.x
+                                        val py = p.position.y
+                                        // Suivi explicite d'un seul activePointerId : si le doigt actif change
+                                        // ou revient après un scroll à 2 doigts, on ré-ancre (delta = 0, aucun saut).
+                                        val deltaX: Float
+                                        val deltaY: Float
+                                        if (activePointerId != p.id || !hasLastSingle) {
+                                            activePointerId = p.id
+                                            hasLastSingle = true
+                                            lastSingleX = px
+                                            lastSingleY = py
+                                            deltaX = 0f
+                                            deltaY = 0f
+                                        } else {
+                                            deltaX = px - lastSingleX
+                                            deltaY = py - lastSingleY
+                                            lastSingleX = px
+                                            lastSingleY = py
+                                        }
+                                        rawTravel += hypot(deltaX, deltaY)
                                         if (!tapCancelled && rawTravel > tapSlopPx) tapCancelled = true
                                         if (!moveStarted && rawTravel > moveThresholdPx) moveStarted = true
-                                        if (moveStarted) {
+                                        if (moveStarted && (deltaX != 0f || deltaY != 0f)) {
                                             if (latestScrollHeld.value) {
                                                 isDraggingMove = false
-                                                accumScrollV += delta.y
-                                                accumScrollH += delta.x
+                                                accumScrollV += deltaY
+                                                accumScrollH += deltaX
                                                 var sv = 0
                                                 var sh = 0
                                                 while (accumScrollV >= scrollStepPx) { sv -= 1; accumScrollV -= scrollStepPx }
@@ -343,11 +373,11 @@ fun TouchpadSurface(
                                                 }
                                             } else {
                                                 // Courbe d'accélération douce façon pavé tactile Windows.
-                                                val distDp = hypot(delta.x, delta.y) / density
+                                                val distDp = hypot(deltaX, deltaY) / density
                                                 val accel = (0.95f + (distDp * 0.14f)).coerceIn(0.95f, 2.5f)
                                                 synchronized(moveLock) {
-                                                    pendingMove[0] += delta.x * moveScale * accel
-                                                    pendingMove[1] += delta.y * moveScale * accel
+                                                    pendingMove[0] += deltaX * moveScale * accel
+                                                    pendingMove[1] += deltaY * moveScale * accel
                                                 }
                                                 if (!isDraggingMove) isDraggingMove = true
                                             }
@@ -357,7 +387,7 @@ fun TouchpadSurface(
                                         }
                                     }
 
-                                    // Consommer uniquement après lecture de positionChange().
+                                    // Consommer après mise à jour de l'état de suivi.
                                     for (i in 0 until changes.size) {
                                         if (changes[i].pressed) changes[i].consume()
                                     }

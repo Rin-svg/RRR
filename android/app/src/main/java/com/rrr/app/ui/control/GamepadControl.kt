@@ -16,13 +16,24 @@ import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -40,9 +51,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerId
@@ -50,9 +66,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rrr.app.compatibility.Device
@@ -62,22 +80,31 @@ import com.rrr.app.emulation.GamepadEmulator
 import com.rrr.app.emulation.GamepadEvent
 import com.rrr.app.ui.ControlSender
 import com.rrr.app.ui.control.gamepad.CometTrail
+import com.rrr.app.ui.control.gamepad.ControlTransform
+import com.rrr.app.ui.control.gamepad.GamepadControlId
+import com.rrr.app.ui.control.gamepad.GamepadEditGestureState
+import com.rrr.app.ui.control.gamepad.GamepadLayoutConfig
 import com.rrr.app.ui.control.gamepad.GamepadPalette
 import com.rrr.app.ui.control.gamepad.GamepadViewport
 import com.rrr.app.ui.control.gamepad.GamepadVisualState
 import com.rrr.app.ui.control.gamepad.HitZone
+import com.rrr.app.ui.control.gamepad.SharedPrefsGamepadLayoutStore
 import com.rrr.app.ui.control.gamepad.ShockwavePool
 import com.rrr.app.ui.control.gamepad.SlideChord
 import com.rrr.app.ui.control.gamepad.SlideChordState
 import com.rrr.app.ui.control.gamepad.SlideGroup
+import com.rrr.app.ui.control.gamepad.applyLayoutToHitZones
 import com.rrr.app.ui.control.gamepad.buildPlayStationHitZones
+import com.rrr.app.ui.control.gamepad.buildVisualControlGeometries
 import com.rrr.app.ui.control.gamepad.buildXboxHitZones
+import com.rrr.app.ui.control.gamepad.drawDesignText
 import com.rrr.app.ui.control.gamepad.drawPs4Gamepad
 import com.rrr.app.ui.control.gamepad.drawPs5Gamepad
 import com.rrr.app.ui.control.gamepad.drawXboxGamepad
 import com.rrr.app.ui.control.gamepad.rememberRrrHaptics
 import com.rrr.app.ui.control.gamepad.slideBit
 import com.rrr.app.ui.control.gamepad.slideGroupOf
+import com.rrr.app.ui.control.gamepad.transformedBoundsOf
 import com.rrr.app.ui.control.gamepad.triggerProgress
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -126,10 +153,16 @@ fun GamepadControl(
     var batteryPercent by remember { mutableIntStateOf(-1) }
     var isCharging by remember { mutableStateOf(false) }
     var keyboardPressed by remember { mutableStateOf(false) }
+    var customizePressed by remember { mutableStateOf(false) }
     var disconnectPressed by remember { mutableStateOf(false) }
     var micActive by remember { mutableStateOf(false) }
     var gameAudioActive by remember { mutableStateOf(false) }
     var guidePressedAtMs by remember(device) { mutableLongStateOf(0L) }
+
+    val layoutStore = remember(context) { SharedPrefsGamepadLayoutStore(context) }
+    var layoutConfig by remember(device) { mutableStateOf(layoutStore.load(device)) }
+    var editMode by remember(device) { mutableStateOf(false) }
+    var selectedControl by remember(device) { mutableStateOf<GamepadControlId?>(null) }
 
     // En Bluetooth, aucune route IP n'atteint le PC : les sockets UDP 45801/45802 ne sont
     // même pas créées, le clic se contente d'un message clair (voir GamepadAudioPolicy).
@@ -409,6 +442,7 @@ fun GamepadControl(
         isDemoMode = sender.isDemoMode,
         txPulse = txPulse,
         keyboardZonePressed = keyboardPressed,
+        customizeZonePressed = customizePressed,
         disconnectZonePressed = disconnectPressed,
         micActive = micActive,
         gameAudioActive = gameAudioActive,
@@ -421,8 +455,50 @@ fun GamepadControl(
         recoilDp = recoilOffset.value,
         chassisTiltX = tiltX.value,
         chassisTiltY = tiltY.value,
+        layout = layoutConfig,
+        editMode = editMode,
+        selectedControl = selectedControl,
         modifier = modifier,
         onImpact = { dx, dy, strength -> triggerRecoil(dx, dy, strength) },
+        onToggleEditMode = {
+            val next = !editMode
+            if (next) {
+                buttonCounts.clear()
+                heldButtons = emptySet()
+                pendingStickDirty[0] = false
+                pendingStickDirty[1] = false
+                pendingStick[0] = 0f
+                pendingStick[1] = 0f
+                pendingStick[2] = 0f
+                pendingStick[3] = 0f
+                leftStickActive = false
+                rightStickActive = false
+                leftStickDrag = Offset.Zero
+                rightStickDrag = Offset.Zero
+                leftTrigger = 0f
+                rightTrigger = 0f
+                keyboardPressed = false
+                customizePressed = false
+                disconnectPressed = false
+                sender.submit(emulator.releaseAll())
+            } else {
+                selectedControl = null
+                layoutStore.save(device, layoutConfig)
+            }
+            editMode = next
+        },
+        onSelectControl = { selectedControl = it },
+        onUpdateLayout = { updated, persist ->
+            layoutConfig = updated
+            if (persist) {
+                layoutStore.save(device, updated)
+            }
+        },
+        onResetLayout = {
+            layoutConfig = GamepadLayoutConfig.EMPTY
+            selectedControl = null
+            layoutStore.reset(device)
+        },
         onButtonDown = ::pressButton,
         onButtonUp = ::releaseButton,
         onStickChange = { isLeft, x, y, active ->
@@ -496,6 +572,7 @@ fun GamepadControl(
             }
         },
         onKeyboardPressedChange = { keyboardPressed = it },
+        onCustomizePressedChange = { customizePressed = it },
         onDisconnectPressedChange = { disconnectPressed = it },
         onOpenKeyboard = onOpenKeyboard,
         onDisconnect = onDisconnect,
@@ -511,6 +588,9 @@ private fun GamepadSurface(
     recoilDp: Offset = Offset.Zero,
     chassisTiltX: Float = 0f,
     chassisTiltY: Float = 0f,
+    layout: GamepadLayoutConfig = GamepadLayoutConfig.EMPTY,
+    editMode: Boolean = false,
+    selectedControl: GamepadControlId? = null,
     modifier: Modifier = Modifier,
     onImpact: (dirX: Float, dirY: Float, strength: Float) -> Unit = { _, _, _ -> },
     onButtonDown: (GamepadButton) -> Unit = {},
@@ -519,10 +599,15 @@ private fun GamepadSurface(
     onStickClick: (isLeft: Boolean) -> Unit = {},
     onTriggerChange: (isLeft: Boolean, value: Float) -> Unit = { _, _ -> },
     onKeyboardPressedChange: (Boolean) -> Unit = {},
+    onCustomizePressedChange: (Boolean) -> Unit = {},
     onDisconnectPressedChange: (Boolean) -> Unit = {},
     onOpenKeyboard: () -> Unit = {},
     onDisconnect: () -> Unit = {},
     onToggleGameAudio: () -> Unit = {},
+    onToggleEditMode: () -> Unit = {},
+    onSelectControl: (GamepadControlId?) -> Unit = {},
+    onUpdateLayout: (GamepadLayoutConfig, persist: Boolean) -> Unit = { _, _ -> },
+    onResetLayout: () -> Unit = {},
 ) {
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
@@ -538,14 +623,14 @@ private fun GamepadSurface(
     var fxFrameTick by remember { mutableLongStateOf(0L) }
     var fxActive by remember { mutableStateOf(false) }
 
-    // 60 fps frame driver — sleeps completely (0% CPU) when no shockwaves/comet/trigger pulse are active.
-    val triggerFullPull = state.leftTrigger >= 0.98f || state.rightTrigger >= 0.98f
-    LaunchedEffect(fxActive, triggerFullPull) {
-        while (fxActive || triggerFullPull) {
+    // 60 fps frame driver — sleeps completely (0% CPU) when no shockwaves/comet are active
+    // (L2/R2/LT/RT full-pull state is steady and never requires frame polling).
+    LaunchedEffect(fxActive) {
+        while (fxActive) {
             withFrameNanos {
                 val now = SystemClock.uptimeMillis()
                 fxFrameTick = now
-                if (!shockwaves.hasActive(now) && !touchpadComet.hasActive(now) && !triggerFullPull) {
+                if (!shockwaves.hasActive(now) && !touchpadComet.hasActive(now)) {
                     fxActive = false
                 }
             }
@@ -559,10 +644,15 @@ private fun GamepadSurface(
     val latestTrigger = rememberUpdatedState(onTriggerChange)
     val latestImpact = rememberUpdatedState(onImpact)
     val latestKbPressed = rememberUpdatedState(onKeyboardPressedChange)
+    val latestCustPressed = rememberUpdatedState(onCustomizePressedChange)
     val latestDiscPressed = rememberUpdatedState(onDisconnectPressedChange)
     val latestOpenKb = rememberUpdatedState(onOpenKeyboard)
     val latestDisconnect = rememberUpdatedState(onDisconnect)
     val latestToggleGameAudio = rememberUpdatedState(onToggleGameAudio)
+    val latestToggleEditMode = rememberUpdatedState(onToggleEditMode)
+    val latestSelectControl = rememberUpdatedState(onSelectControl)
+    val latestUpdateLayout = rememberUpdatedState(onUpdateLayout)
+    val latestSelectedControl = rememberUpdatedState(selectedControl)
 
     val profileAccent = when (state.device) {
         Device.XBOX -> GamepadPalette.XboxTeal
@@ -579,25 +669,90 @@ private fun GamepadSurface(
         val viewport = remember(widthPx, heightPx, safeLeftPx, safeRightPx) {
             GamepadViewport.compute(widthPx, heightPx, safeLeftPx, safeRightPx)
         }
-        val hitZones = remember(state.device, viewport) {
+        val baseHitZones = remember(state.device, viewport) {
             when (state.device) {
                 Device.XBOX -> buildXboxHitZones(viewport)
                 Device.PS5 -> buildPlayStationHitZones(viewport, isPs5 = true)
                 else -> buildPlayStationHitZones(viewport, isPs5 = false)
             }
         }
+        val controlGeometries = remember(state.device, viewport) {
+            buildVisualControlGeometries(state.device, viewport)
+        }
+        val clampedLayout = remember(layout, controlGeometries, viewport) {
+            layout.clampToViewport(controlGeometries, viewport)
+        }
+        val hitZones = remember(baseHitZones, controlGeometries, clampedLayout) {
+            applyLayoutToHitZones(baseHitZones, controlGeometries, clampedLayout)
+        }
+        val latestHitZones = rememberUpdatedState(hitZones)
+        val latestLayout = rememberUpdatedState(clampedLayout)
 
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    translationX = recoilXPx
-                    translationY = recoilYPx
-                    rotationX = chassisTiltX
-                    rotationY = chassisTiltY
+                    translationX = if (editMode) 0f else recoilXPx
+                    translationY = if (editMode) 0f else recoilYPx
+                    rotationX = if (editMode) 0f else chassisTiltX
+                    rotationY = if (editMode) 0f else chassisTiltY
                     cameraDistance = 14f * density.density
                 }
-                .pointerInput(state.device, viewport) {
+                .pointerInput(state.device, viewport, editMode) {
+                    if (editMode) {
+                        val editPointers = mutableMapOf<PointerId, Offset>()
+                        val gesture = GamepadEditGestureState()
+
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val currentLayout = latestLayout.value
+                                gesture.select(latestSelectedControl.value.takeIf { it != gesture.selectedId } ?: gesture.selectedId)
+                                val hadPointers = editPointers.isNotEmpty()
+                                var firstDownPos: Offset? = null
+                                for (change in event.changes) {
+                                    val designPos = viewport.toDesign(change.position)
+                                    if (change.pressed) {
+                                        val isNew = change.id !in editPointers
+                                        editPointers[change.id] = designPos
+                                        change.consume()
+                                        if (isNew && !hadPointers && firstDownPos == null) {
+                                            firstDownPos = designPos
+                                        }
+                                    } else if (change.id in editPointers) {
+                                        editPointers.remove(change.id)
+                                        change.consume()
+                                    }
+                                }
+
+                                if (firstDownPos != null) {
+                                    val previousSelected = gesture.selectedId
+                                    val nextSelected = gesture.onFirstPointerDown(
+                                        designPos = firstDownPos,
+                                        geometries = controlGeometries,
+                                        layout = currentLayout,
+                                    )
+                                    if (nextSelected != previousSelected) {
+                                        latestSelectControl.value(nextSelected)
+                                        if (nextSelected != null) haptics.buttonPress()
+                                    }
+                                }
+
+                                val updated = gesture.onPointersUpdate(
+                                    activePositions = editPointers.values.toList(),
+                                    geometries = controlGeometries,
+                                    layout = latestLayout.value,
+                                    viewport = viewport,
+                                )
+                                if (updated != null) {
+                                    latestUpdateLayout.value(updated, false)
+                                } else if (editPointers.isEmpty() && gesture.consumeDirty()) {
+                                    latestUpdateLayout.value(latestLayout.value, true)
+                                }
+                            }
+                        }
+                    }
+
                     // Marges en unités design (1 dp = density px, 1 unité design = viewport.scale px).
                     val groupMargin = with(density) { 4.dp.toPx() } / viewport.scale
                     val palmMargin = with(density) { 14.dp.toPx() } / viewport.scale
@@ -606,11 +761,12 @@ private fun GamepadSurface(
                     awaitPointerEventScope {
                         while (true) {
                             val event = awaitPointerEvent()
+                            val hitZonesNow = latestHitZones.value
                             val now = SystemClock.uptimeMillis()
                             event.changes.forEach { change ->
                                 val designPos = viewport.toDesign(change.position)
                                 if (change.pressed && change.id !in active) {
-                                    val zone = SlideChord.claimZone(hitZones, designPos, groupMargin)
+                                    val zone = SlideChord.claimZone(hitZonesNow, designPos, groupMargin)
                                     // Marge anti-paume : uniquement au contact initial (jamais au glissé).
                                     val firstContact = !change.previousPressed
                                     val inPalmMargin = firstContact && (
@@ -618,7 +774,7 @@ private fun GamepadSurface(
                                             designPos.x >= viewport.designMaxX - palmMargin ||
                                             designPos.y >= viewport.designMaxY - palmMargin
                                         )
-                                    val dockZone = zone is HitZone.OpenKeyboard || zone is HitZone.Disconnect
+                                    val dockZone = zone is HitZone.OpenKeyboard || zone is HitZone.Customize || zone is HitZone.Disconnect
                                     when {
                                         inPalmMargin && !dockZone -> {
                                             change.consume()
@@ -631,7 +787,7 @@ private fun GamepadSurface(
                                             if (group != null) {
                                                 // ── Glissé multi-boutons cumulatif ──
                                                 val chord = SlideChordState(group, zone)
-                                                chord.begin(hitZones)
+                                                chord.begin(hitZonesNow)
                                                 active[change.id] = ActiveTouch.Chord(chord)
                                                 val zoneButton = when (zone) {
                                                     is HitZone.Button -> zone.button
@@ -790,6 +946,11 @@ private fun GamepadSurface(
                                                     latestKbPressed.value(true)
                                                     active[change.id] = ActiveTouch.DockKeyboard(zone.rect)
                                                 }
+                                                is HitZone.Customize -> {
+                                                    haptics.buttonPress()
+                                                    latestCustPressed.value(true)
+                                                    active[change.id] = ActiveTouch.DockCustomize(zone.rect)
+                                                }
                                                 is HitZone.Disconnect -> {
                                                     haptics.buttonPress()
                                                     latestDiscPressed.value(true)
@@ -818,7 +979,7 @@ private fun GamepadSurface(
                                         }
                                         is ActiveTouch.Chord -> {
                                             val chord = t.state
-                                            chord.move(designPos, hitZones)
+                                            chord.move(designPos, hitZonesNow)
                                             val added = chord.addedMask
                                             if (added != 0) {
                                                 val firstBtn = GamepadButton.entries[Integer.numberOfTrailingZeros(added and -added)]
@@ -910,6 +1071,9 @@ private fun GamepadSurface(
                                         is ActiveTouch.DockKeyboard -> {
                                             latestKbPressed.value(t.rect.contains(designPos))
                                         }
+                                        is ActiveTouch.DockCustomize -> {
+                                            latestCustPressed.value(t.rect.contains(designPos))
+                                        }
                                         is ActiveTouch.DockDisconnect -> {
                                             latestDiscPressed.value(t.rect.contains(designPos))
                                         }
@@ -954,6 +1118,10 @@ private fun GamepadSurface(
                                             latestKbPressed.value(false)
                                             if (t.rect.contains(designPos)) latestOpenKb.value()
                                         }
+                                        is ActiveTouch.DockCustomize -> {
+                                            latestCustPressed.value(false)
+                                            if (t.rect.contains(designPos)) latestToggleEditMode.value()
+                                        }
                                         is ActiveTouch.DockDisconnect -> {
                                             latestDiscPressed.value(false)
                                             if (t.rect.contains(designPos)) latestDisconnect.value()
@@ -974,14 +1142,143 @@ private fun GamepadSurface(
                 scale(scaleX = viewport.scale, scaleY = viewport.scale, pivot = Offset.Zero)
             }) {
                 when (state.device) {
-                    Device.XBOX -> drawXboxGamepad(viewport, state, textMeasurer, density)
-                    Device.PS5 -> drawPs5Gamepad(viewport, state, mode, textMeasurer, density)
-                    else -> drawPs4Gamepad(viewport, state, mode, textMeasurer, density)
+                    Device.XBOX -> drawXboxGamepad(viewport, state, textMeasurer, density, clampedLayout, controlGeometries)
+                    Device.PS5 -> drawPs5Gamepad(viewport, state, mode, textMeasurer, density, clampedLayout, controlGeometries)
+                    else -> drawPs4Gamepad(viewport, state, mode, textMeasurer, density, clampedLayout, controlGeometries)
                 }
-                // Tactile comet ribbon across touchpad (zero-allocation ring buffer of 12 points / 240 ms)
-                touchpadComet.draw(this, profileAccent, maxStrokeWidth = 9f, nowMs = nowMs)
-                // Luminous shockwave rings + 90 ms white-tinted instant core flash
-                shockwaves.draw(this, nowMs = nowMs)
+                if (editMode) {
+                    val dashed = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+                    for (id in GamepadControlId.entries) {
+                        val rect = transformedBoundsOf(id, controlGeometries, clampedLayout) ?: continue
+                        val isSelected = id == selectedControl
+                        drawRoundRect(
+                            color = if (isSelected) profileAccent.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.04f),
+                            topLeft = rect.topLeft,
+                            size = rect.size,
+                            cornerRadius = CornerRadius(14f),
+                        )
+                        drawRoundRect(
+                            color = if (isSelected) profileAccent else Color.White.copy(alpha = 0.35f),
+                            topLeft = rect.topLeft,
+                            size = rect.size,
+                            cornerRadius = CornerRadius(14f),
+                            style = Stroke(width = if (isSelected) 2.6f else 1.4f, pathEffect = if (isSelected) null else dashed),
+                        )
+                        if (isSelected) {
+                            val handleR = 5.5f
+                            listOf(rect.topLeft, rect.topRight, rect.bottomLeft, rect.bottomRight).forEach { corner ->
+                                drawCircle(Color(0xFF0A0F16), handleR + 1.5f, corner)
+                                drawCircle(profileAccent, handleR, corner)
+                            }
+                        }
+                        val pct = (clampedLayout.transformOf(id).scale * 100f).roundToInt()
+                        val badgeLabel = if (isSelected) "${id.label(state.device)} · ${pct}%" else id.label(state.device)
+                        val labelY = (rect.top - 10f).coerceAtLeast(viewport.designMinY + 12f)
+                        drawDesignText(
+                            textMeasurer, density,
+                            text = badgeLabel,
+                            center = Offset(rect.center.x, labelY),
+                            sizeUnits = if (isSelected) 11.5f else 9.5f,
+                            color = if (isSelected) profileAccent else Color.White.copy(alpha = 0.72f),
+                            weight = FontWeight.Bold,
+                        )
+                    }
+                } else {
+                    // Tactile comet ribbon across touchpad (zero-allocation ring buffer of 12 points / 240 ms)
+                    touchpadComet.draw(this, profileAccent, maxStrokeWidth = 9f, nowMs = nowMs)
+                    // Luminous shockwave rings + 90 ms white-tinted instant core flash
+                    shockwaves.draw(this, nowMs = nowMs)
+                }
+            }
+        }
+
+        // Le bouton « Personnaliser » est désormais intégré directement dans la barre d'état du bas.
+        if (editMode) {
+            // Barre d'édition dédiée : sélection, curseur taille 0.70x..1.50x, Reset visible, OK
+            val selectedScale = selectedControl?.let { clampedLayout.transformOf(it).scale } ?: 1f
+            val pillShape = RoundedCornerShape(16.dp)
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 6.dp, start = 16.dp, end = 16.dp)
+                    .clip(pillShape)
+                    .background(Color(0xF0101620))
+                    .border(1.2.dp, profileAccent.copy(alpha = 0.8f), pillShape)
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = selectedControl?.let {
+                        "${it.label(state.device)}  ${"%.2f".format(selectedScale)}x"
+                    } ?: "Touchez une touche à déplacer",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+                if (selectedControl != null) {
+                    Slider(
+                        value = selectedScale,
+                        onValueChange = { nextScale ->
+                            val cur = clampedLayout.transformOf(selectedControl)
+                            val updated = clampedLayout
+                                .withTransform(selectedControl, cur.copy(scale = nextScale))
+                                .clampToViewport(controlGeometries, viewport)
+                            onUpdateLayout(updated, false)
+                        },
+                        onValueChangeFinished = {
+                            onUpdateLayout(clampedLayout, true)
+                        },
+                        valueRange = ControlTransform.MIN_SCALE..ControlTransform.MAX_SCALE,
+                        modifier = Modifier
+                            .width(120.dp)
+                            .height(24.dp),
+                        colors = SliderDefaults.colors(
+                            thumbColor = profileAccent,
+                            activeTrackColor = profileAccent,
+                            inactiveTrackColor = Color(0xFF334155),
+                        ),
+                    )
+                }
+                Spacer(Modifier.width(2.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xFF3A1A1F))
+                        .border(1.2.dp, Color(0xFFFF6B6B), RoundedCornerShape(50))
+                        .clickable {
+                            haptics.buttonPress()
+                            onResetLayout()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "Reset",
+                        color = Color(0xFFFF8A8A),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(profileAccent)
+                        .clickable {
+                            haptics.buttonPress()
+                            onToggleEditMode()
+                        }
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "OK",
+                        color = Color(0xFF071018),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
             }
         }
 
@@ -1020,6 +1317,7 @@ private sealed interface ActiveTouch {
         var edgeLatched: Boolean,
     ) : ActiveTouch
     data class DockKeyboard(val rect: Rect) : ActiveTouch
+    data class DockCustomize(val rect: Rect) : ActiveTouch
     data class DockDisconnect(val rect: Rect) : ActiveTouch
     data object AudioToggle : ActiveTouch
 }

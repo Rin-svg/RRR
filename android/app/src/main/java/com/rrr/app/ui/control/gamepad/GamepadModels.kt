@@ -95,6 +95,7 @@ data class GamepadVisualState(
     val isDemoMode: Boolean = false,
     val txPulse: Boolean = false,
     val keyboardZonePressed: Boolean = false,
+    val customizeZonePressed: Boolean = false,
     val disconnectZonePressed: Boolean = false,
     val micActive: Boolean = false,
     val gameAudioActive: Boolean = false,
@@ -141,6 +142,11 @@ sealed interface HitZone {
     ) : HitZone
 
     data class OpenKeyboard(
+        val rect: Rect,
+        override val priority: Int = 20,
+    ) : HitZone
+
+    data class Customize(
         val rect: Rect,
         override val priority: Int = 20,
     ) : HitZone

@@ -1,0 +1,553 @@
+package com.rrr.app.ui.control.gamepad
+
+import android.content.Context
+import androidx.core.content.edit
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.withTransform
+import com.rrr.app.compatibility.Device
+import com.rrr.app.emulation.GamepadButton
+
+/**
+ * Identifiants des seuls éléments personnalisables (déplacement + zoom 0.70x..1.50x)
+ * sur les 3 profils de manette (Xbox, PS4, PS5).
+ */
+enum class GamepadControlId {
+    LEFT_STICK,
+    RIGHT_STICK,
+    DPAD,
+    FACE_CLUSTER,
+    L1,
+    L2,
+    R1,
+    R2,
+    L3,
+    R3;
+
+    fun label(device: Device): String = when (this) {
+        LEFT_STICK -> "Stick G"
+        RIGHT_STICK -> "Stick D"
+        DPAD -> "D-pad"
+        FACE_CLUSTER -> if (device == Device.XBOX) "ABXY" else "△○✕□"
+        L1 -> if (device == Device.XBOX) "LB" else "L1"
+        L2 -> if (device == Device.XBOX) "LT" else "L2"
+        R1 -> if (device == Device.XBOX) "RB" else "R1"
+        R2 -> if (device == Device.XBOX) "RT" else "R2"
+        L3 -> "L3"
+        R3 -> "R3"
+    }
+}
+
+/** Transformation locale (décalage en unités design + échelle uniforme autour du pivot). */
+data class ControlTransform(
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
+    val scale: Float = 1f,
+) {
+    val isIdentity: Boolean get() = offsetX == 0f && offsetY == 0f && scale == 1f
+
+    /** Applique exactement la même transformation que [withControlTransform]. */
+    fun applyToPoint(p: Offset, pivot: Offset): Offset = Offset(
+        x = pivot.x + (p.x - pivot.x) * scale + offsetX,
+        y = pivot.y + (p.y - pivot.y) * scale + offsetY,
+    )
+
+    fun applyToRect(rect: Rect, pivot: Offset): Rect = Rect(
+        topLeft = applyToPoint(rect.topLeft, pivot),
+        bottomRight = applyToPoint(rect.bottomRight, pivot),
+    )
+
+    companion object {
+        const val MIN_SCALE = 0.70f
+        const val MAX_SCALE = 1.50f
+        val IDENTITY = ControlTransform()
+    }
+}
+
+/** Pivot et emprise de référence d'un élément éditable en unités design. */
+data class GamepadControlGeometry(
+    val id: GamepadControlId,
+    val pivot: Offset,
+    val baseBounds: Rect,
+)
+
+/**
+ * Configuration de disposition personnalisée par profil manette.
+ * Pure Kotlin (aucune dépendance Android) afin d'être testable directement en JVM.
+ */
+data class GamepadLayoutConfig(
+    val transforms: Map<GamepadControlId, ControlTransform> = emptyMap(),
+) {
+    fun transformOf(id: GamepadControlId): ControlTransform =
+        transforms[id] ?: ControlTransform.IDENTITY
+
+    fun withTransform(id: GamepadControlId, transform: ControlTransform): GamepadLayoutConfig {
+        val normalized = transform.copy(
+            scale = transform.scale.coerceIn(ControlTransform.MIN_SCALE, ControlTransform.MAX_SCALE),
+        )
+        return if (normalized.isIdentity) {
+            copy(transforms = transforms - id)
+        } else {
+            copy(transforms = transforms + (id to normalized))
+        }
+    }
+
+    fun reset(): GamepadLayoutConfig = EMPTY
+
+    fun clampToViewport(
+        geometries: Map<GamepadControlId, GamepadControlGeometry>,
+        viewport: GamepadViewport,
+        margin: Float = 8f,
+    ): GamepadLayoutConfig {
+        if (transforms.isEmpty()) return this
+        val minX = viewport.designMinX + margin
+        val maxX = viewport.designMaxX - margin
+        val minY = viewport.designMinY + margin
+        val maxY = viewport.designMaxY - margin
+        val updated = LinkedHashMap<GamepadControlId, ControlTransform>()
+        for ((id, transform) in transforms) {
+            val geom = geometries[id] ?: continue
+            val clamped = clampTransform(geom.baseBounds, geom.pivot, transform, minX, maxX, minY, maxY)
+            if (!clamped.isIdentity) {
+                updated[id] = clamped
+            }
+        }
+        return GamepadLayoutConfig(updated)
+    }
+
+    /** Encodage compact et stable pour SharedPreferences (sans bibliothèque JSON). */
+    fun encode(): String = transforms.entries
+        .filter { !it.value.isIdentity }
+        .joinToString(";") { (id, t) -> "${id.name}:${t.offsetX}:${t.offsetY}:${t.scale}" }
+
+    companion object {
+        val EMPTY = GamepadLayoutConfig()
+
+        fun decode(raw: String?): GamepadLayoutConfig {
+            if (raw.isNullOrBlank()) return EMPTY
+            val map = LinkedHashMap<GamepadControlId, ControlTransform>()
+            for (entry in raw.split(";")) {
+                val parts = entry.split(":")
+                if (parts.size != 4) continue
+                val id = runCatching { GamepadControlId.valueOf(parts[0]) }.getOrNull() ?: continue
+                val ox = parts[1].toFloatOrNull() ?: continue
+                val oy = parts[2].toFloatOrNull() ?: continue
+                val sc = parts[3].toFloatOrNull() ?: continue
+                if (!ox.isFinite() || !oy.isFinite() || !sc.isFinite()) continue
+                val transform = ControlTransform(
+                    offsetX = ox,
+                    offsetY = oy,
+                    scale = sc.coerceIn(ControlTransform.MIN_SCALE, ControlTransform.MAX_SCALE),
+                )
+                if (!transform.isIdentity) {
+                    map[id] = transform
+                }
+            }
+            return GamepadLayoutConfig(map)
+        }
+
+        /** Borne décalage et échelle pour garder l'élément entièrement visible dans l'écran. */
+        fun clampTransform(
+            baseBounds: Rect,
+            pivot: Offset,
+            transform: ControlTransform,
+            minX: Float,
+            maxX: Float,
+            minY: Float,
+            maxY: Float,
+        ): ControlTransform {
+            val s = transform.scale.coerceIn(ControlTransform.MIN_SCALE, ControlTransform.MAX_SCALE)
+            val scaledLeft = pivot.x + (baseBounds.left - pivot.x) * s
+            val scaledRight = pivot.x + (baseBounds.right - pivot.x) * s
+            val scaledTop = pivot.y + (baseBounds.top - pivot.y) * s
+            val scaledBottom = pivot.y + (baseBounds.bottom - pivot.y) * s
+
+            val loX = minX - scaledLeft
+            val hiX = maxX - scaledRight
+            val loY = minY - scaledTop
+            val hiY = maxY - scaledBottom
+
+            val clampedX = if (loX <= hiX) {
+                transform.offsetX.coerceIn(loX, hiX)
+            } else {
+                (minX + maxX) * 0.5f - (scaledLeft + scaledRight) * 0.5f
+            }
+            val clampedY = if (loY <= hiY) {
+                transform.offsetY.coerceIn(loY, hiY)
+            } else {
+                (minY + maxY) * 0.5f - (scaledTop + scaledBottom) * 0.5f
+            }
+            return ControlTransform(clampedX, clampedY, s)
+        }
+    }
+}
+
+/** Interface de persistance par profil manette (facilement simulable en test unitaire). */
+interface GamepadLayoutStore {
+    fun load(device: Device): GamepadLayoutConfig
+    fun save(device: Device, config: GamepadLayoutConfig)
+    fun reset(device: Device)
+}
+
+/** Persistance locale via SharedPreferences, isolée par profil (XBOX / PS4 / PS5). */
+class SharedPrefsGamepadLayoutStore(
+    context: Context,
+    prefsName: String = PREFS_NAME,
+) : GamepadLayoutStore {
+    private val prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+
+    override fun load(device: Device): GamepadLayoutConfig =
+        GamepadLayoutConfig.decode(prefs.getString(keyFor(device), null))
+
+    override fun save(device: Device, config: GamepadLayoutConfig) {
+        val encoded = config.encode()
+        prefs.edit {
+            if (encoded.isEmpty()) remove(keyFor(device)) else putString(keyFor(device), encoded)
+        }
+    }
+
+    override fun reset(device: Device) {
+        prefs.edit { remove(keyFor(device)) }
+    }
+
+    companion object {
+        const val PREFS_NAME = "rrr_gamepad_layout_prefs"
+        fun keyFor(device: Device): String = "layout_${device.name.lowercase()}"
+    }
+}
+
+/** Identifiant éditable associé à une HitZone, ou null si la zone reste fixe. */
+fun controlIdOf(zone: HitZone): GamepadControlId? = when (zone) {
+    is HitZone.Stick -> if (zone.isLeft) GamepadControlId.LEFT_STICK else GamepadControlId.RIGHT_STICK
+    is HitZone.Dpad -> GamepadControlId.DPAD
+    is HitZone.Button -> when (zone.button) {
+        GamepadButton.A, GamepadButton.B, GamepadButton.X, GamepadButton.Y -> GamepadControlId.FACE_CLUSTER
+        else -> null
+    }
+    is HitZone.RectButton -> when (zone.button) {
+        GamepadButton.LB -> GamepadControlId.L1
+        GamepadButton.RB -> GamepadControlId.R1
+        GamepadButton.LS -> GamepadControlId.L3
+        GamepadButton.RS -> GamepadControlId.R3
+        else -> null
+    }
+    is HitZone.Trigger -> if (zone.isLeft) GamepadControlId.L2 else GamepadControlId.R2
+    is HitZone.OpenKeyboard, is HitZone.Customize, is HitZone.Disconnect, is HitZone.ToggleGameAudio -> null
+}
+
+/**
+ * Construit les pivots et **emprises visuelles exactes** des 10 éléments éditables pour
+ * que chaque cadre en pointillés épouse fidèlement le contour rendu (Xbox, PS4, PS5),
+ * y compris après déplacement et zoom.
+ */
+fun buildVisualControlGeometries(
+    device: Device,
+    viewport: GamepadViewport,
+): Map<GamepadControlId, GamepadControlGeometry> {
+    val lw = viewport.wingSpread
+    val rw = viewport.wingSpread
+    fun circleBounds(center: Offset, radius: Float) =
+        Rect(center.x - radius, center.y - radius, center.x + radius, center.y + radius)
+    fun geom(id: GamepadControlId, bounds: Rect) =
+        GamepadControlGeometry(id = id, pivot = bounds.center, baseBounds = bounds)
+
+    val result = LinkedHashMap<GamepadControlId, GamepadControlGeometry>()
+    when (device) {
+        Device.XBOX -> {
+            result[GamepadControlId.L2] = geom(GamepadControlId.L2, Rect(36f - lw, 26f, 148f - lw, 126f))
+            result[GamepadControlId.L1] = geom(GamepadControlId.L1, Rect(158f - lw, 26f, 266f - lw, 108f))
+            result[GamepadControlId.R1] = geom(GamepadControlId.R1, Rect(734f + rw, 26f, 842f + rw, 108f))
+            result[GamepadControlId.R2] = geom(GamepadControlId.R2, Rect(852f + rw, 26f, 964f + rw, 126f))
+            result[GamepadControlId.LEFT_STICK] = geom(GamepadControlId.LEFT_STICK, circleBounds(Offset(188f - lw * 0.85f, 224f), 78f))
+            result[GamepadControlId.DPAD] = geom(GamepadControlId.DPAD, circleBounds(Offset(292f - lw * 0.45f, 378f), 78f))
+            result[GamepadControlId.RIGHT_STICK] = geom(GamepadControlId.RIGHT_STICK, circleBounds(Offset(708f + rw * 0.45f, 378f), 78f))
+            result[GamepadControlId.L3] = geom(GamepadControlId.L3, Rect(130f - lw * 0.85f - 34f, 370f, 130f - lw * 0.85f + 34f, 404f))
+            result[GamepadControlId.R3] = geom(GamepadControlId.R3, Rect(868f + rw * 0.85f - 34f, 370f, 868f + rw * 0.85f + 34f, 404f))
+            val faceCenter = Offset(842f + rw * 0.85f, 248f)
+            result[GamepadControlId.FACE_CLUSTER] = geom(GamepadControlId.FACE_CLUSTER, circleBounds(faceCenter, 77f + 45f))
+        }
+        Device.PS5 -> {
+            result[GamepadControlId.L2] = geom(GamepadControlId.L2, Rect(46f - lw, 44f, 158f - lw, 140f))
+            result[GamepadControlId.L1] = geom(GamepadControlId.L1, Rect(168f - lw, 44f, 286f - lw, 116f))
+            result[GamepadControlId.R1] = geom(GamepadControlId.R1, Rect(714f + rw, 44f, 832f + rw, 116f))
+            result[GamepadControlId.R2] = geom(GamepadControlId.R2, Rect(842f + rw, 44f, 954f + rw, 140f))
+            result[GamepadControlId.DPAD] = geom(GamepadControlId.DPAD, circleBounds(Offset(166f - lw, 280f), 96f))
+            result[GamepadControlId.LEFT_STICK] = geom(GamepadControlId.LEFT_STICK, circleBounds(Offset(326f, 392f), 80f))
+            result[GamepadControlId.RIGHT_STICK] = geom(GamepadControlId.RIGHT_STICK, circleBounds(Offset(674f, 392f), 80f))
+            result[GamepadControlId.L3] = geom(GamepadControlId.L3, Rect(166f - lw - 34f, 420f, 166f - lw + 34f, 454f))
+            result[GamepadControlId.R3] = geom(GamepadControlId.R3, Rect(834f + rw - 34f, 420f, 834f + rw + 34f, 454f))
+            val faceCenter = Offset(850f + rw, 280f)
+            result[GamepadControlId.FACE_CLUSTER] = geom(GamepadControlId.FACE_CLUSTER, circleBounds(faceCenter, 77f + 45f))
+        }
+        else -> { // PS4
+            result[GamepadControlId.L2] = geom(GamepadControlId.L2, Rect(52f - lw, 46f, 158f - lw, 144f))
+            result[GamepadControlId.L1] = geom(GamepadControlId.L1, Rect(170f - lw, 46f, 278f - lw, 122f))
+            result[GamepadControlId.R1] = geom(GamepadControlId.R1, Rect(722f + rw, 46f, 830f + rw, 122f))
+            result[GamepadControlId.R2] = geom(GamepadControlId.R2, Rect(842f + rw, 46f, 948f + rw, 144f))
+            result[GamepadControlId.DPAD] = geom(GamepadControlId.DPAD, circleBounds(Offset(160f - lw, 284f), 100f))
+            result[GamepadControlId.LEFT_STICK] = geom(GamepadControlId.LEFT_STICK, circleBounds(Offset(318f, 394f), 80f))
+            result[GamepadControlId.RIGHT_STICK] = geom(GamepadControlId.RIGHT_STICK, circleBounds(Offset(682f, 394f), 80f))
+            result[GamepadControlId.L3] = geom(GamepadControlId.L3, Rect(160f - lw - 34f, 420f, 160f - lw + 34f, 454f))
+            result[GamepadControlId.R3] = geom(GamepadControlId.R3, Rect(840f + rw - 34f, 420f, 840f + rw + 34f, 454f))
+            val faceCenter = Offset(850f + rw, 284f)
+            result[GamepadControlId.FACE_CLUSTER] = geom(GamepadControlId.FACE_CLUSTER, circleBounds(faceCenter, 77f + 45f))
+        }
+    }
+    return result
+}
+
+/**
+ * État pur de geste en mode édition :
+ * - Un seul doigt posé sur un élément le sélectionne et le déplace.
+ * - Toucher une zone vide conserve la sélection courante afin qu'un pincement à 2 doigts
+ *   **n'importe où sur l'écran** redimensionne confortablement l'élément sélectionné.
+ */
+class GamepadEditGestureState {
+    var selectedId: GamepadControlId? = null
+        private set
+    private var draggingId: GamepadControlId? = null
+    private var dragStartPos: Offset = Offset.Zero
+    private var dragStartTransform: ControlTransform = ControlTransform.IDENTITY
+    private var pinchStartDist: Float = 0f
+    private var pinchStartScale: Float = 1f
+    private var wasPinching: Boolean = false
+    var isDirty: Boolean = false
+        private set
+
+    fun select(id: GamepadControlId?) {
+        selectedId = id
+        draggingId = null
+        pinchStartDist = 0f
+        wasPinching = false
+    }
+
+    fun onFirstPointerDown(
+        designPos: Offset,
+        geometries: Map<GamepadControlId, GamepadControlGeometry>,
+        layout: GamepadLayoutConfig,
+    ): GamepadControlId? {
+        val picked = pickEditableControl(designPos, geometries, layout)
+        if (picked != null) {
+            selectedId = picked
+            draggingId = picked
+            dragStartPos = designPos
+            dragStartTransform = layout.transformOf(picked)
+        } else {
+            // Zone libre : on garde la sélection active pour permettre un pincement global à 2 doigts.
+            draggingId = null
+        }
+        pinchStartDist = 0f
+        wasPinching = false
+        return selectedId
+    }
+
+    fun onPointersUpdate(
+        activePositions: List<Offset>,
+        geometries: Map<GamepadControlId, GamepadControlGeometry>,
+        layout: GamepadLayoutConfig,
+        viewport: GamepadViewport,
+    ): GamepadLayoutConfig? {
+        val targetId = selectedId
+        return when {
+            activePositions.size >= 2 && targetId != null -> {
+                val dist = (activePositions[0] - activePositions[1]).getDistance().coerceAtLeast(1f)
+                if (pinchStartDist <= 0f) {
+                    pinchStartDist = dist
+                    pinchStartScale = layout.transformOf(targetId).scale
+                    wasPinching = true
+                    null
+                } else {
+                    val cur = layout.transformOf(targetId)
+                    val newScale = (pinchStartScale * (dist / pinchStartDist))
+                        .coerceIn(ControlTransform.MIN_SCALE, ControlTransform.MAX_SCALE)
+                    isDirty = true
+                    layout.withTransform(targetId, cur.copy(scale = newScale))
+                        .clampToViewport(geometries, viewport)
+                }
+            }
+            activePositions.size == 1 && draggingId != null && !wasPinching -> {
+                val curPos = activePositions[0]
+                val delta = curPos - dragStartPos
+                isDirty = true
+                layout.withTransform(
+                    draggingId!!,
+                    dragStartTransform.copy(
+                        offsetX = dragStartTransform.offsetX + delta.x,
+                        offsetY = dragStartTransform.offsetY + delta.y,
+                    ),
+                ).clampToViewport(geometries, viewport)
+            }
+            activePositions.isEmpty() -> {
+                draggingId = null
+                pinchStartDist = 0f
+                wasPinching = false
+                null
+            }
+            else -> null
+        }
+    }
+
+    fun consumeDirty(): Boolean {
+        val d = isDirty
+        isDirty = false
+        return d
+    }
+}
+
+/** Calcule les pivots et emprises de base des 10 éléments éditables à partir des HitZones. */
+fun buildControlGeometries(baseZones: List<HitZone>): Map<GamepadControlId, GamepadControlGeometry> {
+    val result = LinkedHashMap<GamepadControlId, GamepadControlGeometry>()
+    val faceButtons = mutableListOf<HitZone.Button>()
+
+    for (zone in baseZones) {
+        val id = controlIdOf(zone) ?: continue
+        when (zone) {
+            is HitZone.Stick -> {
+                val r = zone.radius
+                result[id] = GamepadControlGeometry(
+                    id = id,
+                    pivot = zone.center,
+                    baseBounds = Rect(zone.center.x - r, zone.center.y - r, zone.center.x + r, zone.center.y + r),
+                )
+            }
+            is HitZone.Dpad -> {
+                val r = zone.outerRadius
+                result[id] = GamepadControlGeometry(
+                    id = id,
+                    pivot = zone.center,
+                    baseBounds = Rect(zone.center.x - r, zone.center.y - r, zone.center.x + r, zone.center.y + r),
+                )
+            }
+            is HitZone.RectButton -> {
+                result[id] = GamepadControlGeometry(id = id, pivot = zone.rect.center, baseBounds = zone.rect)
+            }
+            is HitZone.Trigger -> {
+                result[id] = GamepadControlGeometry(id = id, pivot = zone.rect.center, baseBounds = zone.rect)
+            }
+            is HitZone.Button -> {
+                if (id == GamepadControlId.FACE_CLUSTER) faceButtons += zone
+            }
+            else -> Unit
+        }
+    }
+
+    if (faceButtons.isNotEmpty()) {
+        val avgX = faceButtons.map { it.center.x }.average().toFloat()
+        val avgY = faceButtons.map { it.center.y }.average().toFloat()
+        val left = faceButtons.minOf { it.center.x - it.radius }
+        val top = faceButtons.minOf { it.center.y - it.radius }
+        val right = faceButtons.maxOf { it.center.x + it.radius }
+        val bottom = faceButtons.maxOf { it.center.y + it.radius }
+        result[GamepadControlId.FACE_CLUSTER] = GamepadControlGeometry(
+            id = GamepadControlId.FACE_CLUSTER,
+            pivot = Offset(avgX, avgY),
+            baseBounds = Rect(left, top, right, bottom),
+        )
+    }
+
+    return result
+}
+
+/** Applique les décalages et échelles enregistrés aux HitZones (SlideChord et sticks inclus). */
+fun applyLayoutToHitZones(
+    baseZones: List<HitZone>,
+    geometries: Map<GamepadControlId, GamepadControlGeometry>,
+    layout: GamepadLayoutConfig,
+): List<HitZone> {
+    if (layout.transforms.isEmpty()) return baseZones
+    return baseZones.map { zone ->
+        val id = controlIdOf(zone) ?: return@map zone
+        val geom = geometries[id] ?: return@map zone
+        val t = layout.transformOf(id)
+        if (t.isIdentity) return@map zone
+        when (zone) {
+            is HitZone.Stick -> zone.copy(
+                center = t.applyToPoint(zone.center, geom.pivot),
+                radius = zone.radius * t.scale,
+            )
+            is HitZone.Dpad -> zone.copy(
+                center = t.applyToPoint(zone.center, geom.pivot),
+                outerRadius = zone.outerRadius * t.scale,
+                deadRadius = zone.deadRadius * t.scale,
+            )
+            is HitZone.Button -> zone.copy(
+                center = t.applyToPoint(zone.center, geom.pivot),
+                radius = zone.radius * t.scale,
+            )
+            is HitZone.RectButton -> zone.copy(
+                rect = t.applyToRect(zone.rect, geom.pivot),
+            )
+            is HitZone.Trigger -> zone.copy(
+                rect = t.applyToRect(zone.rect, geom.pivot),
+            )
+            else -> zone
+        }
+    }
+}
+
+/** Emprise transformée courante d'un élément éditable (pour sélection & surbrillance en mode édition). */
+fun transformedBoundsOf(
+    id: GamepadControlId,
+    geometries: Map<GamepadControlId, GamepadControlGeometry>,
+    layout: GamepadLayoutConfig,
+): Rect? {
+    val geom = geometries[id] ?: return null
+    return layout.transformOf(id).applyToRect(geom.baseBounds, geom.pivot)
+}
+
+/** Trouve l'élément éditable touché en priorité (plus petite surface en cas de chevauchement). */
+fun pickEditableControl(
+    point: Offset,
+    geometries: Map<GamepadControlId, GamepadControlGeometry>,
+    layout: GamepadLayoutConfig,
+    padding: Float = 6f,
+): GamepadControlId? {
+    var bestId: GamepadControlId? = null
+    var bestArea = Float.MAX_VALUE
+    for (id in GamepadControlId.entries) {
+        val rect = transformedBoundsOf(id, geometries, layout) ?: continue
+        if (point.x >= rect.left - padding && point.x <= rect.right + padding &&
+            point.y >= rect.top - padding && point.y <= rect.bottom + padding
+        ) {
+            val area = rect.width * rect.height
+            if (area < bestArea) {
+                bestArea = area
+                bestId = id
+            }
+        }
+    }
+    return bestId
+}
+
+/** Applique exactement la même transformation visuelle que [ControlTransform.applyToPoint] / [ControlTransform.applyToRect]. */
+inline fun DrawScope.withControlTransform(
+    pivot: Offset,
+    transform: ControlTransform,
+    block: DrawScope.() -> Unit,
+) {
+    if (transform.isIdentity) {
+        block()
+        return
+    }
+    withTransform({
+        translate(left = transform.offsetX, top = transform.offsetY)
+        scale(scaleX = transform.scale, scaleY = transform.scale, pivot = pivot)
+    }, block)
+}
+
+/** Enveloppe le dessin d'un élément éditable en lisant son pivot depuis la même table que les HitZones. */
+inline fun DrawScope.drawEditableControl(
+    id: GamepadControlId,
+    geometries: Map<GamepadControlId, GamepadControlGeometry>,
+    layout: GamepadLayoutConfig,
+    block: DrawScope.() -> Unit,
+) {
+    val transform = layout.transformOf(id)
+    val pivot = geometries[id]?.pivot
+    if (transform.isIdentity || pivot == null) {
+        block()
+        return
+    }
+    withControlTransform(pivot, transform, block)
+}

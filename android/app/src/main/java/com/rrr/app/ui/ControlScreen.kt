@@ -45,6 +45,28 @@ import com.rrr.app.ui.control.MouseControl
 import kotlinx.coroutines.launch
 
 /**
+ * Règle d'orientation pure : les manettes restent verrouillées en paysage,
+ * tandis que les écrans clavier et souris autorisent Portrait et Paysage (avec bascule manuelle).
+ */
+object ControlOrientationPolicy {
+    fun desiredOrientation(
+        activeTab: ControlTab,
+        forcedOrientation: Int? = null,
+    ): Int = when (activeTab) {
+        ControlTab.MOUSE, ControlTab.KEYBOARD ->
+            forcedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        ControlTab.GAMEPAD -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
+
+    fun toggleOrientation(currentlyPortrait: Boolean): Int =
+        if (currentlyPortrait) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+
+    fun toggleMouseOrientation(currentlyPortrait: Boolean): Int =
+        toggleOrientation(currentlyPortrait)
+}
+
+/**
  * Full-screen control host switching smoothly between Manette, Clavier, and Souris
  * with choreographed 200ms FastOutSlowInEasing + scaleIn(0.94f) transitions.
  */
@@ -68,9 +90,13 @@ fun ControlScreen(
     val connected = connectionState is ConnectionState.Connected
 
     var activeTab by remember { mutableStateOf(initialDevice.toControlTab()) }
+    var desktopForcedOrientation by remember { mutableStateOf<Int?>(null) }
 
     fun selectTab(tab: ControlTab) {
         val sessionIsGamepad = initialDevice in setOf(Device.XBOX, Device.PS4, Device.PS5)
+        if (tab == ControlTab.GAMEPAD) {
+            desktopForcedOrientation = null
+        }
         when {
             tab == ControlTab.GAMEPAD && !sessionIsGamepad -> onSwitchDevice(gamepadDevice)
             tab != ControlTab.GAMEPAD && sessionIsGamepad -> onSwitchDevice(Device.KEYBOARD)
@@ -85,7 +111,10 @@ fun ControlScreen(
         }
     }
 
-    LockLandscape()
+    ManageControlOrientation(
+        activeTab = activeTab,
+        forcedOrientation = desktopForcedOrientation,
+    )
 
     NeonBackground {
         AnimatedContent(
@@ -127,6 +156,9 @@ fun ControlScreen(
                     connected = connected,
                     onSelectTab = ::selectTab,
                     onDisconnect = handleDisconnect,
+                    onToggleOrientation = { currentlyPortrait ->
+                        desktopForcedOrientation = ControlOrientationPolicy.toggleOrientation(currentlyPortrait)
+                    },
                     modifier = Modifier.fillMaxSize(),
                 )
 
@@ -140,6 +172,9 @@ fun ControlScreen(
                     connected = connected,
                     onSelectTab = ::selectTab,
                     onDisconnect = handleDisconnect,
+                    onToggleOrientation = { currentlyPortrait ->
+                        desktopForcedOrientation = ControlOrientationPolicy.toggleOrientation(currentlyPortrait)
+                    },
                     modifier = Modifier.fillMaxSize(),
                 )
             }
@@ -154,12 +189,16 @@ private fun Device.toControlTab(): ControlTab = when (this) {
 }
 
 @Composable
-private fun LockLandscape() {
+private fun ManageControlOrientation(
+    activeTab: ControlTab,
+    forcedOrientation: Int?,
+) {
     val activity = LocalContext.current.findActivity() ?: return
     val view = LocalView.current
+
+    // Sauvegarde unique à l'entrée dans l'écran de contrôle, restauration garantie à la sortie.
     DisposableEffect(activity, view) {
         val previous = activity.requestedOrientation
-        activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         val controller = WindowCompat.getInsetsController(activity.window, view)
         val previousBehavior = controller.systemBarsBehavior
         controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -169,6 +208,13 @@ private fun LockLandscape() {
             controller.systemBarsBehavior = previousBehavior
             activity.requestedOrientation = previous
         }
+    }
+
+    LaunchedEffect(activity, activeTab, forcedOrientation) {
+        activity.requestedOrientation = ControlOrientationPolicy.desiredOrientation(
+            activeTab = activeTab,
+            forcedOrientation = forcedOrientation,
+        )
     }
 }
 

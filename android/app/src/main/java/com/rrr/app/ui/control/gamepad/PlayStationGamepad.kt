@@ -48,7 +48,8 @@ fun buildPlayStationHitZones(
     val stickR = 100f // zone tactile 144 dp (base visuelle 116 dp)
 
     val l3Rect = Rect(dpadCenter.x - 36f, 418f, dpadCenter.x + 36f, 456f)
-    val r3Rect = Rect(faceCenter.x - 36f, 418f, faceCenter.x + 36f, 456f)
+    val r3CenterX = if (isPs5) 834f + rw else 840f + rw
+    val r3Rect = Rect(r3CenterX - 36f, 418f, r3CenterX + 36f, 456f)
 
     val touchpadRect = if (isPs5) Rect(336f, 146f, 664f, 306f) else Rect(342f, 152f, 658f, 308f)
 
@@ -85,12 +86,13 @@ fun buildPlayStationHitZones(
         HitZone.RectButton(GamepadButton.TOUCHPAD, touchpadRect, priority = 11),
         HitZone.Button(GamepadButton.GUIDE, Offset(500f, if (isPs5) 390f else 398f), 36f, priority = 16),
         HitZone.Button(GamepadButton.MUTE, Offset(430f, if (isPs5) 390f else 402f), 24f, priority = 15),
-        HitZone.Button(GamepadButton.TOUCHPAD, Offset(570f, if (isPs5) 390f else 402f), 24f, priority = 15),
+        *(if (!isPs5) arrayOf(HitZone.Button(GamepadButton.TOUCHPAD, Offset(570f, 402f), 24f, priority = 15)) else emptyArray()),
         HitZone.ToggleGameAudio(Offset(500f, 340f), 22f, priority = 18),
 
         // Bottom telemetry dock interactive buttons
-        HitZone.OpenKeyboard(Rect(478f, dockTop, 658f, dockBottom), priority = 25),
-        HitZone.Disconnect(Rect(658f, dockTop, 776f, dockBottom), priority = 25),
+        HitZone.OpenKeyboard(Rect(390f, dockTop, 578f, dockBottom), priority = 25),
+        HitZone.Customize(Rect(578f, dockTop, 718f, dockBottom), priority = 25),
+        HitZone.Disconnect(Rect(718f, dockTop, 836f, dockBottom), priority = 25),
     )
 }
 
@@ -104,6 +106,8 @@ fun DrawScope.drawPs4Gamepad(
     mode: Mode,
     textMeasurer: TextMeasurer,
     density: Density,
+    layout: GamepadLayoutConfig = GamepadLayoutConfig.EMPTY,
+    geometries: Map<GamepadControlId, GamepadControlGeometry> = emptyMap(),
 ) {
     val lw = viewport.wingSpread
     val rw = viewport.wingSpread
@@ -168,54 +172,62 @@ fun DrawScope.drawPs4Gamepad(
     val r1Path = ps4InnerTriggerRight(rw)
     val r2Path = ps4OuterTriggerRight(rw)
 
-    drawShoulderButton(
-        path = l2Path,
-        bounds = Rect(52f - lw, 46f, 158f - lw, 144f),
-        label = "L2",
-        textMeasurer = textMeasurer,
-        density = density,
-        glowColor = GamepadPalette.Ps4Cyan,
-        rimHighlight = Color(0xFF9EE8FF),
-        labelColor = Color(0xFFCDE9F5),
-        pressAmount = state.leftTrigger,
-        labelOffset = Offset(6f, -8f),
-    )
-    drawShoulderButton(
-        path = l1Path,
-        bounds = Rect(170f - lw, 46f, 278f - lw, 122f),
-        label = "L1",
-        textMeasurer = textMeasurer,
-        density = density,
-        glowColor = GamepadPalette.Ps4Blue,
-        rimHighlight = Color(0xFF8CC4FF),
-        labelColor = Color(0xFFCDE0F8),
-        pressAmount = if (GamepadButton.LB in state.heldButtons) 1f else 0f,
-        labelOffset = Offset(0f, -2f),
-    )
-    drawShoulderButton(
-        path = r1Path,
-        bounds = Rect(722f + rw, 46f, 830f + rw, 122f),
-        label = "R1",
-        textMeasurer = textMeasurer,
-        density = density,
-        glowColor = GamepadPalette.Ps4Blue,
-        rimHighlight = Color(0xFF8CC4FF),
-        labelColor = Color(0xFFCDE0F8),
-        pressAmount = if (GamepadButton.RB in state.heldButtons) 1f else 0f,
-        labelOffset = Offset(0f, -2f),
-    )
-    drawShoulderButton(
-        path = r2Path,
-        bounds = Rect(842f + rw, 46f, 948f + rw, 144f),
-        label = "R2",
-        textMeasurer = textMeasurer,
-        density = density,
-        glowColor = GamepadPalette.Ps4Cyan,
-        rimHighlight = Color(0xFF9EE8FF),
-        labelColor = Color(0xFFCDE9F5),
-        pressAmount = state.rightTrigger,
-        labelOffset = Offset(-6f, -8f),
-    )
+    drawEditableControl(GamepadControlId.L2, geometries, layout) {
+        drawShoulderButton(
+            path = l2Path,
+            bounds = Rect(52f - lw, 46f, 158f - lw, 144f),
+            label = "L2",
+            textMeasurer = textMeasurer,
+            density = density,
+            glowColor = GamepadPalette.Ps4Cyan,
+            rimHighlight = Color(0xFF9EE8FF),
+            labelColor = Color(0xFFCDE9F5),
+            pressAmount = state.leftTrigger,
+            labelOffset = Offset(6f, -8f),
+        )
+    }
+    drawEditableControl(GamepadControlId.L1, geometries, layout) {
+        drawShoulderButton(
+            path = l1Path,
+            bounds = Rect(170f - lw, 46f, 278f - lw, 122f),
+            label = "L1",
+            textMeasurer = textMeasurer,
+            density = density,
+            glowColor = GamepadPalette.Ps4Blue,
+            rimHighlight = Color(0xFF8CC4FF),
+            labelColor = Color(0xFFCDE0F8),
+            pressAmount = if (GamepadButton.LB in state.heldButtons) 1f else 0f,
+            labelOffset = Offset(0f, -2f),
+        )
+    }
+    drawEditableControl(GamepadControlId.R1, geometries, layout) {
+        drawShoulderButton(
+            path = r1Path,
+            bounds = Rect(722f + rw, 46f, 830f + rw, 122f),
+            label = "R1",
+            textMeasurer = textMeasurer,
+            density = density,
+            glowColor = GamepadPalette.Ps4Blue,
+            rimHighlight = Color(0xFF8CC4FF),
+            labelColor = Color(0xFFCDE0F8),
+            pressAmount = if (GamepadButton.RB in state.heldButtons) 1f else 0f,
+            labelOffset = Offset(0f, -2f),
+        )
+    }
+    drawEditableControl(GamepadControlId.R2, geometries, layout) {
+        drawShoulderButton(
+            path = r2Path,
+            bounds = Rect(842f + rw, 46f, 948f + rw, 144f),
+            label = "R2",
+            textMeasurer = textMeasurer,
+            density = density,
+            glowColor = GamepadPalette.Ps4Cyan,
+            rimHighlight = Color(0xFF9EE8FF),
+            labelColor = Color(0xFFCDE9F5),
+            pressAmount = state.rightTrigger,
+            labelOffset = Offset(-6f, -8f),
+        )
+    }
 
     // 5. SHARE & OPTIONS vertical capsule buttons
     drawConsolePillButton(
@@ -250,39 +262,46 @@ fun DrawScope.drawPs4Gamepad(
     )
 
     // 7. Left circular D-Pad with bright cyan outer ring + filled cyan triangles
-    drawPlayStationDpad(
-        center = Offset(160f - lw, 284f),
-        outerRadius = 100f,
-        held = state.heldButtons,
-        isPs5 = false,
-    )
+    drawEditableControl(GamepadControlId.DPAD, geometries, layout) {
+        drawPlayStationDpad(
+            center = Offset(160f - lw, 284f),
+            outerRadius = 100f,
+            held = state.heldButtons,
+            isPs5 = false,
+        )
+    }
 
     // 8. Right neon PlayStation action buttons (△ ○ ✕ □) — 65 dp visuels, orbit 77
-    drawPlayStationFaceCluster(
-        center = Offset(850f + rw, 284f),
-        orbitRadius = 77f,
-        buttonRadius = 45f,
-        held = state.heldButtons,
-        tactileMark = true,
-    )
+    drawEditableControl(GamepadControlId.FACE_CLUSTER, geometries, layout) {
+        drawPlayStationFaceCluster(
+            center = Offset(850f + rw, 284f),
+            orbitRadius = 77f,
+            buttonRadius = 45f,
+            held = state.heldButtons,
+        )
+    }
 
     // 9. Symmetrical analog sticks (Left blue ring, Right cyan ring) — base 116 dp
-    drawAnalogStick(
-        center = Offset(318f, 394f),
-        outerRadius = 80f,
-        stickValue = state.leftStick,
-        ringColor = GamepadPalette.Ps4Blue,
-        ringInnerHighlight = Color(0xFF8CC4FF),
-        clicked = GamepadButton.LS in state.heldButtons,
-    )
-    drawAnalogStick(
-        center = Offset(682f, 394f),
-        outerRadius = 80f,
-        stickValue = state.rightStick,
-        ringColor = GamepadPalette.Ps4Cyan,
-        ringInnerHighlight = Color(0xFF9DF0FF),
-        clicked = GamepadButton.RS in state.heldButtons,
-    )
+    drawEditableControl(GamepadControlId.LEFT_STICK, geometries, layout) {
+        drawAnalogStick(
+            center = Offset(318f, 394f),
+            outerRadius = 80f,
+            stickValue = state.leftStick,
+            ringColor = GamepadPalette.Ps4Blue,
+            ringInnerHighlight = Color(0xFF8CC4FF),
+            clicked = GamepadButton.LS in state.heldButtons,
+        )
+    }
+    drawEditableControl(GamepadControlId.RIGHT_STICK, geometries, layout) {
+        drawAnalogStick(
+            center = Offset(682f, 394f),
+            outerRadius = 80f,
+            stickValue = state.rightStick,
+            ringColor = GamepadPalette.Ps4Cyan,
+            ringInnerHighlight = Color(0xFF9DF0FF),
+            clicked = GamepadButton.RS in state.heldButtons,
+        )
+    }
 
     // 10. Center PS Logo button + flanking mic & dot buttons
     val ps4MicPressed = GamepadButton.MUTE in state.heldButtons
@@ -331,22 +350,26 @@ fun DrawScope.drawPs4Gamepad(
     }
 
     // Dedicated L3 / R3 analog click buttons
-    drawStickClickPill(
-        rect = Rect(160f - lw - 34f, 420f, 160f - lw + 34f, 454f),
-        label = "L3",
-        accent = GamepadPalette.Ps4Blue,
-        pressed = GamepadButton.LS in state.heldButtons,
-        textMeasurer = textMeasurer,
-        density = density,
-    )
-    drawStickClickPill(
-        rect = Rect(840f + rw - 34f, 420f, 840f + rw + 34f, 454f),
-        label = "R3",
-        accent = GamepadPalette.Ps4Cyan,
-        pressed = GamepadButton.RS in state.heldButtons,
-        textMeasurer = textMeasurer,
-        density = density,
-    )
+    drawEditableControl(GamepadControlId.L3, geometries, layout) {
+        drawStickClickPill(
+            rect = Rect(160f - lw - 34f, 420f, 160f - lw + 34f, 454f),
+            label = "L3",
+            accent = GamepadPalette.Ps4Blue,
+            pressed = GamepadButton.LS in state.heldButtons,
+            textMeasurer = textMeasurer,
+            density = density,
+        )
+    }
+    drawEditableControl(GamepadControlId.R3, geometries, layout) {
+        drawStickClickPill(
+            rect = Rect(840f + rw - 34f, 420f, 840f + rw + 34f, 454f),
+            label = "R3",
+            accent = GamepadPalette.Ps4Cyan,
+            pressed = GamepadButton.RS in state.heldButtons,
+            textMeasurer = textMeasurer,
+            density = density,
+        )
+    }
 
     // 11. Bottom telemetry dock bar
     drawPlayStationBottomDock(viewport, state, isPs5 = false, textMeasurer, density)
@@ -362,6 +385,8 @@ fun DrawScope.drawPs5Gamepad(
     mode: Mode,
     textMeasurer: TextMeasurer,
     density: Density,
+    layout: GamepadLayoutConfig = GamepadLayoutConfig.EMPTY,
+    geometries: Map<GamepadControlId, GamepadControlGeometry> = emptyMap(),
 ) {
     val lw = viewport.wingSpread
     val rw = viewport.wingSpread
@@ -425,54 +450,62 @@ fun DrawScope.drawPs5Gamepad(
     drawPs5TopStatusPill(state, mode, textMeasurer, density)
 
     // 4. DualSense luminous shoulder triggers — symmetrically mirrored: L2/L1 ↔ R1/R2
-    drawShoulderButton(
-        path = ps5OuterTriggerLeft(lw),
-        bounds = Rect(46f - lw, 44f, 158f - lw, 140f),
-        label = "L2",
-        textMeasurer = textMeasurer,
-        density = density,
-        glowColor = Color(0xFF7FAEF8),
-        rimHighlight = GamepadPalette.Ps5Ice,
-        labelColor = Color(0xFFEAF2FC),
-        pressAmount = state.leftTrigger,
-        labelOffset = Offset(0f, -8f),
-    )
-    drawShoulderButton(
-        path = ps5InnerTriggerLeft(lw),
-        bounds = Rect(168f - lw, 44f, 286f - lw, 116f),
-        label = "L1",
-        textMeasurer = textMeasurer,
-        density = density,
-        glowColor = Color(0xFF7FAEF8),
-        rimHighlight = GamepadPalette.Ps5Ice,
-        labelColor = Color(0xFFEAF2FC),
-        pressAmount = if (GamepadButton.LB in state.heldButtons) 1f else 0f,
-        labelOffset = Offset(0f, -2f),
-    )
-    drawShoulderButton(
-        path = ps5InnerTriggerRight(rw),
-        bounds = Rect(714f + rw, 44f, 832f + rw, 116f),
-        label = "R1",
-        textMeasurer = textMeasurer,
-        density = density,
-        glowColor = Color(0xFF7FAEF8),
-        rimHighlight = GamepadPalette.Ps5Ice,
-        labelColor = Color(0xFFEAF2FC),
-        pressAmount = if (GamepadButton.RB in state.heldButtons) 1f else 0f,
-        labelOffset = Offset(0f, -2f),
-    )
-    drawShoulderButton(
-        path = ps5OuterTriggerRight(rw),
-        bounds = Rect(842f + rw, 44f, 954f + rw, 140f),
-        label = "R2",
-        textMeasurer = textMeasurer,
-        density = density,
-        glowColor = Color(0xFF7FAEF8),
-        rimHighlight = GamepadPalette.Ps5Ice,
-        labelColor = Color(0xFFEAF2FC),
-        pressAmount = state.rightTrigger,
-        labelOffset = Offset(0f, -8f),
-    )
+    drawEditableControl(GamepadControlId.L2, geometries, layout) {
+        drawShoulderButton(
+            path = ps5OuterTriggerLeft(lw),
+            bounds = Rect(46f - lw, 44f, 158f - lw, 140f),
+            label = "L2",
+            textMeasurer = textMeasurer,
+            density = density,
+            glowColor = Color(0xFF7FAEF8),
+            rimHighlight = GamepadPalette.Ps5Ice,
+            labelColor = Color(0xFFEAF2FC),
+            pressAmount = state.leftTrigger,
+            labelOffset = Offset(0f, -8f),
+        )
+    }
+    drawEditableControl(GamepadControlId.L1, geometries, layout) {
+        drawShoulderButton(
+            path = ps5InnerTriggerLeft(lw),
+            bounds = Rect(168f - lw, 44f, 286f - lw, 116f),
+            label = "L1",
+            textMeasurer = textMeasurer,
+            density = density,
+            glowColor = Color(0xFF7FAEF8),
+            rimHighlight = GamepadPalette.Ps5Ice,
+            labelColor = Color(0xFFEAF2FC),
+            pressAmount = if (GamepadButton.LB in state.heldButtons) 1f else 0f,
+            labelOffset = Offset(0f, -2f),
+        )
+    }
+    drawEditableControl(GamepadControlId.R1, geometries, layout) {
+        drawShoulderButton(
+            path = ps5InnerTriggerRight(rw),
+            bounds = Rect(714f + rw, 44f, 832f + rw, 116f),
+            label = "R1",
+            textMeasurer = textMeasurer,
+            density = density,
+            glowColor = Color(0xFF7FAEF8),
+            rimHighlight = GamepadPalette.Ps5Ice,
+            labelColor = Color(0xFFEAF2FC),
+            pressAmount = if (GamepadButton.RB in state.heldButtons) 1f else 0f,
+            labelOffset = Offset(0f, -2f),
+        )
+    }
+    drawEditableControl(GamepadControlId.R2, geometries, layout) {
+        drawShoulderButton(
+            path = ps5OuterTriggerRight(rw),
+            bounds = Rect(842f + rw, 44f, 954f + rw, 140f),
+            label = "R2",
+            textMeasurer = textMeasurer,
+            density = density,
+            glowColor = Color(0xFF7FAEF8),
+            rimHighlight = GamepadPalette.Ps5Ice,
+            labelColor = Color(0xFFEAF2FC),
+            pressAmount = state.rightTrigger,
+            labelOffset = Offset(0f, -8f),
+        )
+    }
 
     // 5. Tilted DualSense CREATE & OPTIONS pill buttons
     drawConsolePillButton(
@@ -516,43 +549,50 @@ fun DrawScope.drawPs5Gamepad(
     }
 
     // 8. Left circular D-Pad (sleek dark matte saucer with crisp outlined white triangles)
-    drawPlayStationDpad(
-        center = Offset(166f - lw, 280f),
-        outerRadius = 96f,
-        held = state.heldButtons,
-        isPs5 = true,
-    )
+    drawEditableControl(GamepadControlId.DPAD, geometries, layout) {
+        drawPlayStationDpad(
+            center = Offset(166f - lw, 280f),
+            outerRadius = 96f,
+            held = state.heldButtons,
+            isPs5 = true,
+        )
+    }
 
     // 9. Right neon PlayStation action buttons (△ ○ ✕ □) — 65 dp visuels, orbit 77
-    drawPlayStationFaceCluster(
-        center = Offset(850f + rw, 280f),
-        orbitRadius = 77f,
-        buttonRadius = 45f,
-        held = state.heldButtons,
-        tactileMark = true,
-    )
+    drawEditableControl(GamepadControlId.FACE_CLUSTER, geometries, layout) {
+        drawPlayStationFaceCluster(
+            center = Offset(850f + rw, 280f),
+            orbitRadius = 77f,
+            buttonRadius = 45f,
+            held = state.heldButtons,
+        )
+    }
 
     // 10. Symmetrical DualSense analog sticks (ice-white/blue glow ring, outer ticks, cyan center dot!) — base 116 dp
-    drawAnalogStick(
-        center = Offset(326f, 392f),
-        outerRadius = 80f,
-        stickValue = state.leftStick,
-        ringColor = Color(0xFFA8CCFF),
-        ringInnerHighlight = Color.White,
-        centerDotColor = GamepadPalette.Ps5CyanDot,
-        clicked = GamepadButton.LS in state.heldButtons,
-        tickOutside = true,
-    )
-    drawAnalogStick(
-        center = Offset(674f, 392f),
-        outerRadius = 80f,
-        stickValue = state.rightStick,
-        ringColor = Color(0xFFA8CCFF),
-        ringInnerHighlight = Color.White,
-        centerDotColor = GamepadPalette.Ps5CyanDot,
-        clicked = GamepadButton.RS in state.heldButtons,
-        tickOutside = true,
-    )
+    drawEditableControl(GamepadControlId.LEFT_STICK, geometries, layout) {
+        drawAnalogStick(
+            center = Offset(326f, 392f),
+            outerRadius = 80f,
+            stickValue = state.leftStick,
+            ringColor = Color(0xFFA8CCFF),
+            ringInnerHighlight = Color.White,
+            centerDotColor = GamepadPalette.Ps5CyanDot,
+            clicked = GamepadButton.LS in state.heldButtons,
+            tickOutside = true,
+        )
+    }
+    drawEditableControl(GamepadControlId.RIGHT_STICK, geometries, layout) {
+        drawAnalogStick(
+            center = Offset(674f, 392f),
+            outerRadius = 80f,
+            stickValue = state.rightStick,
+            ringColor = Color(0xFFA8CCFF),
+            ringInnerHighlight = Color.White,
+            centerDotColor = GamepadPalette.Ps5CyanDot,
+            clicked = GamepadButton.RS in state.heldButtons,
+            tickOutside = true,
+        )
+    }
 
     // 11. Horizontal mic pill buttons flanking glowing PS button
     drawPs5HorizontalPill(
@@ -573,30 +613,28 @@ fun DrawScope.drawPs5Gamepad(
         active = state.gameAudioActive,
         accent = GamepadPalette.Ps5Blue,
     )
-    drawPs5HorizontalPill(
-        center = Offset(568f, 390f),
-        pressed = GamepadButton.TOUCHPAD in state.heldButtons,
-        mutedIcon = true,
-        activeMic = false,
-    )
 
     // Dedicated L3 / R3 analog click buttons
-    drawStickClickPill(
-        rect = Rect(166f - lw - 34f, 420f, 166f - lw + 34f, 454f),
-        label = "L3",
-        accent = GamepadPalette.Ps5Blue,
-        pressed = GamepadButton.LS in state.heldButtons,
-        textMeasurer = textMeasurer,
-        density = density,
-    )
-    drawStickClickPill(
-        rect = Rect(834f + rw - 34f, 420f, 834f + rw + 34f, 454f),
-        label = "R3",
-        accent = GamepadPalette.Ps5CyanDot,
-        pressed = GamepadButton.RS in state.heldButtons,
-        textMeasurer = textMeasurer,
-        density = density,
-    )
+    drawEditableControl(GamepadControlId.L3, geometries, layout) {
+        drawStickClickPill(
+            rect = Rect(166f - lw - 34f, 420f, 166f - lw + 34f, 454f),
+            label = "L3",
+            accent = GamepadPalette.Ps5Blue,
+            pressed = GamepadButton.LS in state.heldButtons,
+            textMeasurer = textMeasurer,
+            density = density,
+        )
+    }
+    drawEditableControl(GamepadControlId.R3, geometries, layout) {
+        drawStickClickPill(
+            rect = Rect(834f + rw - 34f, 420f, 834f + rw + 34f, 454f),
+            label = "R3",
+            accent = GamepadPalette.Ps5CyanDot,
+            pressed = GamepadButton.RS in state.heldButtons,
+            textMeasurer = textMeasurer,
+            density = density,
+        )
+    }
 
     // 12. Bottom telemetry dock bar
     drawPlayStationBottomDock(viewport, state, isPs5 = true, textMeasurer, density)
@@ -1130,7 +1168,6 @@ private fun DrawScope.drawPlayStationFaceCluster(
     orbitRadius: Float,
     buttonRadius: Float,
     held: Set<GamepadButton>,
-    tactileMark: Boolean = false,
 ) {
     val buttons = listOf(
         Triple(GamepadButton.Y, Offset(center.x, center.y - orbitRadius), GamepadPalette.PsTriangle to 0),
@@ -1143,7 +1180,6 @@ private fun DrawScope.drawPlayStationFaceCluster(
         drawNeonFaceButton(
             pos, buttonRadius, color,
             pressed = btn in held,
-            tactileMark = tactileMark && btn == GamepadButton.A,
         ) { c, half, symColor ->
             drawPsFaceSymbol(symIndex, c, half, symColor, color)
         }
@@ -1235,8 +1271,8 @@ private fun DrawScope.drawPlayStationBottomDock(
     textMeasurer: TextMeasurer,
     density: Density,
 ) {
-    val dockLeft = 228f
-    val dockRight = 772f
+    val dockLeft = 158f
+    val dockRight = 842f
     val dockTop = 490f
     val dockBottom = viewport.designMaxY + 4f
 
@@ -1261,7 +1297,8 @@ private fun DrawScope.drawPlayStationBottomDock(
     drawPath(dockPath, Color(0xFF364154), style = Stroke(1.2f))
 
     val centerY = dockTop + 25f
-    val fontSize = 13.0f
+    val fontSize = 11.8f
+    val accent = if (isPs5) GamepadPalette.Ps5Blue else GamepadPalette.Ps4Cyan
     val batteryLabel = if (state.batteryPercent >= 0) {
         if (isPs5) "BATTERY ${state.batteryPercent}%" else "${state.batteryPercent}% battery"
     } else {
@@ -1271,36 +1308,60 @@ private fun DrawScope.drawPlayStationBottomDock(
     drawDesignText(
         textMeasurer, density,
         text = batteryLabel,
-        center = Offset(298f, centerY),
+        center = Offset(230f, centerY),
         sizeUnits = fontSize,
         color = GamepadPalette.TextSecondary,
         weight = FontWeight.Medium,
     )
-    drawLine(Color(0xFF384255), Offset(358f, dockTop + 13f), Offset(358f, dockTop + 37f), 1.1f)
+    drawLine(Color(0xFF384255), Offset(288f, dockTop + 13f), Offset(288f, dockTop + 37f), 1.1f)
 
     drawDesignText(
         textMeasurer, density,
         text = if (isPs5) "${state.linkLabel} ${state.latencyText}" else "${state.linkLabel}: ${state.latencyText}",
-        center = Offset(418f, centerY),
+        center = Offset(340f, centerY),
         sizeUnits = fontSize,
         color = GamepadPalette.TextPrimary.copy(alpha = 0.88f),
         weight = FontWeight.Medium,
     )
-    drawLine(Color(0xFF384255), Offset(478f, dockTop + 13f), Offset(478f, dockTop + 37f), 1.1f)
+    drawLine(Color(0xFF384255), Offset(392f, dockTop + 13f), Offset(392f, dockTop + 37f), 1.1f)
 
     drawDesignText(
         textMeasurer, density,
         text = "Keyboard / Mouse Mode",
-        center = Offset(568f, centerY),
+        center = Offset(484f, centerY),
         sizeUnits = fontSize,
         color = if (state.keyboardZonePressed) Color.White else GamepadPalette.TextSecondary,
         weight = FontWeight.Medium,
     )
-    drawLine(Color(0xFF384255), Offset(658f, dockTop + 13f), Offset(658f, dockTop + 37f), 1.1f)
+    drawLine(Color(0xFF384255), Offset(576f, dockTop + 13f), Offset(576f, dockTop + 37f), 1.1f)
+
+    val custRect = Rect(586f, dockTop + 10f, 708f, dockTop + 40f)
+    drawRoundRect(
+        color = if (state.customizeZonePressed) accent.copy(alpha = 0.28f) else Color(0xFF101824),
+        topLeft = custRect.topLeft,
+        size = custRect.size,
+        cornerRadius = CornerRadius(15f),
+    )
+    drawRoundRect(
+        color = if (state.customizeZonePressed) accent else accent.copy(alpha = 0.72f),
+        topLeft = custRect.topLeft,
+        size = custRect.size,
+        cornerRadius = CornerRadius(15f),
+        style = Stroke(1.1f),
+    )
+    drawDesignText(
+        textMeasurer, density,
+        text = "Personnaliser",
+        center = custRect.center,
+        sizeUnits = 11.4f,
+        color = if (state.customizeZonePressed) Color.White else accent,
+        weight = FontWeight.SemiBold,
+    )
+    drawLine(Color(0xFF384255), Offset(718f, dockTop + 13f), Offset(718f, dockTop + 37f), 1.1f)
 
     // Disconnect pill (outlined dark-red pill on PS4; crisp red text on PS5)
     if (!isPs5) {
-        val discRect = Rect(668f, dockTop + 10f, 754f, dockTop + 40f)
+        val discRect = Rect(728f, dockTop + 10f, 816f, dockTop + 40f)
         drawRoundRect(
             color = if (state.disconnectZonePressed) Color(0xFF441B20) else GamepadPalette.DisconnectBg,
             topLeft = discRect.topLeft,
@@ -1318,7 +1379,7 @@ private fun DrawScope.drawPlayStationBottomDock(
     drawDesignText(
         textMeasurer, density,
         text = "Disconnect",
-        center = Offset(711f, centerY),
+        center = Offset(772f, centerY),
         sizeUnits = fontSize,
         color = if (state.disconnectZonePressed) Color(0xFFFF8080) else GamepadPalette.DisconnectRed,
         weight = FontWeight.SemiBold,

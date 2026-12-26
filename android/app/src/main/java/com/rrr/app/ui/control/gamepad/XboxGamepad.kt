@@ -70,9 +70,10 @@ fun buildXboxHitZones(viewport: GamepadViewport): List<HitZone> {
         HitZone.RectButton(GamepadButton.SHARE, Rect(450f, 248f, 550f, 286f), priority = 15),
         HitZone.ToggleGameAudio(Offset(500f, 312f), 22f, priority = 18),
 
-        // Bottom dock actions
-        HitZone.OpenKeyboard(Rect(228f, dockTop, 636f, dockBottom), priority = 25),
-        HitZone.Disconnect(Rect(636f, dockTop, 780f, dockBottom), priority = 25),
+        // Bottom dock actions (OpenKeyboard, Personnaliser, Disconnect)
+        HitZone.OpenKeyboard(Rect(176f, dockTop, 560f, dockBottom), priority = 25),
+        HitZone.Customize(Rect(560f, dockTop, 706f, dockBottom), priority = 25),
+        HitZone.Disconnect(Rect(706f, dockTop, 836f, dockBottom), priority = 25),
     )
 }
 
@@ -81,6 +82,8 @@ fun DrawScope.drawXboxGamepad(
     state: GamepadVisualState,
     textMeasurer: TextMeasurer,
     density: Density,
+    layout: GamepadLayoutConfig = GamepadLayoutConfig.EMPTY,
+    geometries: Map<GamepadControlId, GamepadControlGeometry> = emptyMap(),
 ) {
     val lw = viewport.wingSpread
     val rw = viewport.wingSpread
@@ -110,58 +113,66 @@ fun DrawScope.drawXboxGamepad(
     drawXboxTopStatusPill(state, textMeasurer, density)
 
     // 3. Curved emerald-glowing LT / LB / RB / RT shoulder triggers
-    drawShoulderButton(
-        path = xboxOuterTriggerLeft(lw),
-        bounds = Rect(36f - lw, 26f, 148f - lw, 126f),
-        label = "LT",
-        textMeasurer = textMeasurer,
-        density = density,
-        glowColor = GamepadPalette.XboxTeal,
-        rimHighlight = Color(0xFF8BF5D6),
-        labelColor = Color(0xFFD8E6E3),
-        pressAmount = state.leftTrigger,
-        isXboxBottomGlow = true,
-        labelOffset = Offset(-4f, -10f),
-    )
-    drawShoulderButton(
-        path = xboxInnerTriggerLeft(lw),
-        bounds = Rect(158f - lw, 26f, 266f - lw, 108f),
-        label = "LB",
-        textMeasurer = textMeasurer,
-        density = density,
-        glowColor = GamepadPalette.XboxTeal,
-        rimHighlight = Color(0xFF8BF5D6),
-        labelColor = Color(0xFFD8E6E3),
-        pressAmount = if (GamepadButton.LB in state.heldButtons) 1f else 0f,
-        isXboxBottomGlow = true,
-        labelOffset = Offset(0f, -4f),
-    )
-    drawShoulderButton(
-        path = xboxInnerTriggerRight(rw),
-        bounds = Rect(734f + rw, 26f, 842f + rw, 108f),
-        label = "RB",
-        textMeasurer = textMeasurer,
-        density = density,
-        glowColor = GamepadPalette.XboxTeal,
-        rimHighlight = Color(0xFF8BF5D6),
-        labelColor = Color(0xFFD8E6E3),
-        pressAmount = if (GamepadButton.RB in state.heldButtons) 1f else 0f,
-        isXboxBottomGlow = true,
-        labelOffset = Offset(0f, -4f),
-    )
-    drawShoulderButton(
-        path = xboxOuterTriggerRight(rw),
-        bounds = Rect(852f + rw, 26f, 964f + rw, 126f),
-        label = "RT",
-        textMeasurer = textMeasurer,
-        density = density,
-        glowColor = GamepadPalette.XboxTeal,
-        rimHighlight = Color(0xFF8BF5D6),
-        labelColor = Color(0xFFD8E6E3),
-        pressAmount = state.rightTrigger,
-        isXboxBottomGlow = true,
-        labelOffset = Offset(4f, -10f),
-    )
+    drawEditableControl(GamepadControlId.L2, geometries, layout) {
+        drawShoulderButton(
+            path = xboxOuterTriggerLeft(lw),
+            bounds = Rect(36f - lw, 26f, 148f - lw, 126f),
+            label = "LT",
+            textMeasurer = textMeasurer,
+            density = density,
+            glowColor = GamepadPalette.XboxTeal,
+            rimHighlight = Color(0xFF8BF5D6),
+            labelColor = Color(0xFFD8E6E3),
+            pressAmount = state.leftTrigger,
+            isXboxBottomGlow = true,
+            labelOffset = Offset(-4f, -10f),
+        )
+    }
+    drawEditableControl(GamepadControlId.L1, geometries, layout) {
+        drawShoulderButton(
+            path = xboxInnerTriggerLeft(lw),
+            bounds = Rect(158f - lw, 26f, 266f - lw, 108f),
+            label = "LB",
+            textMeasurer = textMeasurer,
+            density = density,
+            glowColor = GamepadPalette.XboxTeal,
+            rimHighlight = Color(0xFF8BF5D6),
+            labelColor = Color(0xFFD8E6E3),
+            pressAmount = if (GamepadButton.LB in state.heldButtons) 1f else 0f,
+            isXboxBottomGlow = true,
+            labelOffset = Offset(0f, -4f),
+        )
+    }
+    drawEditableControl(GamepadControlId.R1, geometries, layout) {
+        drawShoulderButton(
+            path = xboxInnerTriggerRight(rw),
+            bounds = Rect(734f + rw, 26f, 842f + rw, 108f),
+            label = "RB",
+            textMeasurer = textMeasurer,
+            density = density,
+            glowColor = GamepadPalette.XboxTeal,
+            rimHighlight = Color(0xFF8BF5D6),
+            labelColor = Color(0xFFD8E6E3),
+            pressAmount = if (GamepadButton.RB in state.heldButtons) 1f else 0f,
+            isXboxBottomGlow = true,
+            labelOffset = Offset(0f, -4f),
+        )
+    }
+    drawEditableControl(GamepadControlId.R2, geometries, layout) {
+        drawShoulderButton(
+            path = xboxOuterTriggerRight(rw),
+            bounds = Rect(852f + rw, 26f, 964f + rw, 126f),
+            label = "RT",
+            textMeasurer = textMeasurer,
+            density = density,
+            glowColor = GamepadPalette.XboxTeal,
+            rimHighlight = Color(0xFF8BF5D6),
+            labelColor = Color(0xFFD8E6E3),
+            pressAmount = state.rightTrigger,
+            isXboxBottomGlow = true,
+            labelOffset = Offset(4f, -10f),
+        )
+    }
 
     // 4. Center upper cluster: Xbox Guide Orb, View, Menu, SHARE pill
     drawXboxGuideOrb(
@@ -248,53 +259,63 @@ fun DrawScope.drawXboxGamepad(
     )
 
     // 6. Asymmetric Left Analog Stick (upper-left) with teal tick ring & cardinal pips
-    drawAnalogStick(
-        center = Offset(188f - lw * 0.85f, 224f),
-        outerRadius = 78f,
-        stickValue = state.leftStick,
-        ringColor = GamepadPalette.XboxRing,
-        ringInnerHighlight = Color(0xFFA0F0E4),
-        centerDotColor = Color(0xFF7AF2E2),
-        isXboxStyle = true,
-        clicked = GamepadButton.LS in state.heldButtons,
-    )
+    drawEditableControl(GamepadControlId.LEFT_STICK, geometries, layout) {
+        drawAnalogStick(
+            center = Offset(188f - lw * 0.85f, 224f),
+            outerRadius = 78f,
+            stickValue = state.leftStick,
+            ringColor = GamepadPalette.XboxRing,
+            ringInnerHighlight = Color(0xFFA0F0E4),
+            centerDotColor = Color(0xFF7AF2E2),
+            isXboxStyle = true,
+            clicked = GamepadButton.LS in state.heldButtons,
+        )
+    }
 
     // 7. Asymmetric Xbox D-Pad (lower-left) with emerald underglow & bevelled plus-cross
-    drawXboxDpad(
-        center = Offset(292f - lw * 0.45f, 378f),
-        outerRadius = 78f,
-        held = state.heldButtons,
-    )
+    drawEditableControl(GamepadControlId.DPAD, geometries, layout) {
+        drawXboxDpad(
+            center = Offset(292f - lw * 0.45f, 378f),
+            outerRadius = 78f,
+            held = state.heldButtons,
+        )
+    }
 
     // 8. Asymmetric Right Analog Stick (lower-right)
-    drawAnalogStick(
-        center = Offset(708f + rw * 0.45f, 378f),
-        outerRadius = 78f,
-        stickValue = state.rightStick,
-        ringColor = GamepadPalette.XboxRing,
-        ringInnerHighlight = Color(0xFFA0F0E4),
-        centerDotColor = Color(0xFF7AF2E2),
-        isXboxStyle = true,
-        clicked = GamepadButton.RS in state.heldButtons,
-    )
+    drawEditableControl(GamepadControlId.RIGHT_STICK, geometries, layout) {
+        drawAnalogStick(
+            center = Offset(708f + rw * 0.45f, 378f),
+            outerRadius = 78f,
+            stickValue = state.rightStick,
+            ringColor = GamepadPalette.XboxRing,
+            ringInnerHighlight = Color(0xFFA0F0E4),
+            centerDotColor = Color(0xFF7AF2E2),
+            isXboxStyle = true,
+            clicked = GamepadButton.RS in state.heldButtons,
+        )
+    }
 
     // 9. Dedicated LS / RS analog click buttons
-    drawStickClickPill(
-        rect = Rect(130f - lw * 0.85f - 34f, 370f, 130f - lw * 0.85f + 34f, 404f),
-        label = "LS",
-        accent = GamepadPalette.XboxTeal,
-        pressed = GamepadButton.LS in state.heldButtons,
-        textMeasurer = textMeasurer,
-        density = density,
-    )
-    drawStickClickPill(
-        rect = Rect(868f + rw * 0.85f - 34f, 370f, 868f + rw * 0.85f + 34f, 404f),
-        label = "RS",
-        accent = GamepadPalette.XboxGreen,
-        pressed = GamepadButton.RS in state.heldButtons,
-        textMeasurer = textMeasurer,
-        density = density,
-    )
+    drawEditableControl(GamepadControlId.L3, geometries, layout) {
+        drawStickClickPill(
+            rect = Rect(130f - lw * 0.85f - 34f, 370f, 130f - lw * 0.85f + 34f, 404f),
+            label = "LS",
+            accent = GamepadPalette.XboxTeal,
+            pressed = GamepadButton.LS in state.heldButtons,
+            textMeasurer = textMeasurer,
+            density = density,
+        )
+    }
+    drawEditableControl(GamepadControlId.R3, geometries, layout) {
+        drawStickClickPill(
+            rect = Rect(868f + rw * 0.85f - 34f, 370f, 868f + rw * 0.85f + 34f, 404f),
+            label = "RS",
+            accent = GamepadPalette.XboxGreen,
+            pressed = GamepadButton.RS in state.heldButtons,
+            textMeasurer = textMeasurer,
+            density = density,
+        )
+    }
 
     // 10. ABXY Neon Action Buttons (upper-right) — 65 dp visuels, orbit 77 (~14 dp entre bords)
     val faceCenter = Offset(842f + rw * 0.85f, 248f)
@@ -306,21 +327,22 @@ fun DrawScope.drawXboxGamepad(
         Triple(GamepadButton.B, Offset(faceCenter.x + orbit, faceCenter.y), "B" to GamepadPalette.XboxB),
         Triple(GamepadButton.A, Offset(faceCenter.x, faceCenter.y + orbit), "A" to GamepadPalette.XboxA),
     )
-    faceList.forEach { (btn, pos, meta) ->
-        val (glyph, color) = meta
-        drawNeonFaceButton(
-            pos, faceR, color,
-            pressed = btn in state.heldButtons,
-            tactileMark = btn == GamepadButton.A,
-        ) { c, _, symColor ->
-            drawDesignText(
-                textMeasurer, density,
-                text = glyph,
-                center = c,
-                sizeUnits = 30f,
-                color = symColor,
-                weight = FontWeight.Bold,
-            )
+    drawEditableControl(GamepadControlId.FACE_CLUSTER, geometries, layout) {
+        faceList.forEach { (btn, pos, meta) ->
+            val (glyph, color) = meta
+            drawNeonFaceButton(
+                pos, faceR, color,
+                pressed = btn in state.heldButtons,
+            ) { c, _, symColor ->
+                drawDesignText(
+                    textMeasurer, density,
+                    text = glyph,
+                    center = c,
+                    sizeUnits = 30f,
+                    color = symColor,
+                    weight = FontWeight.Bold,
+                )
+            }
         }
     }
 
@@ -555,8 +577,8 @@ private fun DrawScope.drawXboxBottomDock(
     textMeasurer: TextMeasurer,
     density: Density,
 ) {
-    val dockLeft = 220f
-    val dockRight = 780f
+    val dockLeft = 158f
+    val dockRight = 842f
     val dockTop = 490f
     val dockBottom = viewport.designMaxY + 4f
 
@@ -574,44 +596,68 @@ private fun DrawScope.drawXboxBottomDock(
     drawPath(dockPath, Color(0xFF323C3C), style = Stroke(1.2f))
 
     val cy = dockTop + 25f
-    val fontSize = 12.8f
+    val fontSize = 11.8f
     val batText = if (state.batteryPercent >= 0) "${state.batteryPercent}%" else "—%"
 
     drawDesignText(
         textMeasurer, density,
         text = "INPUT: XINPUT",
-        center = Offset(310f, cy),
+        center = Offset(238f, cy),
         sizeUnits = fontSize,
         color = GamepadPalette.TextSecondary,
         weight = FontWeight.Medium,
     )
-    drawLine(Color(0xFF344040), Offset(376f, dockTop + 13f), Offset(376f, dockTop + 37f), 1.1f)
+    drawLine(Color(0xFF344040), Offset(298f, dockTop + 13f), Offset(298f, dockTop + 37f), 1.1f)
 
-    drawBatteryMiniIcon(Offset(400f, cy), 17f, 9.5f, state.batteryPercent.coerceAtLeast(0), GamepadPalette.XboxGreen)
+    drawBatteryMiniIcon(Offset(320f, cy), 16f, 9f, state.batteryPercent.coerceAtLeast(0), GamepadPalette.XboxGreen)
     drawDesignText(
         textMeasurer, density,
         text = "BATTERY: $batText",
-        center = Offset(456f, cy),
+        center = Offset(374f, cy),
         sizeUnits = fontSize,
         color = GamepadPalette.TextPrimary.copy(alpha = 0.88f),
         weight = FontWeight.Medium,
     )
-    drawLine(Color(0xFF344040), Offset(510f, dockTop + 13f), Offset(510f, dockTop + 37f), 1.1f)
+    drawLine(Color(0xFF344040), Offset(432f, dockTop + 13f), Offset(432f, dockTop + 37f), 1.1f)
 
     drawDesignText(
         textMeasurer, density,
         text = "LATENCY: ${state.latencyText}",
-        center = Offset(574f, cy),
+        center = Offset(494f, cy),
         sizeUnits = fontSize,
         color = GamepadPalette.TextPrimary.copy(alpha = 0.88f),
         weight = FontWeight.Medium,
     )
-    drawLine(Color(0xFF344040), Offset(636f, dockTop + 13f), Offset(636f, dockTop + 37f), 1.1f)
+    drawLine(Color(0xFF344040), Offset(558f, dockTop + 13f), Offset(558f, dockTop + 37f), 1.1f)
+
+    val custRect = Rect(572f, dockTop + 10f, 694f, dockTop + 40f)
+    drawRoundRect(
+        color = if (state.customizeZonePressed) Color(0xFF1A433B) else Color(0xFF102421),
+        topLeft = custRect.topLeft,
+        size = custRect.size,
+        cornerRadius = CornerRadius(15f),
+    )
+    drawRoundRect(
+        color = if (state.customizeZonePressed) GamepadPalette.XboxGreen else GamepadPalette.XboxTeal.copy(alpha = 0.72f),
+        topLeft = custRect.topLeft,
+        size = custRect.size,
+        cornerRadius = CornerRadius(15f),
+        style = Stroke(1.1f),
+    )
+    drawDesignText(
+        textMeasurer, density,
+        text = "Personnaliser",
+        center = custRect.center,
+        sizeUnits = 11.4f,
+        color = if (state.customizeZonePressed) Color.White else GamepadPalette.XboxTeal,
+        weight = FontWeight.SemiBold,
+    )
+    drawLine(Color(0xFF344040), Offset(708f, dockTop + 13f), Offset(708f, dockTop + 37f), 1.1f)
 
     drawDesignText(
         textMeasurer, density,
         text = "DISCONNECT",
-        center = Offset(696f, cy),
+        center = Offset(766f, cy),
         sizeUnits = fontSize,
         color = if (state.disconnectZonePressed) Color(0xFFFF8282) else GamepadPalette.DisconnectRed,
         weight = FontWeight.SemiBold,
