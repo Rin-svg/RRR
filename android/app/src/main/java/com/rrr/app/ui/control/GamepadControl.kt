@@ -57,9 +57,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rrr.app.compatibility.Device
 import com.rrr.app.compatibility.Mode
+import com.rrr.app.emulation.ArcadeStick
 import com.rrr.app.emulation.GamepadButton
 import com.rrr.app.emulation.GamepadEmulator
 import com.rrr.app.emulation.GamepadEvent
+import com.rrr.app.emulation.Stick
+import com.rrr.app.ui.ArcadeProfile
 import com.rrr.app.ui.ControlSender
 import com.rrr.app.ui.control.gamepad.CometTrail
 import com.rrr.app.ui.control.gamepad.GamepadPalette
@@ -67,8 +70,10 @@ import com.rrr.app.ui.control.gamepad.GamepadViewport
 import com.rrr.app.ui.control.gamepad.GamepadVisualState
 import com.rrr.app.ui.control.gamepad.HitZone
 import com.rrr.app.ui.control.gamepad.ShockwavePool
+import com.rrr.app.ui.control.gamepad.buildArcadeHitZones
 import com.rrr.app.ui.control.gamepad.buildPlayStationHitZones
 import com.rrr.app.ui.control.gamepad.buildXboxHitZones
+import com.rrr.app.ui.control.gamepad.drawArcadeGamepad
 import com.rrr.app.ui.control.gamepad.drawPs4Gamepad
 import com.rrr.app.ui.control.gamepad.drawPs5Gamepad
 import com.rrr.app.ui.control.gamepad.drawXboxGamepad
@@ -105,8 +110,13 @@ fun GamepadControl(
     targetAddress: String? = null,
     rumbleEventId: Int = 0,
     rumbleStrength: Float = 0f,
+    arcadeProfile: ArcadeProfile = ArcadeProfile.XBOX,
+    onArcadeProfileChange: (ArcadeProfile) -> Unit = {},
 ) {
-    val emulator = remember(device) { GamepadEmulator(device) }
+    // La manette arcade est toujours émulée comme une manette Xbox 360 ou une DualShock 4.
+    val emulator = remember(device, arcadeProfile) {
+        GamepadEmulator(device, if (device == Device.ARCADE) arcadeProfile.toGamepadDevice() else device)
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptics = rememberRrrHaptics()
@@ -125,6 +135,8 @@ fun GamepadControl(
     var micActive by remember { mutableStateOf(false) }
     var gameAudioActive by remember { mutableStateOf(false) }
     var guidePressedAtMs by remember(device) { mutableLongStateOf(0L) }
+    // Croix virtuelle pilotée par le levier 8 directions du stick arcade.
+    var arcadeDpadHeld by remember(device) { mutableStateOf(emptySet<GamepadButton>()) }
 
     // En Bluetooth, aucune route IP n'atteint le PC : les sockets UDP 45801/45802 ne sont
     // même pas créées, le clic se contente d'un message clair (voir GamepadAudioPolicy).
@@ -343,6 +355,14 @@ fun GamepadControl(
         }
     }
 
+    /** Le levier du stick ferme les microswitchs de la croix : un ou deux boutons DPAD à la fois. */
+    fun updateArcadeDpad(direction: Stick) {
+        val target = ArcadeStick.dpadButtons(ArcadeStick.dpad(direction))
+        (arcadeDpadHeld - target).forEach { releaseButton(it) }
+        (target - arcadeDpadHeld).forEach { pressButton(it) }
+        arcadeDpadHeld = target
+    }
+
     // Boucle temps réel ~120 Hz (8 ms) active uniquement tant qu'un joystick est déplacé.
     LaunchedEffect(device, leftStickActive, rightStickActive) {
         while (leftStickActive || rightStickActive) {
@@ -407,6 +427,7 @@ fun GamepadControl(
         disconnectZonePressed = disconnectPressed,
         micActive = micActive,
         gameAudioActive = gameAudioActive,
+        arcadeProfile = arcadeProfile,
     )
 
     GamepadSurface(
@@ -422,6 +443,9 @@ fun GamepadControl(
         onButtonUp = ::releaseButton,
         onStickChange = { isLeft, x, y, active ->
             if (isLeft) {
+                if (device == Device.ARCADE) {
+                    updateArcadeDpad(if (active) Stick.of(x, y) else Stick.CENTER)
+                }
                 if (active) {
                     val wasInactive = !leftStickActive
                     leftStickActive = true
@@ -476,7 +500,10 @@ fun GamepadControl(
                 }
             }
         },
-        onStickClick = { isLeft -> pulseClick(if (isLeft) GamepadButton.LS else GamepadButton.RS) },
+        onStickClick = { isLeft ->
+            // Le levier arcade n'a pas de clic L3 : un appui bref ne fait rien.
+            if (device != Device.ARCADE) pulseClick(if (isLeft) GamepadButton.LS else GamepadButton.RS)
+        },
         onTriggerChange = { isLeft, value ->
             if (isLeft) {
                 if (leftTrigger != value) {
@@ -495,6 +522,7 @@ fun GamepadControl(
         onOpenKeyboard = onOpenKeyboard,
         onDisconnect = onDisconnect,
         onToggleGameAudio = ::toggleGameAudio,
+        onArcadeProfileToggle = { onArcadeProfileChange(arcadeProfile.toggled()) },
     )
 }
 
@@ -518,6 +546,7 @@ private fun GamepadSurface(
     onOpenKeyboard: () -> Unit = {},
     onDisconnect: () -> Unit = {},
     onToggleGameAudio: () -> Unit = {},
+    onArcadeProfileToggle: () -> Unit = {},
 ) {
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
@@ -558,9 +587,11 @@ private fun GamepadSurface(
     val latestOpenKb = rememberUpdatedState(onOpenKeyboard)
     val latestDisconnect = rememberUpdatedState(onDisconnect)
     val latestToggleGameAudio = rememberUpdatedState(onToggleGameAudio)
+    val latestProfileToggle = rememberUpdatedState(onArcadeProfileToggle)
 
     val profileAccent = when (state.device) {
         Device.XBOX -> GamepadPalette.XboxTeal
+        Device.ARCADE -> GamepadPalette.ArcadeTeal
         Device.PS5 -> GamepadPalette.Ps5Blue
         else -> GamepadPalette.Ps4Cyan
     }
@@ -577,6 +608,7 @@ private fun GamepadSurface(
         val hitZones = remember(state.device, viewport) {
             when (state.device) {
                 Device.XBOX -> buildXboxHitZones(viewport)
+                Device.ARCADE -> buildArcadeHitZones()
                 Device.PS5 -> buildPlayStationHitZones(viewport, isPs5 = true)
                 else -> buildPlayStationHitZones(viewport, isPs5 = false)
             }
@@ -615,7 +647,12 @@ private fun GamepadSurface(
                                                 val dirX = ((zone.center.x - 500f) / 500f).coerceIn(-1f, 1f)
                                                 val dirY = ((zone.center.y - 270f) / 270f).coerceIn(-1f, 1f)
                                                 latestImpact.value(dirX, dirY, 0.72f)
-                                                latestButtonDown.value(zone.button)
+                                                if (state.device == Device.ARCADE && isArcadeTrigger(zone.button)) {
+                                                    // Gâchette numérique du stick : 0 ou pression pleine (255).
+                                                    latestTrigger.value(zone.button == GamepadButton.LT, 1f)
+                                                } else {
+                                                    latestButtonDown.value(zone.button)
+                                                }
                                                 active[change.id] = ActiveTouch.Btn(zone.button)
                                             }
                                             is HitZone.RectButton -> {
@@ -656,7 +693,8 @@ private fun GamepadSurface(
                                                 active[change.id] = ActiveTouch.Dpad(zone, dir)
                                             }
                                             is HitZone.Stick -> {
-                                                val (sx, sy) = stickVector(designPos, zone)
+                                                val (rawX, rawY) = stickVector(designPos, zone)
+                                                val (sx, sy) = arcadeStick(state.device, rawX, rawY)
                                                 val mag = hypot(sx, sy)
                                                 shockwaves.spawn(zone.center, zone.radius * 0.60f, profileAccent, now)
                                                 fxActive = true
@@ -689,6 +727,16 @@ private fun GamepadSurface(
                                                 latestToggleGameAudio.value()
                                                 active[change.id] = ActiveTouch.AudioToggle
                                             }
+                                            is HitZone.ToggleGameAudioRect -> {
+                                                haptics.buttonPress()
+                                                latestToggleGameAudio.value()
+                                                active[change.id] = ActiveTouch.AudioToggle
+                                            }
+                                            is HitZone.ToggleProfile -> {
+                                                haptics.buttonPress()
+                                                latestProfileToggle.value()
+                                                active[change.id] = ActiveTouch.AudioToggle
+                                            }
                                         }
                                     }
                                 } else if (change.pressed && change.id in active) {
@@ -714,7 +762,8 @@ private fun GamepadSurface(
                                             }
                                         }
                                         is ActiveTouch.Stick -> {
-                                            val (sx, sy) = stickVector(designPos, t.zone)
+                                            val (rawX, rawY) = stickVector(designPos, t.zone)
+                                            val (sx, sy) = arcadeStick(state.device, rawX, rawY)
                                             t.travel += (designPos - t.lastPos).getDistance()
                                             t.lastPos = designPos
                                             val mag = hypot(sx, sy)
@@ -764,7 +813,11 @@ private fun GamepadSurface(
                                     change.consume()
                                     when (val t = active.remove(change.id)) {
                                         is ActiveTouch.Btn -> {
-                                            latestButtonUp.value(t.button)
+                                            if (state.device == Device.ARCADE && isArcadeTrigger(t.button)) {
+                                                latestTrigger.value(t.button == GamepadButton.LT, 0f)
+                                            } else {
+                                                latestButtonUp.value(t.button)
+                                            }
                                             haptics.buttonRelease()
                                         }
                                         is ActiveTouch.Trig -> {
@@ -779,7 +832,7 @@ private fun GamepadSurface(
                                         }
                                         is ActiveTouch.Stick -> {
                                             latestStickChange.value(t.zone.isLeft, 0f, 0f, false)
-                                            if (t.travel < 12f) {
+                                            if (t.travel < 12f && state.device != Device.ARCADE) {
                                                 haptics.buttonPress()
                                                 latestStickClick.value(t.zone.isLeft)
                                             }
@@ -809,6 +862,7 @@ private fun GamepadSurface(
             }) {
                 when (state.device) {
                     Device.XBOX -> drawXboxGamepad(viewport, state, textMeasurer, density)
+                    Device.ARCADE -> drawArcadeGamepad(viewport, state, textMeasurer, density)
                     Device.PS5 -> drawPs5Gamepad(viewport, state, mode, textMeasurer, density)
                     else -> drawPs4Gamepad(viewport, state, mode, textMeasurer, density)
                 }
@@ -852,7 +906,28 @@ private sealed interface ActiveTouch {
     data object AudioToggle : ActiveTouch
 }
 
+private fun isArcadeTrigger(button: GamepadButton): Boolean =
+    button == GamepadButton.LT || button == GamepadButton.RT
+
+/** Le levier du stick arcade est numérique (8 directions) ; les manettes gardent leurs sticks analogiques. */
+private fun arcadeStick(device: Device, x: Float, y: Float): Pair<Float, Float> =
+    if (device == Device.ARCADE) ArcadeStick.hold(x, y).let { it.x to it.y } else x to y
+
 private fun buttonAccent(button: GamepadButton, device: Device, fallback: Color): Color {
+    if (device == Device.ARCADE) {
+        return when (button) {
+            GamepadButton.X -> GamepadPalette.ArcadeX
+            GamepadButton.Y -> GamepadPalette.ArcadeY
+            GamepadButton.A -> GamepadPalette.ArcadeA
+            GamepadButton.B -> GamepadPalette.ArcadeB
+            GamepadButton.LB -> GamepadPalette.ArcadeLB
+            GamepadButton.RB -> GamepadPalette.ArcadeRB
+            GamepadButton.LT -> GamepadPalette.ArcadeLT
+            GamepadButton.RT -> GamepadPalette.ArcadeRT
+            GamepadButton.BACK, GamepadButton.START -> GamepadPalette.ArcadeTeal
+            else -> fallback
+        }
+    }
     return if (device == Device.XBOX) {
         when (button) {
             GamepadButton.Y -> GamepadPalette.XboxY
@@ -891,6 +966,8 @@ private fun findHitZone(zones: List<HitZone>, p: Offset): HitZone? {
                 is HitZone.OpenKeyboard -> zone.rect.contains(p)
                 is HitZone.Disconnect -> zone.rect.contains(p)
                 is HitZone.ToggleGameAudio -> hypot(p.x - zone.center.x, p.y - zone.center.y) <= zone.radius
+                is HitZone.ToggleGameAudioRect -> zone.rect.contains(p)
+                is HitZone.ToggleProfile -> zone.rect.contains(p)
             }
         }
         .maxByOrNull { it.priority }
@@ -965,4 +1042,10 @@ private fun PreviewPs5Phone() {
 @Composable
 private fun PreviewXboxPhone() {
     GamepadSurface(state = sampleState(Device.XBOX), mode = Mode.WIFI)
+}
+
+@Preview(name = "Manette arcade (Phone)", widthDp = 844, heightDp = 390)
+@Composable
+private fun PreviewArcadePhone() {
+    GamepadSurface(state = sampleState(Device.ARCADE), mode = Mode.WIFI)
 }

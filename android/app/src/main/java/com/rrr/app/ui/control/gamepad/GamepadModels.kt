@@ -5,6 +5,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import com.rrr.app.compatibility.Device
 import com.rrr.app.emulation.GamepadButton
+import com.rrr.app.ui.ArcadeProfile
 import kotlin.math.min
 
 /**
@@ -98,6 +99,7 @@ data class GamepadVisualState(
     val disconnectZonePressed: Boolean = false,
     val micActive: Boolean = false,
     val gameAudioActive: Boolean = false,
+    val arcadeProfile: ArcadeProfile = ArcadeProfile.XBOX,
 )
 
 /**
@@ -155,6 +157,18 @@ sealed interface HitZone {
         val radius: Float,
         override val priority: Int = 22,
     ) : HitZone
+
+    /** Capsule AUDIO du stick arcade (rectangle du bandeau haut). */
+    data class ToggleGameAudioRect(
+        val rect: Rect,
+        override val priority: Int = 22,
+    ) : HitZone
+
+    /** Capsule XBOX / PS4 du stick arcade : change le profil exposé au PC. */
+    data class ToggleProfile(
+        val rect: Rect,
+        override val priority: Int = 22,
+    ) : HitZone
 }
 
 /**
@@ -186,6 +200,17 @@ object GamepadPalette {
     val XboxGreen = Color(0xFF4AE88E)
     val XboxTeal = Color(0xFF38D4B8)
     val XboxRing = Color(0xFF62C8B8)
+
+    // Manette arcade (stick) : accent teal et anneaux des 8 boutons
+    val ArcadeTeal = Color(0xFF2EC4B6)
+    val ArcadeX = Color(0xFF3B9EFF)
+    val ArcadeY = Color(0xFFFFB52E)
+    val ArcadeRB = Color(0xFFA56BFF)
+    val ArcadeLB = Color(0xFF22C7B3)
+    val ArcadeA = Color(0xFF35D961)
+    val ArcadeB = Color(0xFFFF4545)
+    val ArcadeRT = Color(0xFFFF8A2A)
+    val ArcadeLT = Color(0xFF37B8FF)
 
     // Status & text
     val StatusConnected = Color(0xFF34D885)
