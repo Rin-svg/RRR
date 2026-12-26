@@ -1,0 +1,298 @@
+package com.rrr.app.ui.control.gamepad
+
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import com.rrr.app.emulation.GamepadButton
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.hypot
+import kotlin.math.PI
+
+/**
+ * Slide-chord (glissé multi-boutons cumulatif) — pure logic, no Compose runtime.
+ *
+ * Une seule boucle de pointer events (GamepadControl) délègue ici toutes les décisions :
+ *  - [SlideChord.claimZone] : résolution du pointeur au contact (priorité max, zones de
+ *    groupe élargies d'une marge pour la prise en main à l'aveugle),
+ *  - [SlideChord.sectorMask] : 8 secteurs cardinaux+diagonaux du D-pad (remplacement),
+ *  - [SlideChord.softStickAnchor] : ancrage souple du centre du stick au premier contact,
+ *  - [SlideChordState] : état par pointerId (cumul des boutons, latch trigger, dpad).
+ *
+ * Zéro allocation dans [SlideChordState.move] : masques Int primitifs, aucun List/Map.
+ */
+enum class SlideGroup {
+    /** A/B/X/Y (Xbox) et Croix/Rond/Carré/Triangle (PS). */
+    FACE,
+
+    /** Back/Share/Create + Start/Options. */
+    MENU,
+
+    /** LB + LT (Xbox), L1 + L2 (PS). */
+    SHOULDER_LEFT,
+
+    /** RB + RT (Xbox), R1 + R2 (PS). */
+    SHOULDER_RIGHT,
+
+    /** D-pad à glissement fluide. */
+    DPAD,
+}
+
+/** Seuil de glissement : 85 % du rayon sur les boutons ronds. */
+const val SLIDE_THRESHOLD = 0.85f
+
+fun slideBit(button: GamepadButton): Int = 1 shl button.ordinal
+
+/** Groupe slide-chord d'une zone, ou null si la zone garde le chemin simple (Btn). */
+fun slideGroupOf(zone: HitZone): SlideGroup? = when (zone) {
+    is HitZone.Button -> when (zone.button) {
+        GamepadButton.A, GamepadButton.B, GamepadButton.X, GamepadButton.Y -> SlideGroup.FACE
+        GamepadButton.BACK, GamepadButton.START, GamepadButton.SHARE -> SlideGroup.MENU
+        else -> null
+    }
+    is HitZone.RectButton -> when (zone.button) {
+        GamepadButton.LB -> SlideGroup.SHOULDER_LEFT
+        GamepadButton.RB -> SlideGroup.SHOULDER_RIGHT
+        GamepadButton.BACK, GamepadButton.START, GamepadButton.SHARE -> SlideGroup.MENU
+        else -> null
+    }
+    is HitZone.Trigger -> if (zone.isLeft) SlideGroup.SHOULDER_LEFT else SlideGroup.SHOULDER_RIGHT
+    is HitZone.Dpad -> SlideGroup.DPAD
+    else -> null
+}
+
+/** Progression analogique d'un trigger au contact (0.35 minimum près du haut, 1.0 en bas). */
+fun triggerProgress(p: Offset, rect: Rect): Float {
+    val norm = ((p.y - rect.top) / rect.height.coerceAtLeast(1f)).coerceIn(0f, 1f)
+    return (0.35f + 0.65f * norm).coerceIn(0f, 1f)
+}
+
+object SlideChord {
+
+    /**
+     * Zone gagnante au contact : une seule passe, aucune allocation, priorité max.
+     * Les zones de groupe (glissé) sont élargies de [groupMargin] (design units) pour
+     * faciliter la visée à l'aveugle ; les autres gardent leur géométrie exacte.
+     */
+    fun claimZone(zones: List<HitZone>, p: Offset, groupMargin: Float): HitZone? {
+        var best: HitZone? = null
+        var bestPriority = Int.MIN_VALUE
+        for (zone in zones) {
+            val margin = if (slideGroupOf(zone) != null) groupMargin else 0f
+            if (zoneHits(zone, p, margin) && zone.priority > bestPriority) {
+                best = zone
+                bestPriority = zone.priority
+            }
+        }
+        return best
+    }
+
+    private fun zoneHits(zone: HitZone, p: Offset, margin: Float): Boolean = when (zone) {
+        is HitZone.Button -> hypot(p.x - zone.center.x, p.y - zone.center.y) <= zone.radius + margin
+        is HitZone.RectButton -> rectHits(zone.rect, p, margin)
+        is HitZone.Trigger -> rectHits(zone.rect, p, margin)
+        is HitZone.Stick -> hypot(p.x - zone.center.x, p.y - zone.center.y) <= zone.radius
+        is HitZone.Dpad -> hypot(p.x - zone.center.x, p.y - zone.center.y) <= zone.outerRadius + margin
+        is HitZone.OpenKeyboard -> rectHits(zone.rect, p, 0f)
+        is HitZone.Disconnect -> rectHits(zone.rect, p, 0f)
+        is HitZone.ToggleGameAudio -> hypot(p.x - zone.center.x, p.y - zone.center.y) <= zone.radius
+    }
+
+    private fun rectHits(rect: Rect, p: Offset, margin: Float): Boolean =
+        p.x >= rect.left - margin && p.x <= rect.right + margin &&
+            p.y >= rect.top - margin && p.y <= rect.bottom + margin
+
+    /**
+     * Le point [p] est-il dans la zone de glissement du bouton [zone] ?
+     * Cercles : 85 % du rayon (traverser le centre X→B n'accroche ni Y ni A) ;
+     * rectangles : géométrie exacte.
+     */
+    fun insideSlide(zone: HitZone, p: Offset): Boolean = when (zone) {
+        is HitZone.Button ->
+            hypot(p.x - zone.center.x, p.y - zone.center.y) <= zone.radius * SLIDE_THRESHOLD
+        is HitZone.RectButton -> zone.rect.contains(p)
+        else -> false
+    }
+
+    /**
+     * Masque D-pad à 8 secteurs d'angle (cardinales + diagonales), coordonnées écran (+y bas).
+     * Retourne 0 dans le rayon mort ou hors du cercle (set vide → aucun bouton).
+     */
+    fun sectorMask(p: Offset, zone: HitZone.Dpad): Int {
+        val dx = p.x - zone.center.x
+        val dy = p.y - zone.center.y
+        val dist = hypot(dx, dy)
+        if (dist < zone.deadRadius || dist > zone.outerRadius) return 0
+        val sector = (Math.round((atan2(dy, dx) / (PI / 4.0)).toDouble()).toInt() + 8) % 8
+        val up = slideBit(GamepadButton.DPAD_UP)
+        val down = slideBit(GamepadButton.DPAD_DOWN)
+        val left = slideBit(GamepadButton.DPAD_LEFT)
+        val right = slideBit(GamepadButton.DPAD_RIGHT)
+        return when (sector) {
+            0 -> right                       // E
+            1 -> right or down               // SE
+            2 -> down                        // S
+            3 -> down or left                // SW
+            4 -> left                        // W
+            5 -> left or up                  // NW
+            6 -> up                          // N
+            else -> up or right              // NE
+        }
+    }
+
+    /**
+     * Ancrage souple du centre du stick : le centre rejoint le premier contact à au plus
+     * [maxOffset] unités design (18.dp), fixe pour toute la prise.
+     */
+    fun softStickAnchor(first: Offset, center: Offset, maxOffset: Float): Offset {
+        val dx = first.x - center.x
+        val dy = first.y - center.y
+        val dist = hypot(dx, dy)
+        if (dist <= maxOffset) return first
+        val clamped = maxOffset / dist
+        return Offset(center.x + dx * clamped, center.y + dy * clamped)
+    }
+}
+
+/**
+ * État de glissé d'un seul pointerId. Les deltas de la dernière opération sont lus via
+ * [addedMask] / [removedMask] / [triggerChanged] après [begin*] ou [move] — aucune
+ * allocation par mouvement.
+ */
+class SlideChordState(val group: SlideGroup, val claimed: HitZone) {
+
+    /** Boutons maintenus par ce pointeur (bit = 1 shl GamepadButton.ordinal), dpad inclus. */
+    var heldMask: Int = 0
+        private set
+
+    /** Dernière valeur trigger émise (0f..1f). */
+    var triggerValue: Float = 0f
+        private set
+
+    // Deltas de la dernière opération (remis à zéro à chaque appel).
+    var addedMask: Int = 0
+        private set
+    var removedMask: Int = 0
+        private set
+    var triggerChanged: Boolean = false
+        private set
+    var triggerEntered: Boolean = false
+        private set
+    var triggerExited: Boolean = false
+        private set
+
+    private var triggerInside = false
+    private var triggerLatched = false
+    private var lastAnalog = 0f
+    private var triggerRect: Rect? = null
+    private var bumperRect: Rect? = null
+    private var bumperButton: GamepadButton? = null
+
+    /** Localise les zones du groupe (rect trigger + bumper) — appelé une fois au contact. */
+    fun begin(zones: List<HitZone>) {
+        if (group != SlideGroup.SHOULDER_LEFT && group != SlideGroup.SHOULDER_RIGHT) return
+        val isLeft = group == SlideGroup.SHOULDER_LEFT
+        for (zone in zones) {
+            when (zone) {
+                is HitZone.Trigger -> if (zone.isLeft == isLeft) triggerRect = zone.rect
+                is HitZone.RectButton ->
+                    if ((isLeft && zone.button == GamepadButton.LB) ||
+                        (!isLeft && zone.button == GamepadButton.RB)
+                    ) {
+                        bumperRect = zone.rect
+                        bumperButton = zone.button
+                    }
+                else -> Unit
+            }
+        }
+    }
+
+    /** Contact initial sur un bouton (pression immédiate). */
+    fun beginButton(button: GamepadButton) {
+        heldMask = heldMask or slideBit(button)
+    }
+
+    /** Contact initial sur un trigger : progression analogique existante (seuil 0.03 conservé). */
+    fun beginTrigger(progress: Float) {
+        triggerInside = true
+        triggerLatched = false
+        lastAnalog = progress
+        triggerValue = progress
+    }
+
+    /** Contact initial sur le D-pad : masque du secteur touché. */
+    fun beginDpad(mask: Int) {
+        heldMask = mask
+    }
+
+    /** Mise à jour du glissement. Remplit les deltas ; aucune allocation. */
+    fun move(p: Offset, zones: List<HitZone>) {
+        addedMask = 0
+        removedMask = 0
+        triggerChanged = false
+        triggerEntered = false
+        triggerExited = false
+        when (group) {
+            SlideGroup.FACE, SlideGroup.MENU -> {
+                var mask = heldMask
+                for (zone in zones) {
+                    if (slideGroupOf(zone) == group && SlideChord.insideSlide(zone, p)) {
+                        val button = when (zone) {
+                            is HitZone.Button -> zone.button
+                            is HitZone.RectButton -> zone.button
+                            else -> null
+                        }
+                        if (button != null) mask = mask or slideBit(button)
+                    }
+                }
+                addedMask = mask and heldMask.inv()
+                heldMask = mask
+            }
+            SlideGroup.SHOULDER_LEFT, SlideGroup.SHOULDER_RIGHT -> {
+                // Bumper (LB/RB/L1/R1) : cumul jusqu'au up, aucune sortie.
+                val bRect = bumperRect
+                val bButton = bumperButton
+                if (bRect != null && bButton != null && bRect.contains(p)) {
+                    val bit = slideBit(bButton)
+                    if (heldMask and bit == 0) {
+                        heldMask = heldMask or bit
+                        addedMask = bit
+                    }
+                }
+                // Trigger : contact = analogique ; entrée par glisse = 1.0 forcée ; sortie = 0.
+                val tRect = triggerRect
+                if (tRect != null) {
+                    val inside = tRect.contains(p)
+                    if (inside && !triggerInside) {
+                        triggerInside = true
+                        triggerLatched = true
+                        triggerValue = 1f
+                        triggerChanged = true
+                        triggerEntered = true
+                    } else if (inside && !triggerLatched) {
+                        val progress = triggerProgress(p, tRect)
+                        if (abs(progress - lastAnalog) >= 0.03f) {
+                            lastAnalog = progress
+                            triggerValue = progress
+                            triggerChanged = true
+                        }
+                    } else if (!inside && triggerInside) {
+                        triggerInside = false
+                        triggerLatched = false
+                        if (triggerValue != 0f) {
+                            triggerValue = 0f
+                            triggerChanged = true
+                            triggerExited = true
+                        }
+                    }
+                }
+            }
+            SlideGroup.DPAD -> {
+                val zone = claimed as? HitZone.Dpad ?: return
+                val next = SlideChord.sectorMask(p, zone)
+                addedMask = next and heldMask.inv()
+                removedMask = heldMask and next.inv()
+                heldMask = next
+            }
+        }
+    }
+}
