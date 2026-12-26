@@ -475,13 +475,24 @@ public sealed class UdpInteroperabilityTests
         public List<RrrKeyboardState> KeyboardStates { get; } = [];
         public List<RrrUnicodeState> UnicodeStates { get; } = [];
         public List<RrrMouseState> MouseStates { get; } = [];
+        public int SmoothedMouseApplyCount { get; private set; }
         public int ReleaseAllCount { get; private set; }
 
         public void Apply(RrrKeyboardState state) => KeyboardStates.Add(state);
 
         public void Apply(RrrUnicodeState state) => UnicodeStates.Add(state);
 
-        public void Apply(RrrMouseState state) => MouseStates.Add(state);
+        public void Apply(RrrMouseState state) => Apply(state, smoothLargeMoves: false);
+
+        public void Apply(RrrMouseState state, bool smoothLargeMoves)
+        {
+            if (smoothLargeMoves)
+            {
+                SmoothedMouseApplyCount++;
+            }
+
+            MouseStates.Add(state);
+        }
 
         public void ReleaseAll()
         {

@@ -434,7 +434,11 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                     break;
                 }
 
-                await ApplyDecodedStateAsync(session, states[survivor], cancellationToken);
+                await ApplyDecodedStateAsync(
+                    session,
+                    states[survivor],
+                    smoothLargeMoves: true,
+                    cancellationToken);
             }
         }
         finally
@@ -450,14 +454,20 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
     /// Application d'un état STATE déjà déchiffré, miroir exact des catches de
     /// <see cref="HandleProtectedAsync"/> pour le même type de message.
     /// </summary>
+    /// <param name="smoothLargeMoves">
+    /// Vrai sur le chemin des rafales RFCOMM : les grands bonds souris accumulés sont
+    /// découpés en 2 à 4 sous-pas égaux. Le chemin UDP (Wi-Fi/USB) reste faux et strictement
+    /// inchangé.
+    /// </param>
     private async Task ApplyDecodedStateAsync(
         Session session,
         RrrInputState state,
+        bool smoothLargeMoves,
         CancellationToken cancellationToken)
     {
         try
         {
-            ApplyDecodedState(session, state);
+            ApplyDecodedState(session, state, smoothLargeMoves);
             session.LastValidAt = Stopwatch.GetTimestamp();
         }
         catch (RrrProtocolException)
@@ -997,7 +1007,11 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
     /// Applique un état STATE déjà décodé : commun au chemin normal et aux rafales RFCOMM
     /// confluées, afin que les deux voies injectent exactement les mêmes transitions.
     /// </summary>
-    private void ApplyDecodedState(Session session, RrrInputState state)
+    /// <param name="smoothLargeMoves">
+    /// Vrai uniquement depuis le chemin rafale RFCOMM : découpe les grands bonds souris en
+    /// sous-pas égaux (le chemin UDP garde la valeur par défaut false, inchangé).
+    /// </param>
+    private void ApplyDecodedState(Session session, RrrInputState state, bool smoothLargeMoves = false)
     {
         switch (state)
         {
@@ -1025,7 +1039,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                     throw new RrrProtocolException("mouse STATE received without an injector");
                 }
 
-                session.Injector.Apply(mouse);
+                session.Injector.Apply(mouse, smoothLargeMoves);
                 session.ApplicationActive = true;
                 break;
             case RrrGamepadState gamepad:
