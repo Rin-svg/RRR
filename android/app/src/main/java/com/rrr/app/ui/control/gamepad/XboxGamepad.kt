@@ -35,8 +35,8 @@ fun buildXboxHitZones(viewport: GamepadViewport): List<HitZone> {
     val rightStickCenter = Offset(708f + rw * 0.45f, 378f)
 
     val faceCenter = Offset(842f + rw * 0.85f, 248f)
-    val faceOrbit = 72f
-    val faceR = 45f // ~65 dp zone tactile, espacement confortable pour combos / jeux de combat
+    val faceOrbit = 77f
+    val faceR = 46f // ~66 dp zone tactile, orbit 77 → ~14 dp entre bords en losange (prise à l'aveugle)
 
     val dockTop = 492f
     val dockBottom = 540f
@@ -48,10 +48,10 @@ fun buildXboxHitZones(viewport: GamepadViewport): List<HitZone> {
         HitZone.RectButton(GamepadButton.RB, rbRect, priority = 16),
         HitZone.Trigger(isLeft = false, rect = rtRect, priority = 16),
 
-        // Asymmetric sticks & D-pad
-        HitZone.Stick(isLeft = true, center = leftStickCenter, radius = 84f, priority = 17),
+        // Asymmetric sticks & D-pad — zone tactile 144 dp (base visuelle 113 dp)
+        HitZone.Stick(isLeft = true, center = leftStickCenter, radius = 100f, priority = 17),
         HitZone.Dpad(dpadCenter, outerRadius = 86f, deadRadius = 18f, priority = 15),
-        HitZone.Stick(isLeft = false, center = rightStickCenter, radius = 84f, priority = 17),
+        HitZone.Stick(isLeft = false, center = rightStickCenter, radius = 100f, priority = 17),
 
         // Dedicated LS / RS stick-click buttons
         HitZone.RectButton(GamepadButton.LS, Rect(130f - lw * 0.85f - 36f, 368f, 130f - lw * 0.85f + 36f, 406f), priority = 18),
@@ -296,10 +296,10 @@ fun DrawScope.drawXboxGamepad(
         density = density,
     )
 
-    // 10. ABXY Neon Action Buttons (upper-right) — agrandis pour le pouce / jeux de combat
+    // 10. ABXY Neon Action Buttons (upper-right) — 65 dp visuels, orbit 77 (~14 dp entre bords)
     val faceCenter = Offset(842f + rw * 0.85f, 248f)
-    val orbit = 72f
-    val faceR = 42f
+    val orbit = 77f
+    val faceR = 45f
     val faceList = listOf(
         Triple(GamepadButton.Y, Offset(faceCenter.x, faceCenter.y - orbit), "Y" to GamepadPalette.XboxY),
         Triple(GamepadButton.X, Offset(faceCenter.x - orbit, faceCenter.y), "X" to GamepadPalette.XboxX),
@@ -308,7 +308,11 @@ fun DrawScope.drawXboxGamepad(
     )
     faceList.forEach { (btn, pos, meta) ->
         val (glyph, color) = meta
-        drawNeonFaceButton(pos, faceR, color, pressed = btn in state.heldButtons) { c, _, symColor ->
+        drawNeonFaceButton(
+            pos, faceR, color,
+            pressed = btn in state.heldButtons,
+            tactileMark = btn == GamepadButton.A,
+        ) { c, _, symColor ->
             drawDesignText(
                 textMeasurer, density,
                 text = glyph,

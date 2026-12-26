@@ -54,6 +54,17 @@ class RrrHaptics(
         pulseOneShot(durationMs = 6L, amplitude = 48)
     }
 
+    /** Medium shoulder bump (LB/RB/L1/R1) — distinct from the light face-button click. */
+    fun shoulderPress() {
+        pulseOneShot(durationMs = 10L, amplitude = 120)
+    }
+
+    /** Firm confirmation when a trigger latches at full pull by sliding (LT/RT/L2/R2). */
+    fun triggerSlideHit() {
+        composeHaptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        pulseOneShot(durationMs = 18L, amplitude = 230)
+    }
+
     /** Subtle tick when thumb leaves the stick deadzone (0.08f). */
     fun stickDeadzoneExit() {
         pulseOneShot(durationMs = 6L, amplitude = 56)

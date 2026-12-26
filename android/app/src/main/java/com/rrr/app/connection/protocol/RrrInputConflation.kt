@@ -33,4 +33,28 @@ internal object RrrInputConflation {
             // Clavier et texte : intégralement discrèts, jamais fusionnés.
             else -> false
         }
+
+    /**
+     * État conservé en tête de file après fusion de [pending] et [incoming].
+     *
+     * **Sommation exacte** : selon `protocole.md`, x/y et les molettes de la souris sont des
+     * **positions cumulées depuis OPEN** — le cumul le plus récent contient déjà la somme
+     * exacte de tous les déplacements des trames précédentes (le déplacement injecté est la
+     * différence de deux cumuls). [incoming] est donc cette somme : additionner les deux
+     * cumuls littéralement dédoublerait le mouvement (curseur deux fois trop rapide) et
+     * casserait le repli modulo 2^32 du codec. La **saturation** est portée par ce repli dans
+     * les bornes Int32 du protocole (encodeMouse écrit les champs en `putInt`), de sorte que
+     * la somme reste toujours dans les bornes, même au passage de `Int.MAX_VALUE` à
+     * `Int.MIN_VALUE`.
+     *
+     * @throws IllegalArgumentException si les deux états ne sont pas fusionnables : un
+     * changement de bouton souris (appui ou relâchement) ou une transition de touche n'est
+     * jamais fusionné — les deux états doivent alors être conservés, dans leur ordre.
+     */
+    fun <T : InputState> merge(pending: T, incoming: T, streamChannel: Boolean): T {
+        require(coalescible(pending, incoming, streamChannel)) {
+            "Non-coalescible states must both be kept, in order"
+        }
+        return incoming
+    }
 }

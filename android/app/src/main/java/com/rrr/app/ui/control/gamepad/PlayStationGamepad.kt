@@ -40,12 +40,12 @@ fun buildPlayStationHitZones(
     val dpadR = if (isPs5) 104f else 108f
 
     val faceCenter = Offset(if (isPs5) 850f + rw else 850f + rw, if (isPs5) 280f else 284f)
-    val faceOrbit = 72f
-    val faceR = 45f // ~65 dp zone tactile, espacement net en losange pour jeux de combat
+    val faceOrbit = 77f
+    val faceR = 46f // ~66 dp zone tactile, orbit 77 → ~14 dp entre bords en losange (prise à l'aveugle)
 
     val leftStickCenter = Offset(if (isPs5) 326f else 318f, if (isPs5) 392f else 394f)
     val rightStickCenter = Offset(if (isPs5) 674f else 682f, if (isPs5) 392f else 394f)
-    val stickR = if (isPs5) 78f else 82f
+    val stickR = 100f // zone tactile 144 dp (base visuelle 116 dp)
 
     val l3Rect = Rect(dpadCenter.x - 36f, 418f, dpadCenter.x + 36f, 456f)
     val r3Rect = Rect(faceCenter.x - 36f, 418f, faceCenter.x + 36f, 456f)
@@ -257,18 +257,19 @@ fun DrawScope.drawPs4Gamepad(
         isPs5 = false,
     )
 
-    // 8. Right neon PlayStation action buttons (△ ○ ✕ □) — agrandis pour le pouce / jeux de combat
+    // 8. Right neon PlayStation action buttons (△ ○ ✕ □) — 65 dp visuels, orbit 77
     drawPlayStationFaceCluster(
         center = Offset(850f + rw, 284f),
-        orbitRadius = 72f,
-        buttonRadius = 42f,
+        orbitRadius = 77f,
+        buttonRadius = 45f,
         held = state.heldButtons,
+        tactileMark = true,
     )
 
-    // 9. Symmetrical analog sticks (Left blue ring, Right cyan ring)
+    // 9. Symmetrical analog sticks (Left blue ring, Right cyan ring) — base 116 dp
     drawAnalogStick(
         center = Offset(318f, 394f),
-        outerRadius = 74f,
+        outerRadius = 80f,
         stickValue = state.leftStick,
         ringColor = GamepadPalette.Ps4Blue,
         ringInnerHighlight = Color(0xFF8CC4FF),
@@ -276,7 +277,7 @@ fun DrawScope.drawPs4Gamepad(
     )
     drawAnalogStick(
         center = Offset(682f, 394f),
-        outerRadius = 74f,
+        outerRadius = 80f,
         stickValue = state.rightStick,
         ringColor = GamepadPalette.Ps4Cyan,
         ringInnerHighlight = Color(0xFF9DF0FF),
@@ -522,18 +523,19 @@ fun DrawScope.drawPs5Gamepad(
         isPs5 = true,
     )
 
-    // 9. Right neon PlayStation action buttons (△ ○ ✕ □) — agrandis pour le pouce / jeux de combat
+    // 9. Right neon PlayStation action buttons (△ ○ ✕ □) — 65 dp visuels, orbit 77
     drawPlayStationFaceCluster(
         center = Offset(850f + rw, 280f),
-        orbitRadius = 72f,
-        buttonRadius = 42f,
+        orbitRadius = 77f,
+        buttonRadius = 45f,
         held = state.heldButtons,
+        tactileMark = true,
     )
 
-    // 10. Symmetrical DualSense analog sticks (ice-white/blue glow ring, outer ticks, cyan center dot!)
+    // 10. Symmetrical DualSense analog sticks (ice-white/blue glow ring, outer ticks, cyan center dot!) — base 116 dp
     drawAnalogStick(
         center = Offset(326f, 392f),
-        outerRadius = 68f,
+        outerRadius = 80f,
         stickValue = state.leftStick,
         ringColor = Color(0xFFA8CCFF),
         ringInnerHighlight = Color.White,
@@ -543,7 +545,7 @@ fun DrawScope.drawPs5Gamepad(
     )
     drawAnalogStick(
         center = Offset(674f, 392f),
-        outerRadius = 68f,
+        outerRadius = 80f,
         stickValue = state.rightStick,
         ringColor = Color(0xFFA8CCFF),
         ringInnerHighlight = Color.White,
@@ -1128,6 +1130,7 @@ private fun DrawScope.drawPlayStationFaceCluster(
     orbitRadius: Float,
     buttonRadius: Float,
     held: Set<GamepadButton>,
+    tactileMark: Boolean = false,
 ) {
     val buttons = listOf(
         Triple(GamepadButton.Y, Offset(center.x, center.y - orbitRadius), GamepadPalette.PsTriangle to 0),
@@ -1137,7 +1140,11 @@ private fun DrawScope.drawPlayStationFaceCluster(
     )
     buttons.forEach { (btn, pos, meta) ->
         val (color, symIndex) = meta
-        drawNeonFaceButton(pos, buttonRadius, color, pressed = btn in held) { c, half, symColor ->
+        drawNeonFaceButton(
+            pos, buttonRadius, color,
+            pressed = btn in held,
+            tactileMark = tactileMark && btn == GamepadButton.A,
+        ) { c, half, symColor ->
             drawPsFaceSymbol(symIndex, c, half, symColor, color)
         }
     }

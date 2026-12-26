@@ -424,6 +424,29 @@ gantt
 
 ---
 
+### ✅ Glissé multi-boutons cumulatif et prise en main à l'aveugle (26/12/2026)
+
+**Glissé multi-boutons cumulatif (slide-chord)**
+
+- Une seule boucle `awaitPointerEvent()` partagée : le glissement multi-boutons est intégré au hit-testing existant (`GamepadControl`), sans overlay frère ni seconde boucle — **zéro allocation** de `List`/`Map` par mouvement, tableaux et masques `Int` primitifs indexés par `pointerId`.
+- **Cinq groupes réutilisables** (`SlideChord.kt`, logique pure testable sans runtime Compose) :
+  - **bloc action** (A/B/X/Y ou Croix/Rond/Carré/Triangle) et **menu central** (Back/Share/Create + Start/Options) : **cumul jusqu'au relâchement** — X→A donne X+A, A reste tenu ;
+  - **épaules gauche/droit** (LB+LT / RB+RT, L1+L2 / R1+R2) : le bumper reste tenu et le trigger se latche ;
+  - **D-pad** : remplacement du set par **secteur** (8 secteurs cardinaux + diagonaux), hors du cercle = set vide ;
+  - **triggers** : contact initial = pression analogique (`triggerProgress`, seuil 0.03) ; entrée par glisse = latch **1.0** ; sortie du rect = **0**.
+- **Contact initial = pression immédiate** (marge +4 dp, aucun délai), glissement = **85 % du rayon rond** (X→B sans accrocher Y ni A) ; levée d'un `pointerId` ne relâche que **ses** boutons ; claim à priorité identique à l'ancien `findHitZone` (zones de groupe élargies +4 dp, priorité max gagne).
+
+**Prise en main à l'aveugle (toutes manettes)**
+
+- **Boutons action** : 64–68 dp de diamètre, **12–14 dp** entre bords, **repère tactile style F/J** (barre sous le symbole) sur **A / Croix** pour localiser le bouton principal sans regarder l'écran.
+- **Sticks** : base 112–120 dp, zone tactile 136–152 dp, **ancrage souple** du centre au premier contact (décalage borné à **18 dp**, `softStickAnchor`).
+- **Marges anti-paume 14 dp** (bords latéral/inférieur) au **seul contact initial** : la prise démarre dans la marge → `ActiveTouch.Rejected` (consommé et ignoré jusqu'au up) ; seuls OpenKeyboard/Disconnect restent accessibles, et le glissé depuis l'extérieur reste libre.
+- **Haptiques différenciés, une signature unique par ajout** (jamais en boucle) : légère (ABXY/△○✕□/menu/dpad), moyenne (`shoulderPress`, LB/RB/L1/R1), franche (`triggerSlideHit`, LT/RT/L2/R2 à l'entrée glissée).
+
+**Tests** — `SlideChordTest` (15 cas) : glissé X→A adjacent, X→B opposé sans accrocher Y ni A, RB→RT et L1→L2 (bumper tenu + trigger 1.0), sortie/réentrée du rect trigger, D-pad 8 secteurs + hors cercle, deux doigts indépendants, claim à priorité max, ancrage souple borné ≤ 18 dp, seuil 85 %.
+
+---
+
 ## 🔀 Workflow
 
 ### Git

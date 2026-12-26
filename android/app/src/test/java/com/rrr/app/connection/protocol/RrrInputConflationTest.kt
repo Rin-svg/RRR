@@ -7,6 +7,7 @@ import com.rrr.app.connection.MouseState
 import com.rrr.app.connection.UnicodeTextState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -104,6 +105,74 @@ class RrrInputConflationTest {
                 streamChannel = true,
             ),
         )
+    }
+
+    // ----- Sommation exacte des déplacements souris (RrrInputConflation.merge) -----
+
+    @Test
+    fun mouseMergeKeepsTheLatestCumulativeWithTheExactTotalMovement() {
+        val origin = MouseState(0, 0, 0, 0, 0)
+        val first = MouseState(0, 37, -12, 3, 0)
+        val second = MouseState(0, 51, -30, 5, 2)
+
+        val merged = RrrInputConflation.merge(first, second, streamChannel = true)
+
+        // Les champs sont des cumuls depuis OPEN : le cumul le plus récent contient déjà la
+        // somme exacte de tous les deltas — ni perte, ni doublon (additionner les deux
+        // cumuls littéralement donnerait ~2× de vitesse).
+        assertEquals(second, merged)
+        assertEquals(51 - origin.x, merged.x - origin.x)
+        assertEquals(-30 - origin.y, merged.y - origin.y)
+        assertEquals(5 - origin.wheelVertical, merged.wheelVertical - origin.wheelVertical)
+        assertEquals(2 - origin.wheelHorizontal, merged.wheelHorizontal - origin.wheelHorizontal)
+    }
+
+    @Test
+    fun mouseMergeSaturatesByWrapAroundWithinProtocolBounds() {
+        val nearMax = MouseState(0, Int.MAX_VALUE - 5, Int.MIN_VALUE + 5, 0, 0)
+        val wrapped = MouseState(0, Int.MIN_VALUE + 2, Int.MAX_VALUE - 3, 0, 0)
+
+        val merged = RrrInputConflation.merge(nearMax, wrapped, streamChannel = true)
+
+        assertEquals(wrapped, merged)
+        assertTrue(merged.x in Int.MIN_VALUE..Int.MAX_VALUE)
+        assertTrue(merged.y in Int.MIN_VALUE..Int.MAX_VALUE)
+        // Repli modulo 2^32 du codec (bornes Int32) : +8 pixels au-delà de Int.MAX_VALUE
+        // retombent proprement à Int.MIN_VALUE + 2.
+        val deltaX = (merged.x.toLong() - (Int.MAX_VALUE - 5)) and 0xffff_ffffL
+        assertEquals(8L, deltaX)
+    }
+
+    @Test
+    fun mouseMergeNeverCrossesAButtonChange() {
+        val released = MouseState(0, 10, 10, 0, 0)
+        val pressed = MouseState(1, 20, 15, 0, 0)
+
+        // Appui ou relâchement : jamais fusionné, les deux états doivent être conservés.
+        assertThrows(IllegalArgumentException::class.java) {
+            RrrInputConflation.merge(released, pressed, streamChannel = true)
+        }
+        // UDP (Wi-Fi/USB) : la souris ne fusionne jamais non plus.
+        assertThrows(IllegalArgumentException::class.java) {
+            RrrInputConflation.merge(released, MouseState(0, 15, 12, 0, 0), streamChannel = false)
+        }
+    }
+
+    @Test
+    fun mouseBurstOnStreamConservesTheExactTotalMovement() {
+        val session = activeSession(streamChannel = true)
+        session.enqueueInput(MouseState(0, 0, 0, 0, 0))
+        session.enqueueInput(MouseState(0, 37, -12, 3, 0))
+        session.enqueueInput(MouseState(0, 51, -30, 5, 2))
+
+        val drained = drain(session)
+
+        assertEquals(1, drained.size)
+        val merged = drained.single() as MouseState
+        assertEquals(51, merged.x)
+        assertEquals(-30, merged.y)
+        assertEquals(5, merged.wheelVertical)
+        assertEquals(2, merged.wheelHorizontal)
     }
 
     // ----- Règle requiresHold (métronome d'état) -----
