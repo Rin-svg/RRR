@@ -802,11 +802,15 @@ class RrrSessionTransport(
                 }
                 // Conflation en tête de file : seuls les états analogiques récents remplacent
                 // l'état conservé, jamais au-delà — les appuis et les touches restent ordonnés.
+                // La fusion souris conserve la sommation exacte des déplacements (le cumul le
+                // plus récent contient déjà tous les deltas), sans jamais fusionner un
+                // changement de bouton.
                 if (
                     queue.isNotEmpty() &&
                     RrrInputConflation.coalescible(queue.last(), item, streamChannel)
                 ) {
-                    queue[queue.lastIndex] = item
+                    queue[queue.lastIndex] =
+                        RrrInputConflation.merge(queue.last(), item, streamChannel)
                     signal.trySend(Unit)
                     return
                 }

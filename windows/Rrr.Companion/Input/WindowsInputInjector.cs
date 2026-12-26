@@ -9,6 +9,15 @@ internal interface IRrrInputInjector
     void Apply(RrrKeyboardState state);
     void Apply(RrrUnicodeState state);
     void Apply(RrrMouseState state);
+
+    /// <summary>
+    /// Application souris avec lissage optionnel des grands déplacements (rafales RFCOMM) :
+    /// un bond accumulé est découpé en 2 à 4 sous-pas égaux (voir
+    /// <see cref="RrrMouseSmoothing"/>) ; le chemin UDP (Wi-Fi/USB) passe par
+    /// <see cref="Apply(RrrMouseState)"/> et reste strictement inchangé.
+    /// </summary>
+    void Apply(RrrMouseState state, bool smoothLargeMoves);
+
     void ReleaseAll();
 }
 
@@ -116,13 +125,26 @@ internal sealed class WindowsInputInjector : IRrrInputInjector
         FlushInputs();
     }
 
-    public void Apply(RrrMouseState state)
+    public void Apply(RrrMouseState state) => Apply(state, smoothLargeMoves: false);
+
+    public void Apply(RrrMouseState state, bool smoothLargeMoves)
     {
         _inputCount = 0;
         AppendMouseButtonChanges(_mouseButtons, state.Buttons);
         int dx = UnwrapDelta(state.X - _mouseX);
         int dy = UnwrapDelta(state.Y - _mouseY);
-        if (dx != 0 || dy != 0)
+        if (smoothLargeMoves && RrrMouseSmoothing.RequiresSplit(dx, dy))
+        {
+            // Rafale RFCOMM : le bond accumulé est découpé en 2 à 4 sous-pas égaux, envoyés
+            // comme autant d'événements MOUSEEVENTF_MOVE distincts. La somme des sous-pas est
+            // exactement (dx, dy) (télescopage entier) : aucun pixel perdu ni compté deux
+            // fois, et aucun facteur de sensibilité supplémentaire — même échelle qu'en UDP.
+            foreach ((int stepX, int stepY) in RrrMouseSmoothing.SplitDelta(dx, dy))
+            {
+                EnqueueInput(MouseInput(stepX, stepY, 0, MouseMove));
+            }
+        }
+        else if (dx != 0 || dy != 0)
         {
             // Un seul événement MOUSEEVENTF_MOVE combiné (dx, dy) pour une latence minimale.
             EnqueueInput(MouseInput(dx, dy, 0, MouseMove));
