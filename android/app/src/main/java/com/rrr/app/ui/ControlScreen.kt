@@ -59,6 +59,8 @@ fun ControlScreen(
     latencyMs: Double?,
     onSwitchDevice: (Device) -> Unit,
     onDisconnect: () -> Unit,
+    arcadeProfile: ArcadeProfile = ArcadeProfile.XBOX,
+    onArcadeProfileChange: (ArcadeProfile) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val sender = remember(transport) { ControlSender(transport, scope) }
@@ -70,7 +72,7 @@ fun ControlScreen(
     var activeTab by remember { mutableStateOf(initialDevice.toControlTab()) }
 
     fun selectTab(tab: ControlTab) {
-        val sessionIsGamepad = initialDevice in setOf(Device.XBOX, Device.PS4, Device.PS5)
+        val sessionIsGamepad = initialDevice in setOf(Device.XBOX, Device.ARCADE, Device.PS4, Device.PS5)
         when {
             tab == ControlTab.GAMEPAD && !sessionIsGamepad -> onSwitchDevice(gamepadDevice)
             tab != ControlTab.GAMEPAD && sessionIsGamepad -> onSwitchDevice(Device.KEYBOARD)
@@ -115,6 +117,8 @@ fun ControlScreen(
                     onDisconnect = handleDisconnect,
                     modifier = Modifier.fillMaxSize(),
                     targetAddress = target.address,
+                    arcadeProfile = arcadeProfile,
+                    onArcadeProfileChange = onArcadeProfileChange,
                 )
 
                 ControlTab.KEYBOARD -> KeyboardControl(
@@ -150,7 +154,7 @@ fun ControlScreen(
 private fun Device.toControlTab(): ControlTab = when (this) {
     Device.KEYBOARD -> ControlTab.KEYBOARD
     Device.MOUSE -> ControlTab.MOUSE
-    Device.XBOX, Device.PS3, Device.PS4, Device.PS5 -> ControlTab.GAMEPAD
+    Device.XBOX, Device.ARCADE, Device.PS4, Device.PS5 -> ControlTab.GAMEPAD
 }
 
 @Composable

@@ -77,6 +77,7 @@ fun RrrApp(
     var activeSessionTransport by remember { mutableStateOf<Transport>(transport) }
     var pendingConnect by remember { mutableStateOf<Triple<Device, Mode, Target>?>(null) }
     var selectedGamepadDevice by remember { mutableStateOf(Device.XBOX) }
+    var arcadeProfile by remember { mutableStateOf(ArcadeProfile.XBOX) }
     var switchingControlDevice by remember { mutableStateOf(false) }
     val noLatency = remember { MutableStateFlow<Double?>(null) }
     val latencyMs by ((activeSessionTransport as? RrrSessionTransport)?.latencyMs ?: noLatency)
@@ -89,11 +90,11 @@ fun RrrApp(
     }
 
     fun startSession(device: Device, mode: Mode, target: Target) {
-        if (device in setOf(Device.XBOX, Device.PS4, Device.PS5)) {
+        if (device in setOf(Device.XBOX, Device.ARCADE, Device.PS4, Device.PS5)) {
             selectedGamepadDevice = device
         }
         val previous = activeSessionTransport
-        val next = TransportProvider.create(context, device, mode, target, transport)
+        val next = TransportProvider.create(context, device, mode, target, transport, arcadeProfile)
         activeSessionTransport = next
         if (previous !== next) {
             closeOwnedTransportIfNeeded(previous)
@@ -118,6 +119,13 @@ fun RrrApp(
                 switchingControlDevice = false
             }
         }
+    }
+
+    /** Le sélecteur XBOX / PS4 du stick change le profil exposé au PC : on rouvre la session. */
+    fun switchArcadeProfile(profile: ArcadeProfile, mode: Mode, target: Target) {
+        if (profile == arcadeProfile) return
+        arcadeProfile = profile
+        switchControlDevice(Device.ARCADE, mode, target)
     }
 
     fun completePendingConnect(
@@ -207,16 +215,7 @@ fun RrrApp(
         ) { current ->
             when (current) {
                 Route.DeviceSelect -> DeviceSelectScreen(
-                    onSelect = { device ->
-                        if (device == Device.PS3) {
-                            incompatibility = CompatibilityResult.Incompatible(
-                                code = IncompatibilityCode.PS3_UNSUPPORTED,
-                                message = "Non prise en charge dans cette version",
-                            )
-                        } else {
-                            route = Route.ModeSelect(device)
-                        }
-                    },
+                    onSelect = { device -> route = Route.ModeSelect(device) },
                 )
 
                 is Route.ModeSelect -> ModeSelectScreen(
@@ -280,6 +279,10 @@ fun RrrApp(
                     onSwitchDevice = { device ->
                         switchControlDevice(device, current.mode, current.target)
                     },
+                    arcadeProfile = arcadeProfile,
+                    onArcadeProfileChange = { profile ->
+                        switchArcadeProfile(profile, current.mode, current.target)
+                    },
                     onDisconnect = {
                         scope.launch {
                             activeSessionTransport.disconnect()
@@ -311,7 +314,7 @@ fun RrrApp(
                         (route as? Route.TargetSelect)?.let { route = Route.ModeSelect(it.device) }
                     }) {
                         Text(
-                            text = if (result.code == IncompatibilityCode.PS3_UNSUPPORTED) "Compris" else "Choisir un autre mode",
+                            text = "Choisir un autre mode",
                             color = RrrCyan,
                             fontWeight = FontWeight.SemiBold,
                         )
