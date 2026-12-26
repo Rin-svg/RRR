@@ -26,10 +26,6 @@ class DefaultCompatibilityChecker : CompatibilityChecker {
         mode: ConnectionMode,
         capabilities: PhoneCapabilities,
     ): CompatibilityResult {
-        if (device == Device.PS3) {
-            return incompatible(RrrErrorCode.PS3_UNSUPPORTED)
-        }
-
         return when (mode) {
             ConnectionMode.BLUETOOTH_HID -> checkBluetoothHid(device, capabilities)
             ConnectionMode.BLUETOOTH_RFCOMM ->
@@ -73,8 +69,7 @@ class DefaultCompatibilityChecker : CompatibilityChecker {
         CompatibilityResult.Incompatible(
             RrrError(
                 code = code,
-                retryable = code != RrrErrorCode.PS3_UNSUPPORTED &&
-                    code != RrrErrorCode.DEVICE_MODE_UNSUPPORTED,
+                retryable = code != RrrErrorCode.DEVICE_MODE_UNSUPPORTED,
             ),
         )
 }

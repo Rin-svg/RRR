@@ -7,7 +7,6 @@ enum class Device {
     MOUSE,
     DESKTOP,
     XBOX,
-    PS3,
     PS4,
     PS5,
 }
@@ -38,7 +37,6 @@ sealed interface ConnectionState {
 }
 
 enum class RrrErrorCode {
-    PS3_UNSUPPORTED,
     DEVICE_MODE_UNSUPPORTED,
     BT_HID_UNAVAILABLE,
     BLUETOOTH_UNAVAILABLE,

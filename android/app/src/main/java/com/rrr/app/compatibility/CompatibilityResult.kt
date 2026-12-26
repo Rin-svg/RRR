@@ -1,7 +1,6 @@
 package com.rrr.app.compatibility
 
 enum class IncompatibilityCode {
-    PS3_UNSUPPORTED,
     BT_HID_UNAVAILABLE,
     BLUETOOTH_PERMISSION,
     COMPANION_UNREACHABLE,
@@ -12,8 +11,6 @@ enum class IncompatibilityCode {
 
 object CompatibilityMessages {
     fun messageFor(code: IncompatibilityCode): String = when (code) {
-        IncompatibilityCode.PS3_UNSUPPORTED ->
-            "La manette PS3 n'est pas prise en charge. Choisissez PS4 ou PS5."
         IncompatibilityCode.BT_HID_UNAVAILABLE ->
             "Ce téléphone ne permet pas le clavier/souris Bluetooth direct. Utilisez le Wi-Fi ou l'USB."
         IncompatibilityCode.BLUETOOTH_PERMISSION ->

@@ -41,7 +41,6 @@ object RrrStateCodec {
             Device.KEYBOARD -> decodeKeyboard(buffer)
             Device.MOUSE -> decodeMouse(buffer)
             Device.XBOX, Device.PS4, Device.PS5 -> decodeGamepad(buffer)
-            Device.PS3 -> throw IllegalArgumentException("PS3 STATE is not supported")
         }.also {
             require(!buffer.hasRemaining()) { "Trailing bytes in STATE payload" }
         }

@@ -37,10 +37,10 @@ import com.rrr.app.ui.theme.RrrBorder
 import com.rrr.app.ui.theme.RrrCyan
 import com.rrr.app.ui.theme.RrrGreen
 import com.rrr.app.ui.theme.RrrPurple
-import com.rrr.app.ui.theme.RrrRed
 import com.rrr.app.ui.theme.RrrSurface
 import com.rrr.app.ui.theme.RrrText
 import com.rrr.app.ui.theme.RrrTextDim
+import com.rrr.app.ui.theme.RrrYellow
 
 @Composable
 fun DeviceSelectScreen(
@@ -81,12 +81,11 @@ fun DeviceSelectScreen(
 
 @Composable
 private fun DeviceCard(device: Device, onClick: () -> Unit) {
-    val unsupported = device == Device.PS3
     val accent = when (device) {
         Device.KEYBOARD -> RrrCyan
         Device.MOUSE -> RrrBlue
         Device.XBOX -> RrrGreen
-        Device.PS3 -> RrrRed
+        Device.ARCADE -> RrrYellow
         Device.PS4 -> RrrBlue
         Device.PS5 -> RrrPurple
     }
@@ -97,24 +96,24 @@ private fun DeviceCard(device: Device, onClick: () -> Unit) {
             .height(122.dp)
             .clip(shape)
             .background(RrrSurface)
-            .border(1.dp, if (unsupported) RrrRed.copy(alpha = 0.4f) else RrrBorder, shape)
+            .border(1.dp, RrrBorder, shape)
             .clickable { onClick() }
             .padding(14.dp),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Box {
-            DeviceIcon(device = device, color = if (unsupported) RrrRed.copy(alpha = 0.6f) else accent)
+            DeviceIcon(device = device, color = accent)
         }
         Column {
             Text(
                 text = device.displayName(),
-                color = if (unsupported) RrrText.copy(alpha = 0.75f) else RrrText,
+                color = RrrText,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
             )
             Text(
                 text = device.description(),
-                color = if (unsupported) RrrRed else RrrTextDim,
+                color = RrrTextDim,
                 fontSize = 11.sp,
             )
         }

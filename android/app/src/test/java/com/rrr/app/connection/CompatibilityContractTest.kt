@@ -1,6 +1,7 @@
 package com.rrr.app.connection
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -14,14 +15,15 @@ class CompatibilityContractTest {
     )
 
     @Test
-    fun ps3IsRejectedForEveryMode() {
-        ConnectionMode.entries.forEach { mode ->
-            val result = checker.check(Device.PS3, mode, fullCapabilities)
-
-            assertEquals(
-                RrrErrorCode.PS3_UNSUPPORTED,
-                (result as CompatibilityResult.Incompatible).error.code,
-            )
+    fun ps3IsRemovedAndArcadeUsesXboxOrPs4Contracts() {
+        assertFalse(Device.entries.any { it.name == "PS3" })
+        listOf(ConnectionMode.BLUETOOTH_RFCOMM, ConnectionMode.WIFI, ConnectionMode.USB).forEach { mode ->
+            listOf(Device.XBOX, Device.PS4).forEach { device ->
+                assertTrue(
+                    "device=$device mode=$mode",
+                    checker.check(device, mode, fullCapabilities) is CompatibilityResult.Compatible,
+                )
+            }
         }
     }
 
