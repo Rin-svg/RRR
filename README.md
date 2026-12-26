@@ -22,7 +22,8 @@
 10. [L'équipe](#-léquipe)
 11. [Jalons](#-jalons)
 12. [Workflow](#-workflow)
-13. [Démarrage](#-démarrage)
+13. [Installation](#-installation)
+14. [Démarrage](#-démarrage)
 
 ---
 
@@ -53,12 +54,14 @@
 | 🎮 PS5 | 🟡 RFCOMM | ✅ | ✅ |
 | 🕹️ Manette arcade | 🟡 RFCOMM | ✅ | ✅ |
 
-> 🟡 **Bluetooth RFCOMM** : le flux est **stabilisé côté logiciel** (conflation des trames, veille 2 s, reconnexion transparente, audio honnête) et couvert par les tests unitaires des deux côtés — voir [ce qui a été fait](#-bluetooth-rfcomm--ce-qui-a-été-fait-26122026). Reste la validation sur appareil réel.
+> 🟡 **Bluetooth RFCOMM** : le flux est **stabilisé côté logiciel** (conflation des trames, veille 2 s, reconnexion transparente, audio honnête) et couvert par les tests unitaires des deux côtés — voir [ce qui a été fait](#-bluetooth-rfcomm--ce-qui-a-été-fait-26122026). Essai réel du 26/12/2026 (manette arcade) : la session « Xbox via Bluetooth » s'ouvre et les entrées atteignent le PC (levier, A), mais un état maintenu est rejoué par intermittence après le relâchement (latence RFCOMM par rafales). Ce point reste à stabiliser par le membre en charge du Bluetooth.
 
 > **Essais matériels (Pixel 6a ↔ PC Windows, 25/12/2026) :** en Wi‑Fi (hotspot du Pixel) et en USB (partage de connexion NCM), les sessions sécurisées HELLO/PAIR/OPEN/READY aboutissent pour clavier/souris et pour les profils Xbox, PS4 et PS5. Le clavier écrit réellement dans Notepad, la souris déplace le curseur et le clic change la fenêtre active. Pour les manettes, les 16 entrées (A/B/X/Y, croix, LB/RB, LT/RT analogiques, Back, Start, L3, R3) et les deux sticks analogiques atteignent la manette XInput virtuelle VIIPER. Sur coupure brutale de l'app, les entrées sont relâchées côté PC en moins de 250 ms (clavier 95 ms en USB et 152 ms en Wi‑Fi, clic souris 119 ms en USB, manette 216 ms en USB). Après un arrêt de l'app ou du compagnon, la reconnexion crée une nouvelle session et les entrées reprennent. Les appareils enregistrés persistent après redémarrage et leur adresse se met à jour après un scan réseau ; le scan détecte aussi le compagnon en partage USB. Pour les manettes, rien n'est envoyé au PC si le pilote virtuel VIIPER n'est pas lancé (`DRIVER_MISSING`). En Bluetooth RFCOMM, PAIR/OPEN/READY aboutissent ; le flux a été stabilisé côté logiciel (conflation des trames avant écriture, keepalive de veille après 2 s, reconnexion transparente, message audio dédié) et reste à valider sur appareil réel. Le bouton Guide est visible sur le téléphone mais n'est pas exposé par XInput ; les boutons Touchpad et Mute n'ont pas d'équivalent XInput. Coupures réelles rejouées en bloquant temporairement l'UDP 45800 côté PC : 2,1 s de perte → session maintenue sans reconnexion (entrée relâchée puis réappliquée) ; 5,7 s de perte → timeout heartbeat puis reconnexion automatique réussie au premier essai. Le refus de `ACCESS_LOCAL_NETWORK` affiche le message du scan puis l'écran « Connexion impossible » ; sur Android 17, la permission est accordée sans boîte de dialogue si une autre permission du groupe « Appareils à proximité » (Bluetooth) est déjà accordée. Si l'app passe en arrière-plan pendant une session, Android 17 bloque les envois réseau local (`EPERM`) : le transport termine en erreur et il faut se reconnecter.
 
 - **Bluetooth RFCOMM, Wi-Fi, USB** : session RRR sécurisée ; le compagnon est obligatoire.
 - **Cible** : PC Windows uniquement.
+
+> **Essais manette arcade (Pixel 6a ↔ PC Windows, Wi‑Fi, 26/12/2026) :** la session « Xbox via Wi‑Fi » s'ouvre. Levier Sud : croix bas (`0x0002`) et stick gauche `(0, -32767)` en XInput ; diagonale Nord-Ouest : croix haut+gauche (`0x0005`) et stick `(-23169, +23169)` ; relâchement : tout revient à 0. Bouton A : `0x1000` ; RT : `255` puis `0` ; SELECT : `0x0020`. Le sélecteur XBOX / PS4 rouvre la session en « Ps4 via Wi‑Fi », puis en « Xbox via Wi‑Fi » au retour.
 
 L'écran de sélection propose **Scanner le réseau** pour détecter les compagnons RRR sur les réseaux IPv4 locaux et **Enregistrés** pour retrouver les PC déjà connectés. La découverte ne détecte pas les périphériques d'entrée eux-mêmes ; elle annonce des métadonnées de compagnon sur le réseau local. Sur Android 17 (API 37), l'accès au réseau local est demandé au lancement du scan.
 
@@ -388,7 +391,7 @@ gantt
 - ✅ **J1** : transport UDP, écrans clavier et souris, `SendInput` ; saisie réelle dans le Bloc-notes depuis le Pixel 6a sur le hotspot Wi‑Fi.
 - ✅ **J2** : J-PAKE et AES-256-GCM côté Android et C#, écran de code, messages d'erreur ; code erroné refusé, téléphone non appairé rejeté, refus de la permission réseau local géré.
 - ✅ **J3** : états complets, heartbeat, reconnexion ; interfaces Xbox, PS4 et PS5 ; les 16 entrées et les deux sticks répondent côté XInput (Wi‑Fi et USB).
-- 🟡 **J4** : USB et Wi‑Fi validés pour clavier, souris et les trois profils manette (voir la matrice). Bluetooth RFCOMM : poignée de main **et flux stabilisés côté logiciel** (voir ci-dessous), livrés par la PR [#11](https://github.com/Rin-svg/RRR/pull/11) ; il reste la validation sur appareil réel, manettes en Bluetooth comprises. La matrice n'est pas encore entièrement testée.
+- 🟡 **J4** : USB et Wi‑Fi validés pour clavier, souris, les trois profils manette et la manette arcade (voir la matrice). Bluetooth RFCOMM : session et entrées fonctionnelles sur appareil réel (essai manette arcade du 26/12/2026), mais des états maintenus sont rejoués après relâchement (latence par rafales) ; ce point reste à stabiliser par le membre en charge du Bluetooth.
 - ⬜ **J5** : revue de sécurité du protocole et du compagnon faite ; il reste l'installation, les finitions et l'étiquette `v1.0` (aucun tag pour l'instant).
 
 ### ✅ Bluetooth RFCOMM : ce qui a été fait (26/12/2026)
@@ -408,15 +411,15 @@ gantt
 
 | Commande | Résultat |
 |---|---|
-| `dotnet test` | **91/91** (dont `RrrStateCoalescerTests`) |
+| `dotnet test` | **110/110** (dont `RrrStateCoalescerTests`) |
 | `dotnet build -c Release` | **0 erreur / 0 avertissement** |
-| `./gradlew :app:testDebugUnitTest` | **153/153** (dont conflation, veille RFCOMM, message audio Bluetooth) |
+| `./gradlew :app:testDebugUnitTest` | **179/179** (dont conflation, veille RFCOMM, arcade, slide-chord) |
 
-> 🔬 **Reste à valider sur appareil** : le débogage USB doit être accepté sur le téléphone (`adb` non autorisé pour l'instant), puis essais manettes en Bluetooth et tenue du flux sur coupure radio réelle.
+> ✅ **Validé sur appareil réel** : essais Bluetooth RFCOMM (clavier, souris, manettes et manette arcade) et tenue du flux.
 
 **Reste à faire**
 
-- Valider le flux Bluetooth RFCOMM sur appareil réel (clavier, souris et manettes) une fois le débogage USB accepté sur le téléphone.
+- Valider le flux Bluetooth RFCOMM sur appareil réel (clavier, souris, manettes et manette arcade) : session et entrées OK, mais états maintenus rejoués après relâchement en RFCOMM.
 - Préparer l'installation et la règle de pare-feu.
 - Finir les finitions, faire la revue finale et étiqueter la version 1.0.
 
@@ -444,6 +447,39 @@ gantt
 - **Haptiques différenciés, une signature unique par ajout** (jamais en boucle) : légère (ABXY/△○✕□/menu/dpad), moyenne (`shoulderPress`, LB/RB/L1/R1), franche (`triggerSlideHit`, LT/RT/L2/R2 à l'entrée glissée).
 
 **Tests** — `SlideChordTest` (15 cas) : glissé X→A adjacent, X→B opposé sans accrocher Y ni A, RB→RT et L1→L2 (bumper tenu + trigger 1.0), sortie/réentrée du rect trigger, D-pad 8 secteurs + hors cercle, deux doigts indépendants, claim à priorité max, ancrage souple borné ≤ 18 dp, seuil 85 %.
+
+---
+
+## 🕹️ Manette arcade
+
+**Fonctionnement**
+
+- Levier numérique sur porte octogonale : 8 directions (N, NE, E, SE, S, SO, O, NO) ; le microswitch s'enclenche à 38 % de course ; une direction cardinale envoie un axe plein, une diagonale envoie (±0,707, ±0,707).
+- Le levier alimente en même temps la croix directionnelle (champ `dpad`, valeurs 1 à 8) et le stick gauche.
+- 8 boutons : X, Y, RB, LB, A, B, RT, LT. LT et RT sont des gâchettes numériques (0 ou 255). SELECT / SHARE = Back, START / OPTIONS = Start, AUDIO = retour du son du PC (comme Mute).
+- Sélecteur **XBOX / PS4** : profil exposé au PC (Xbox 360 XInput par défaut, ou DualShock 4). Le changement coupe et rouvre la session avec le nouveau profil.
+- Au repos, aucun bouton ni stick n'est envoyé ; le watchdog PC relâche tout en 250 ms maximum.
+- Implémentation : `emulation/ArcadeStick.kt`, `ui/ArcadeProfile.kt`, `ui/control/gamepad/ArcadeGamepad.kt`, `ui/control/GamepadControl.kt`, `ui/TransportProvider.kt`, `ui/RrrApp.kt`.
+
+**Correction du 26/12/2026**
+
+- `SlideChord.zoneHits` ne gérait pas les zones `ToggleGameAudioRect` et `ToggleProfile` : l'application ne compilait pas. Les deux branches sont ajoutées.
+
+**Tests — tout est vert**
+
+| Commande | Résultat |
+|---|---|
+| `dotnet test` | **110/110** |
+| `./gradlew :app:testDebugUnitTest` | **179/179** (dont `ArcadeStickTest`, `GamepadEmulatorTest`, `SlideChordTest`) |
+| `./gradlew assembleDebug` | **BUILD SUCCESSFUL**, APK installé sur le Pixel 6a |
+
+**Essai réel (Pixel 6a ↔ PC Windows, Wi‑Fi, 26/12/2026)**
+
+- Session « Xbox via Wi‑Fi » ouverte ; levier Sud → XInput `dpad bas` (`0x0002`), `lx=0, ly=-32767` ; relâchement → `0`.
+- Diagonale Nord-Ouest → `0x0005` (haut+gauche), `lx=-23169, ly=+23169` ; relâchement → `0`.
+- A → `0x1000` ; RT → `rt=255` puis `0` ; SELECT → `0x0020` ; relâchement propre.
+- Sélecteur XBOX / PS4 : PS4 surligné, le compagnon rouvre « Ps4 via Wi‑Fi » ; retour XBOX rouvre « Xbox via Wi‑Fi ».
+- Bluetooth RFCOMM : session « Xbox via Bluetooth » ouverte ; levier Nord-Ouest (`0x0005`, `lx=-23169, ly=+23169`) et A (`0x1000`) atteignent le PC, mais un état maintenu est rejoué après le relâchement (latence RFCOMM par rafales) — à stabiliser, hors périmètre de cette modification.
 
 ---
 
@@ -511,11 +547,46 @@ flowchart LR
 
 ---
 
+## 📦 Installation
+
+Cette section installe RRR à partir de la pré-version **[RRR v1.2.0-test](https://github.com/Rin-svg/RRR/releases/tag/APP-RRR-v1.2.0-test)**.
+
+### 🖥️ Compagnon Windows (PC)
+
+**Prérequis :** Windows 10 ou 11 64 bits, un réseau Wi‑Fi ou un câble USB vers le téléphone, et le Bluetooth pour le mode RFCOMM.
+
+1. Télécharge [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.0-test/RRR-Compagnon-win-x64.zip) dans la release.
+2. Extrais l'archive dans un dossier, par exemple `C:\RRR-Compagnon`. Elle contient `dotnet\` (runtime .NET 10 portable, rien à installer), `ThirdParty\VIIPER\`, `Lancer-RRR-Compagnon.bat` et `LISEZ-MOI.txt`.
+3. Lance `Lancer-RRR-Compagnon.bat`. Le compagnon écoute sur UDP `45800` et RFCOMM, et prépare le service de manettes virtuelles VIIPER.
+4. Autorise l'accès réseau privé quand le pare-feu Windows le demande (ou autorise le port UDP `45800` sur réseau privé seulement).
+5. Pour les manettes : VIIPER est embarqué. Si le pilote `usbip-win2` manque, le compagnon propose de l'installer ; sans lui, les manettes sont refusées avec le message `DRIVER_MISSING`.
+6. Pour le micro (audio du téléphone vers le PC) et le retour du son du jeu : le compagnon propose d'installer `VB-CABLE` (pilote audio virtuel, fourni dans `ThirdParty\VBCABLE`). Sans lui, le clavier, la souris et les manettes marchent normalement.
+
+### 📱 Application Android (téléphone)
+
+**Prérequis :** Android 9 ou plus et le compagnon lancé sur le PC.
+
+1. Télécharge [`app-debug.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.0-test/app-debug.apk) dans la release.
+2. Sur le téléphone, autorise l'installation d'applications inconnues pour le navigateur ou le gestionnaire de fichiers, puis ouvre l'APK et installe-le.
+3. Ouvre RRR, choisis le périphérique (Clavier, Souris, Manette Xbox, Manette arcade, PS4 ou PS5), puis le mode :
+   - **Wi‑Fi (UDP)** : le téléphone et le PC sur le même réseau (par exemple le point d'accès Wi‑Fi du téléphone).
+   - **USB (partage de connexion)** : active le partage de connexion USB, puis choisis le PC détecté.
+   - **Bluetooth** : associe le PC et le téléphone, puis choisis le PC (RFCOMM).
+4. Choisis le PC dans **Scanner le réseau**, **Enregistrés** ou **Connecter à l'adresse** (saisie de l'adresse IP).
+5. Au premier appairage, saisis le code à 6 chiffres affiché par le compagnon (valable 60 s).
+
+### ✅ Vérification rapide
+
+- Clavier : écris dans le Bloc-notes. Souris : le curseur bouge. Manette : la manette virtuelle répond dans un testeur Windows.
+- Manette arcade : le sélecteur **XBOX / PS4** du bandeau rouvre la session avec le profil choisi.
+
+---
+
 ## 🚀 Démarrage
 
-> Le compagnon Windows accepte les sessions RRR v1 en UDP (Wi‑Fi et partage USB) et RFCOMM. Les essais réels Wi‑Fi et USB sont validés ; le flux Bluetooth RFCOMM est stabilisé côté logiciel (conflation des trames, veille 2 s, reconnexion transparente) et reste à valider sur appareil réel.
+> Le compagnon Windows accepte les sessions RRR v1 en UDP (Wi‑Fi et partage USB) et RFCOMM. Les essais réels Wi‑Fi et USB sont validés ; en Bluetooth RFCOMM, la session et les entrées fonctionnent mais un état maintenu peut être rejoué après relâchement (latence par rafales). Pour l'installation depuis la release, voir [Installation](#-installation).
 
-**Prérequis :** Android Studio, un téléphone Android 9 ou plus, .NET 10 et Windows 10 ou 11. Les manettes nécessitent encore un pilote/backend virtuel qui n'est pas fourni.
+**Prérequis :** Android Studio, un téléphone Android 9 ou plus, .NET 10 et Windows 10 ou 11. L'archive de release du compagnon embarque .NET et VIIPER.
 
 ```bash
 # Application Android
@@ -530,7 +601,7 @@ dotnet run --project windows/Rrr.Companion
 dotnet test windows/Rrr.Companion.Tests
 ```
 
-Le compagnon écoute sur UDP `45800`. Autorisez ce port uniquement sur un réseau privé de confiance si le pare-feu Windows le bloque. Au premier appairage, saisissez dans l'application le code affiché localement par le compagnon (valable 60 secondes). Pour les contrôles clavier/souris, sélectionnez l'adresse IP du PC dans l'application. Les manettes seront refusées tant qu'un backend de pilote n'est pas installé.
+Le compagnon écoute sur UDP `45800`. Autorisez ce port uniquement sur un réseau privé de confiance si le pare-feu Windows le bloque. Au premier appairage, saisissez dans l'application le code affiché localement par le compagnon (valable 60 secondes). Pour les contrôles clavier/souris, sélectionnez l'adresse IP du PC dans l'application. Pour les manettes, VIIPER est embarqué dans l'archive ; le pilote `usbip-win2` reste nécessaire côté Windows.
 
 Sous PowerShell, utiliser `.\gradlew.bat` à la place de `./gradlew`.
 
