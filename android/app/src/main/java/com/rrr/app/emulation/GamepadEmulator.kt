@@ -6,6 +6,7 @@ import kotlin.math.roundToInt
 enum class GamepadButton {
     A, B, X, Y,
     LB, RB,
+    LT, RT,
     LS, RS,
     BACK, START, GUIDE,
     DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT,
@@ -25,12 +26,20 @@ sealed interface GamepadEvent {
 /**
  * Produit l'état manette et le rapport HID du modèle choisi (Xbox 360, DualShock 4, DualSense).
  * Les rapports suivent les dispositions usuelles de Windows / hid-sony.
+ * La manette arcade ([Device.ARCADE]) est exposée au PC comme le modèle de son profil
+ * XBOX (Xbox 360 par défaut) ou PS4 (DualShock 4).
  */
-class GamepadEmulator(override val device: Device) : InputEmulator<GamepadEvent> {
+class GamepadEmulator(
+    override val device: Device,
+    private val profile: Device = if (device == Device.ARCADE) Device.XBOX else device,
+) : InputEmulator<GamepadEvent> {
 
     init {
-        require(device == Device.XBOX || device == Device.PS4 || device == Device.PS5) {
+        require(device == Device.XBOX || device == Device.ARCADE || device == Device.PS4 || device == Device.PS5) {
             "Manette non prise en charge : $device"
+        }
+        require(profile == Device.XBOX || profile == Device.PS4 || profile == Device.PS5) {
+            "Profil de manette non pris en charge : $profile"
         }
     }
 
@@ -68,7 +77,7 @@ class GamepadEmulator(override val device: Device) : InputEmulator<GamepadEvent>
         return state
     }
 
-    fun toHidReport(state: InputState.Gamepad = this.state): ByteArray = when (device) {
+    fun toHidReport(state: InputState.Gamepad = this.state): ByteArray = when (profile) {
         Device.XBOX -> xboxReport(state)
         Device.PS4 -> playstationReport(state, dualSense = false)
         Device.PS5 -> playstationReport(state, dualSense = true)

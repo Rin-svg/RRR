@@ -857,7 +857,6 @@ class RrrSessionTransport(
             Device.MOUSE -> MouseState(0, 0, 0, 0, 0)
             Device.DESKTOP -> KeyboardState(0, emptyList())
             Device.XBOX, Device.PS4, Device.PS5 -> GamepadState(0, 0, 0, 0, 0, 0, 0, 0)
-            Device.PS3 -> throw IllegalArgumentException("PS3 input is not supported")
         }
 
         private fun neutralize(device: Device, input: InputState): InputState = when {
@@ -881,7 +880,6 @@ class RrrSessionTransport(
                 Device.XBOX -> 0x10
                 Device.PS4 -> 0x11
                 Device.PS5 -> 0x12
-                Device.PS3 -> throw IllegalArgumentException("PS3 is not supported by RRR")
             }
 
         private fun monotonicMillis(): Long = System.nanoTime() / 1_000_000L

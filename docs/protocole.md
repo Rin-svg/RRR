@@ -87,7 +87,7 @@ Le Session ID alloué dans `HELLO_ACK` est repris dans les messages `PAIR`. Le t
 - `OPEN` contient un octet identifiant le périphérique demandé : `0x01` clavier, `0x02` souris, `0x03` ordinateur (clavier et souris), `0x10` Xbox, `0x11` PS4 ou `0x12` PS5.
 - `READY` a une charge utile vide et confirme l'ouverture du périphérique demandé dans `OPEN`.
 - En cas d'échec, le PC envoie `ERROR` au lieu de `READY`.
-- PS3 n'a pas d'identifiant valide : une demande pour PS3 est rejetée.
+- La manette arcade du téléphone est exposée au PC comme une manette Xbox (`0x10`, profil XBOX par défaut) ou une DualShock 4 (`0x11`, profil PS4) : aucun identifiant supplémentaire n'est nécessaire.
 
 ### STATE
 
