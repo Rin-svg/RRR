@@ -1,0 +1,40 @@
+name: Copier le compagnon dans une release
+
+# Outil ponctuel : recopie RRR-Compagnon-win-x64.zip d'une release vers une autre
+# (le compagnon est identique entre deux versions, l'upload local peut échouer sur
+# une connexion instable).
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "Release source (ex. APP-RRR-v1.2.1)"
+        required: true
+        type: string
+      target:
+        description: "Release cible (ex. APP-RRR-v1.2.2)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  copy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Recopier l'archive du compagnon
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p dist
+          gh release download "${{ inputs.source }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern RRR-Compagnon-win-x64.zip \
+            --dir dist \
+            --clobber
+          sha256sum dist/RRR-Compagnon-win-x64.zip
+          gh release upload "${{ inputs.target }}" \
+            dist/RRR-Compagnon-win-x64.zip \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber
