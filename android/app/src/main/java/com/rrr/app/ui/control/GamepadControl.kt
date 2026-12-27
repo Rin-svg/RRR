@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Slider
@@ -66,6 +67,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -690,6 +693,15 @@ private fun GamepadSurface(
     val latestProfileToggle = rememberUpdatedState(onArcadeProfileToggle)
     val latestArcadeRedirect = rememberUpdatedState(onArcadeRedirect)
 
+    // État de geste du mode Personnaliser, conservé entre les recompositions pour que
+    // la sélection et le glissé à 1 doigt ne soient jamais interrompus.
+    val editGesture = remember(state.device) { GamepadEditGestureState() }
+    LaunchedEffect(selectedControl, editMode) {
+        if (editGesture.selectedId != selectedControl) {
+            editGesture.select(selectedControl)
+        }
+    }
+
     val profileAccent = when (state.device) {
         Device.XBOX -> GamepadPalette.XboxTeal
         Device.ARCADE -> GamepadPalette.ArcadeTeal
@@ -736,16 +748,15 @@ private fun GamepadSurface(
                     rotationY = if (editMode) 0f else chassisTiltY
                     cameraDistance = 14f * density.density
                 }
-                .pointerInput(state.device, viewport, editMode) {
+                .pointerInput(state.device, viewport, editMode, editGesture) {
                     if (editMode) {
-                        val editPointers = mutableMapOf<PointerId, Offset>()
-                        val gesture = GamepadEditGestureState()
+                        val editPointers = LinkedHashMap<PointerId, Offset>()
+                        var workingLayout = latestLayout.value
 
                         awaitPointerEventScope {
                             while (true) {
                                 val event = awaitPointerEvent()
-                                val currentLayout = latestLayout.value
-                                gesture.select(latestSelectedControl.value.takeIf { it != gesture.selectedId } ?: gesture.selectedId)
+                                if (editPointers.isEmpty()) workingLayout = latestLayout.value
                                 val hadPointers = editPointers.isNotEmpty()
                                 var firstDownPos: Offset? = null
                                 for (change in event.changes) {
@@ -764,11 +775,11 @@ private fun GamepadSurface(
                                 }
 
                                 if (firstDownPos != null) {
-                                    val previousSelected = gesture.selectedId
-                                    val nextSelected = gesture.onFirstPointerDown(
+                                    val previousSelected = editGesture.selectedId
+                                    val nextSelected = editGesture.onFirstPointerDown(
                                         designPos = firstDownPos,
                                         geometries = controlGeometries,
-                                        layout = currentLayout,
+                                        layout = workingLayout,
                                     )
                                     if (nextSelected != previousSelected) {
                                         latestSelectControl.value(nextSelected)
@@ -776,16 +787,17 @@ private fun GamepadSurface(
                                     }
                                 }
 
-                                val updated = gesture.onPointersUpdate(
+                                val updated = editGesture.onPointersUpdate(
                                     activePositions = editPointers.values.toList(),
                                     geometries = controlGeometries,
-                                    layout = latestLayout.value,
+                                    layout = workingLayout,
                                     viewport = viewport,
                                 )
                                 if (updated != null) {
+                                    workingLayout = updated
                                     latestUpdateLayout.value(updated, false)
-                                } else if (editPointers.isEmpty() && gesture.consumeDirty()) {
-                                    latestUpdateLayout.value(latestLayout.value, true)
+                                } else if (editPointers.isEmpty() && editGesture.consumeDirty()) {
+                                    latestUpdateLayout.value(workingLayout, true)
                                 }
                             }
                         }
@@ -1233,7 +1245,7 @@ private fun GamepadSurface(
                             topLeft = rect.topLeft,
                             size = rect.size,
                             cornerRadius = CornerRadius(14f),
-                            style = Stroke(width = if (isSelected) 2.6f else 1.4f, pathEffect = if (isSelected) null else dashed),
+                            style = Stroke(width = if (isSelected) 2.6f else 1.4f, pathEffect = dashed),
                         )
                         if (isSelected) {
                             val handleR = 5.5f
@@ -1289,17 +1301,30 @@ private fun GamepadSurface(
                     maxLines = 1,
                 )
                 if (selectedControl != null) {
+                    val scaleStep = 0.05f
+                    EditScaleStepButton(
+                        label = "−",
+                        accent = profileAccent,
+                        contentDescription = "Réduire la taille de l'élément",
+                        onClick = {
+                            haptics.buttonPress()
+                            onUpdateLayout(
+                                latestLayout.value.adjustScale(selectedControl, -scaleStep, controlGeometries, viewport),
+                                true,
+                            )
+                        },
+                    )
                     Slider(
                         value = selectedScale,
                         onValueChange = { nextScale ->
-                            val cur = clampedLayout.transformOf(selectedControl)
-                            val updated = clampedLayout
+                            val cur = latestLayout.value.transformOf(selectedControl)
+                            val updated = latestLayout.value
                                 .withTransform(selectedControl, cur.copy(scale = nextScale))
                                 .clampToViewport(controlGeometries, viewport)
                             onUpdateLayout(updated, false)
                         },
                         onValueChangeFinished = {
-                            onUpdateLayout(clampedLayout, true)
+                            onUpdateLayout(latestLayout.value, true)
                         },
                         valueRange = ControlTransform.MIN_SCALE..ControlTransform.MAX_SCALE,
                         modifier = Modifier
@@ -1310,6 +1335,18 @@ private fun GamepadSurface(
                             activeTrackColor = profileAccent,
                             inactiveTrackColor = Color(0xFF334155),
                         ),
+                    )
+                    EditScaleStepButton(
+                        label = "+",
+                        accent = profileAccent,
+                        contentDescription = "Agrandir la taille de l'élément",
+                        onClick = {
+                            haptics.buttonPress()
+                            onUpdateLayout(
+                                latestLayout.value.adjustScale(selectedControl, scaleStep, controlGeometries, viewport),
+                                true,
+                            )
+                        },
                     )
                 }
                 Spacer(Modifier.width(2.dp))
@@ -1367,6 +1404,34 @@ private fun GamepadSurface(
                 textAlign = TextAlign.Center,
             )
         }
+    }
+}
+
+/** Bouton − / + de la barre d'édition pour ajuster la taille de l'élément sélectionné. */
+@Composable
+private fun EditScaleStepButton(
+    label: String,
+    accent: Color,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(24.dp)
+            .clip(RoundedCornerShape(50))
+            .background(Color(0xFF1C2838))
+            .border(1.2.dp, accent.copy(alpha = 0.85f), RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = Color.White,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1,
+        )
     }
 }
 

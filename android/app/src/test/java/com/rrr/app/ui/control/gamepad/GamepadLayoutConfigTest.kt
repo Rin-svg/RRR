@@ -156,43 +156,76 @@ class GamepadLayoutConfigTest {
     }
 
     @Test
-    fun fullScreenPinchZoomsSelectedControlEvenOutsideItsBounds() {
+    fun touchSelectsAndDragsDirectlyWithExactDeltaAndNoPinch() {
         val visual = buildVisualControlGeometries(Device.PS5, viewport)
         val gesture = GamepadEditGestureState()
-        val r3Center = visual.getValue(GamepadControlId.R3).pivot
+        val r3Geom = visual.getValue(GamepadControlId.R3)
+        val start = r3Geom.pivot
 
-        // 1. Sélection initiale sur R3.
-        val selected = gesture.onFirstPointerDown(r3Center, visual, GamepadLayoutConfig.EMPTY)
+        // 1. Toucher R3 le sélectionne immédiatement et démarre le glissé à 1 doigt.
+        val selected = gesture.onFirstPointerDown(start, visual, GamepadLayoutConfig.EMPTY)
         assertEquals(GamepadControlId.R3, selected)
+        assertEquals(selected, gesture.selectedId)
 
-        // 2. Levée du doigt (aucun glissement).
-        gesture.onPointersUpdate(emptyList(), visual, GamepadLayoutConfig.EMPTY, viewport)
+        // 2. Déplacement en temps réel : delta exact = position - previousPosition.
+        val p1 = start + Offset(30f, -20f)
+        val moved1 = gesture.onPointersUpdate(listOf(p1), visual, GamepadLayoutConfig.EMPTY, viewport)!!
+        assertEquals(ControlTransform(30f, -20f, 1f), moved1.transformOf(GamepadControlId.R3))
 
-        // 3. Pincement à 2 doigts dans une zone libre très éloignée de R3 (au centre/haut-gauche).
-        val p1Start = Offset(220f, 180f)
-        val p2Start = Offset(320f, 180f) // dist = 100
-        assertEquals(selected, gesture.onFirstPointerDown(p1Start, visual, GamepadLayoutConfig.EMPTY))
-        assertNull(gesture.onPointersUpdate(listOf(p1Start, p2Start), visual, GamepadLayoutConfig.EMPTY, viewport))
+        val p2 = p1 + Offset(-12f, 35f)
+        val moved2 = gesture.onPointersUpdate(listOf(p2), visual, moved1, viewport)!!
+        assertEquals(ControlTransform(18f, 15f, 1f), moved2.transformOf(GamepadControlId.R3))
 
-        // Écartement à 140 -> facteur 1.40x.
-        val zoomed = gesture.onPointersUpdate(
-            activePositions = listOf(Offset(200f, 180f), Offset(340f, 180f)),
+        // 3. Pincement supprimé : deux doigts ne changent jamais l'échelle.
+        val twoFingers = gesture.onPointersUpdate(
+            activePositions = listOf(p2, p2 + Offset(140f, 0f)),
             geometries = visual,
-            layout = GamepadLayoutConfig.EMPTY,
+            layout = moved2,
             viewport = viewport,
         )
-        assertNotNull(zoomed)
-        assertEquals(1.40f, zoomed!!.transformOf(GamepadControlId.R3).scale, 0.01f)
+        assertNull(twoFingers)
+        assertEquals(1f, moved2.transformOf(GamepadControlId.R3).scale, 0.001f)
 
-        // Écartement extrême -> borné à 1.50x max.
-        val maxed = gesture.onPointersUpdate(
-            activePositions = listOf(Offset(100f, 180f), Offset(500f, 180f)),
-            geometries = visual,
-            layout = zoomed,
-            viewport = viewport,
-        )
-        assertNotNull(maxed)
-        assertEquals(ControlTransform.MAX_SCALE, maxed!!.transformOf(GamepadControlId.R3).scale, 0.001f)
+        // 4. Le déplacement reste borné pour rester dans l'écran.
+        val drag = GamepadEditGestureState()
+        drag.onFirstPointerDown(start, visual, GamepadLayoutConfig.EMPTY)
+        val far = start + Offset(5000f, 5000f)
+        val clamped = drag.onPointersUpdate(listOf(far), visual, GamepadLayoutConfig.EMPTY, viewport)!!
+        val bounds = transformedBoundsOf(GamepadControlId.R3, visual, clamped)!!
+        assertTrue(bounds.right <= viewport.designMaxX - 7.9f)
+        assertTrue(bounds.bottom <= viewport.designMaxY - 7.9f)
+
+        // 5. Reset remet tout à l'état initial.
+        assertFalse(moved2.reset().transforms.isNotEmpty())
+    }
+
+    @Test
+    fun sizeSliderAndPlusMinusButtonsResizeSelectedControlBetween070And150WithoutPinch() {
+        val visual = buildVisualControlGeometries(Device.PS5, viewport)
+        val base = GamepadLayoutConfig.EMPTY
+            .withTransform(GamepadControlId.LEFT_STICK, ControlTransform(offsetX = 10f, offsetY = -6f, scale = 1f))
+
+        // Curseur de taille : valeur absolue 1.40x.
+        val zoomed = base.withScale(GamepadControlId.LEFT_STICK, 1.40f, visual, viewport)
+        assertEquals(1.40f, zoomed.transformOf(GamepadControlId.LEFT_STICK).scale, 0.001f)
+        assertEquals(10f, zoomed.transformOf(GamepadControlId.LEFT_STICK).offsetX, 0.001f)
+
+        // Bouton + : borné à 1.50x max.
+        var cfg = zoomed
+        repeat(3) { cfg = cfg.adjustScale(GamepadControlId.LEFT_STICK, 0.05f, visual, viewport) }
+        assertEquals(ControlTransform.MAX_SCALE, cfg.transformOf(GamepadControlId.LEFT_STICK).scale, 0.001f)
+
+        // Bouton - : borné à 0.70x min.
+        repeat(20) { cfg = cfg.adjustScale(GamepadControlId.LEFT_STICK, -0.05f, visual, viewport) }
+        assertEquals(ControlTransform.MIN_SCALE, cfg.transformOf(GamepadControlId.LEFT_STICK).scale, 0.001f)
+
+        // Le redimensionnement ne modifie pas les autres éléments et reste dans l'écran.
+        assertEquals(ControlTransform.IDENTITY, zoomed.transformOf(GamepadControlId.R3))
+        val bounds = transformedBoundsOf(GamepadControlId.LEFT_STICK, visual, zoomed)!!
+        assertTrue(bounds.left >= viewport.designMinX + 7.9f)
+        assertTrue(bounds.right <= viewport.designMaxX - 7.9f)
+        assertTrue(bounds.top >= viewport.designMinY + 7.9f)
+        assertTrue(bounds.bottom <= viewport.designMaxY - 7.9f)
     }
 
     @Test

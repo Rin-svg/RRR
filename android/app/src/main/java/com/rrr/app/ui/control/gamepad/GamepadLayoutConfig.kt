@@ -140,6 +140,23 @@ data class GamepadLayoutConfig(
 
     fun reset(): GamepadLayoutConfig = EMPTY
 
+    /** Redimensionne un élément via le contrôle de taille dédié (curseur / boutons - et +), sans pincement. */
+    fun withScale(
+        id: GamepadControlId,
+        scale: Float,
+        geometries: Map<GamepadControlId, GamepadControlGeometry>,
+        viewport: GamepadViewport,
+    ): GamepadLayoutConfig = withTransform(id, transformOf(id).copy(scale = scale))
+        .clampToViewport(geometries, viewport)
+
+    /** Incrémente (ou décrémente) l'échelle d'un élément, bornée à 0.70x..1.50x. */
+    fun adjustScale(
+        id: GamepadControlId,
+        delta: Float,
+        geometries: Map<GamepadControlId, GamepadControlGeometry>,
+        viewport: GamepadViewport,
+    ): GamepadLayoutConfig = withScale(id, transformOf(id).scale + delta, geometries, viewport)
+
     fun clampToViewport(
         geometries: Map<GamepadControlId, GamepadControlGeometry>,
         viewport: GamepadViewport,
@@ -364,28 +381,25 @@ fun buildVisualControlGeometries(
 }
 
 /**
- * État pur de geste en mode édition :
- * - Un seul doigt posé sur un élément le sélectionne et le déplace.
- * - Toucher une zone vide conserve la sélection courante afin qu'un pincement à 2 doigts
- *   **n'importe où sur l'écran** redimensionne confortablement l'élément sélectionné.
+ * État pur du mode « Personnaliser » :
+ * - toucher un élément éditable le sélectionne immédiatement et démarre un déplacement à 1 doigt ;
+ * - chaque mouvement applique le delta exact (position - position précédente), borné à l'écran ;
+ * - le pincement à 2 doigts n'existe plus : le redimensionnement passe uniquement par le
+ *   contrôle de taille dédié (curseur / boutons - et +) via [GamepadLayoutConfig.withScale].
  */
 class GamepadEditGestureState {
     var selectedId: GamepadControlId? = null
         private set
     private var draggingId: GamepadControlId? = null
-    private var dragStartPos: Offset = Offset.Zero
-    private var dragStartTransform: ControlTransform = ControlTransform.IDENTITY
-    private var pinchStartDist: Float = 0f
-    private var pinchStartScale: Float = 1f
-    private var wasPinching: Boolean = false
+    private var lastPos: Offset? = null
+    private var dragTransform: ControlTransform = ControlTransform.IDENTITY
     var isDirty: Boolean = false
         private set
 
     fun select(id: GamepadControlId?) {
         selectedId = id
         draggingId = null
-        pinchStartDist = 0f
-        wasPinching = false
+        lastPos = null
     }
 
     fun onFirstPointerDown(
@@ -397,14 +411,12 @@ class GamepadEditGestureState {
         if (picked != null) {
             selectedId = picked
             draggingId = picked
-            dragStartPos = designPos
-            dragStartTransform = layout.transformOf(picked)
+            lastPos = designPos
+            dragTransform = layout.transformOf(picked)
         } else {
-            // Zone libre : on garde la sélection active pour permettre un pincement global à 2 doigts.
             draggingId = null
+            lastPos = null
         }
-        pinchStartDist = 0f
-        wasPinching = false
         return selectedId
     }
 
@@ -414,50 +426,54 @@ class GamepadEditGestureState {
         layout: GamepadLayoutConfig,
         viewport: GamepadViewport,
     ): GamepadLayoutConfig? {
-        val targetId = selectedId
-        return when {
-            activePositions.size >= 2 && targetId != null -> {
-                val dist = (activePositions[0] - activePositions[1]).getDistance().coerceAtLeast(1f)
-                if (pinchStartDist <= 0f) {
-                    pinchStartDist = dist
-                    pinchStartScale = layout.transformOf(targetId).scale
-                    wasPinching = true
-                    null
-                } else {
-                    val cur = layout.transformOf(targetId)
-                    val newScale = (pinchStartScale * (dist / pinchStartDist))
-                        .coerceIn(ControlTransform.MIN_SCALE, ControlTransform.MAX_SCALE)
-                    isDirty = true
-                    layout.withTransform(targetId, cur.copy(scale = newScale))
-                        .clampToViewport(geometries, viewport)
-                }
-            }
-            activePositions.size == 1 && draggingId != null && !wasPinching -> {
-                val curPos = activePositions[0]
-                val delta = curPos - dragStartPos
-                isDirty = true
-                layout.withTransform(
-                    draggingId!!,
-                    dragStartTransform.copy(
-                        offsetX = dragStartTransform.offsetX + delta.x,
-                        offsetY = dragStartTransform.offsetY + delta.y,
-                    ),
-                ).clampToViewport(geometries, viewport)
-            }
-            activePositions.isEmpty() -> {
-                draggingId = null
-                pinchStartDist = 0f
-                wasPinching = false
-                null
-            }
-            else -> null
+        val dragId = draggingId ?: return null
+        if (activePositions.size != 1) {
+            // Plus de pincement : un doigt supplémentaire interrompt simplement le glissé.
+            draggingId = null
+            lastPos = null
+            return null
         }
+        val curPos = activePositions[0]
+        val prevPos = lastPos
+        if (prevPos == null) {
+            lastPos = curPos
+            return null
+        }
+        lastPos = curPos
+        val delta = curPos - prevPos
+        if (delta == Offset.Zero) return null
+        val moved = dragTransform.copy(
+            offsetX = dragTransform.offsetX + delta.x,
+            offsetY = dragTransform.offsetY + delta.y,
+        )
+        val geom = geometries[dragId]
+        val bounded = if (geom != null) {
+            GamepadLayoutConfig.clampTransform(
+                baseBounds = geom.baseBounds,
+                pivot = geom.pivot,
+                transform = moved,
+                minX = viewport.designMinX + CLAMP_MARGIN,
+                maxX = viewport.designMaxX - CLAMP_MARGIN,
+                minY = viewport.designMinY + CLAMP_MARGIN,
+                maxY = viewport.designMaxY - CLAMP_MARGIN,
+            )
+        } else {
+            moved
+        }
+        if (bounded == dragTransform) return null
+        dragTransform = bounded
+        isDirty = true
+        return layout.withTransform(dragId, bounded)
     }
 
     fun consumeDirty(): Boolean {
         val d = isDirty
         isDirty = false
         return d
+    }
+
+    companion object {
+        private const val CLAMP_MARGIN = 8f
     }
 }
 

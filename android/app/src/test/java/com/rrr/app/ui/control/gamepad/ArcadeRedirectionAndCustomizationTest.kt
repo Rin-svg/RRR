@@ -118,33 +118,37 @@ class ArcadeRedirectionAndCustomizationTest {
     }
 
     @Test
-    fun fullScreenPinchZoomsSelectedArcadeButtonBetween070And150() {
+    fun singleFingerDragAndSizeSliderCustomizeArcadeWithoutPinch() {
         val visual = buildVisualControlGeometries(Device.ARCADE, viewport)
         val gesture = GamepadEditGestureState()
         val xCenter = visual.getValue(GamepadControlId.ARCADE_X).pivot
+        // Toucher sélectionne immédiatement et démarre le déplacement à 1 doigt.
         assertEquals(GamepadControlId.ARCADE_X, gesture.onFirstPointerDown(xCenter, visual, GamepadLayoutConfig.EMPTY))
-        gesture.onPointersUpdate(emptyList(), visual, GamepadLayoutConfig.EMPTY, viewport)
 
-        val p1 = Offset(500f, 180f)
-        val p2 = Offset(600f, 180f)
-        gesture.onFirstPointerDown(p1, visual, GamepadLayoutConfig.EMPTY)
-        gesture.onPointersUpdate(listOf(p1, p2), visual, GamepadLayoutConfig.EMPTY, viewport)
-        val zoomed = gesture.onPointersUpdate(
-            activePositions = listOf(Offset(480f, 180f), Offset(620f, 180f)),
+        val p1 = xCenter + Offset(15f, -10f)
+        val moved = gesture.onPointersUpdate(listOf(p1), visual, GamepadLayoutConfig.EMPTY, viewport)!!
+        assertEquals(15f, moved.transformOf(GamepadControlId.ARCADE_X).offsetX, 0.001f)
+        assertEquals(-10f, moved.transformOf(GamepadControlId.ARCADE_X).offsetY, 0.001f)
+
+        // Pincement supprimé : un second doigt n'active aucun redimensionnement.
+        val pinch = gesture.onPointersUpdate(
+            activePositions = listOf(p1, p1 + Offset(140f, 0f)),
             geometries = visual,
-            layout = GamepadLayoutConfig.EMPTY,
+            layout = moved,
             viewport = viewport,
         )
-        assertNotNull(zoomed)
-        assertEquals(1.40f, zoomed!!.transformOf(GamepadControlId.ARCADE_X).scale, 0.01f)
+        assertNull(pinch)
+        assertEquals(1f, moved.transformOf(GamepadControlId.ARCADE_X).scale, 0.001f)
 
-        val minned = gesture.onPointersUpdate(
-            activePositions = listOf(Offset(560f, 180f), Offset(575f, 180f)),
-            geometries = visual,
-            layout = zoomed,
-            viewport = viewport,
-        )!!
+        // Curseur / boutons - et + : 0.70x..1.50x.
+        val zoomed = moved.withScale(GamepadControlId.ARCADE_X, 1.40f, visual, viewport)
+        assertEquals(1.40f, zoomed.transformOf(GamepadControlId.ARCADE_X).scale, 0.01f)
+        val maxed = zoomed.adjustScale(GamepadControlId.ARCADE_X, 0.5f, visual, viewport)
+        assertEquals(ControlTransform.MAX_SCALE, maxed.transformOf(GamepadControlId.ARCADE_X).scale, 0.001f)
+        val minned = maxed.adjustScale(GamepadControlId.ARCADE_X, -5f, visual, viewport)
         assertEquals(ControlTransform.MIN_SCALE, minned.transformOf(GamepadControlId.ARCADE_X).scale, 0.001f)
+        // Les autres boutons arcade ne sont pas modifiés par le redimensionnement.
+        assertEquals(ControlTransform.IDENTITY, zoomed.transformOf(GamepadControlId.ARCADE_Y))
     }
 
     @Test
