@@ -245,7 +245,11 @@ class GameAudioReceiver(
             val text = "RRR_DIAG rx=${buffer.receivedPackets}" +
                 " lost=${buffer.lostOrOutOfOrderPackets()}" +
                 " under=${buffer.underrunCount}" +
-                " over=${buffer.catchUpCount}"
+                " over=${buffer.catchUpCount}" +
+                " ms=${buffer.elapsedMs()}" +
+                " min=${buffer.minBufferMs()}" +
+                " max=${buffer.maxBufferMs()}" +
+                " start=${if (buffer.isStartupPhase()) 1 else 0}"
             val bytes = text.toByteArray(Charsets.US_ASCII)
             socket.send(DatagramPacket(bytes, bytes.size, destination, port))
         } catch (_: Exception) {
@@ -356,6 +360,13 @@ class GameAudioReceiver(
         // Vrai quand la trame qui vient d'être lue a été remise en tête pour être répétée :
         // la lecture suivante démarre alors en fondu depuis la fin de cette trame.
         private var rewindCrossfade = false
+        // Vrai après un paquet perdu ou un trou : la première trame réelle lue après le trou
+        // (donc après les éventuelles trames de fondu sortant) reprend en fondu court.
+        private var gapResumeFade = false
+        // Nombre de trames déjà dans le tampon avant le trou (ou avant les trames de fondu).
+        private var gapFramesBeforeFade = 0
+        // Nombre de trames de fondu sortant à lire avant la reprise en fondu.
+        private var gapFadeFramesToSkip = 0
 
         @Volatile
         var receivedPackets: Long = 0
@@ -380,6 +391,40 @@ class GameAudioReceiver(
         @Volatile
         var repeatCount: Long = 0
             private set
+
+        // Niveau du tampon (min/max depuis le début du flux) et heure du premier paquet.
+        @Volatile
+        private var minAvailableBytes: Int = Int.MAX_VALUE
+
+        @Volatile
+        private var maxAvailableBytes: Int = 0
+
+        @Volatile
+        private var firstPacketAtMs: Long = -1L
+
+        fun elapsedMs(): Long {
+            val first = firstPacketAtMs
+            if (first < 0) return 0
+            return (System.nanoTime() / 1_000_000L - first).coerceAtLeast(0)
+        }
+
+        fun minBufferMs(): Int {
+            val min = minAvailableBytes
+            return if (min == Int.MAX_VALUE) 0 else min * FRAME_DURATION_MS / FRAME_BYTES
+        }
+
+        fun maxBufferMs(): Int = maxAvailableBytes * FRAME_DURATION_MS / FRAME_BYTES
+
+        /** Vrai pendant les premières secondes du flux : la rafale de démarrage s'y produit. */
+        fun isStartupPhase(): Boolean {
+            val first = firstPacketAtMs
+            return first < 0 || System.nanoTime() / 1_000_000L - first <= STARTUP_PHASE_MS
+        }
+
+        private fun updateLevelStatsLocked() {
+            if (available < minAvailableBytes) minAvailableBytes = available
+            if (available > maxAvailableBytes) maxAvailableBytes = available
+        }
 
         fun availableBytes(): Int = synchronized(lock) { available }
 
@@ -416,6 +461,7 @@ class GameAudioReceiver(
                 if (hasLastSeq && nowMs - lastPacketTimeMs > SEQ_RESET_TIMEOUT_MS) {
                     hasLastSeq = false
                 }
+                if (firstPacketAtMs < 0) firstPacketAtMs = nowMs
 
                 if (hasLastSeq) {
                     val diff = seq - lastSeq
@@ -427,8 +473,13 @@ class GameAudioReceiver(
                     if (diff > 1) {
                         val missing = diff - 1
                         lostPackets += missing
+                        gapResumeFade = true
+                        gapFramesBeforeFade = if (frameBytes > 0) available / frameBytes else 0
                         if (missing <= MAX_GAP_FILL_FRAMES) {
                             repeat(missing) { appendFadeOutLocked() }
+                            gapFadeFramesToSkip = missing
+                        } else {
+                            gapFadeFramesToSkip = 0
                         }
                     }
                 }
@@ -438,6 +489,7 @@ class GameAudioReceiver(
                 lastPacketTimeMs = nowMs
                 receivedPackets++
                 appendLocked(src, PACKET_HEADER_BYTES, payloadLength)
+                updateLevelStatsLocked()
             }
         }
 
@@ -458,7 +510,8 @@ class GameAudioReceiver(
             lastFrame: ByteArray,
             resumeFade: Boolean = false,
         ): Boolean = synchronized(lock) {
-            var crossfade = resumeFade || rewindCrossfade
+            val gapFadeNow = gapResumeFade && gapFramesBeforeFade <= 0 && gapFadeFramesToSkip <= 0
+            var crossfade = resumeFade || rewindCrossfade || gapFadeNow
             val canCorrect = correctionCooldownFrames <= 0
             if (correctionCooldownFrames > 0) {
                 correctionCooldownFrames--
@@ -482,6 +535,16 @@ class GameAudioReceiver(
 
             if (available < dst.size) return@synchronized false
             rewindCrossfade = false
+            if (gapResumeFade) {
+                val skippedFrames = if (frameBytes > 0) dropBytes / frameBytes else 0
+                if (gapFramesBeforeFade > 0) {
+                    gapFramesBeforeFade = (gapFramesBeforeFade - 1 - skippedFrames).coerceAtLeast(0)
+                } else if (gapFadeFramesToSkip > 0) {
+                    gapFadeFramesToSkip = (gapFadeFramesToSkip - 1 - skippedFrames).coerceAtLeast(0)
+                } else {
+                    gapResumeFade = false
+                }
+            }
 
             val first = minOf(dst.size, capacityBytes - readPos)
             System.arraycopy(data, readPos, dst, 0, first)
@@ -491,6 +554,7 @@ class GameAudioReceiver(
             }
             readPos = (readPos + dst.size) % capacityBytes
             available -= dst.size
+            updateLevelStatsLocked()
 
             if (crossfade) {
                 crossfadeIn(dst, lastFrame)
@@ -563,6 +627,7 @@ class GameAudioReceiver(
         const val FRAME_BYTES = FRAME_SAMPLES * 2 // 960 octets PCM 16 bits mono
         const val PACKET_HEADER_BYTES = 4
         const val PACKET_BYTES = PACKET_HEADER_BYTES + FRAME_BYTES // 964 octets
+        const val STARTUP_PHASE_MS = 5_000L // premières secondes : rafale de démarrage
         const val JITTER_TARGET_BYTES = FRAME_BYTES * 6 // 60 ms : cible et pré-remplissage
         const val JITTER_MAX_BYTES = FRAME_BYTES * 16 // 160 ms : au-delà, rattrapage doux en dernier recours
         const val JITTER_CAPACITY_BYTES = FRAME_BYTES * 64 // 640 ms

@@ -112,13 +112,29 @@ public sealed class GameAudioAndGuideTests
         Assert.Equal((byte)0x04, header[0]);
         Assert.Equal((byte)0x01, header[3]);
 
-        byte[] report = Encoding.ASCII.GetBytes("RRR_DIAG rx=120 lost=3 under=1 over=2");
+        byte[] report = Encoding.ASCII.GetBytes("RRR_DIAG rx=120 lost=3 under=1 over=2 ms=18500 min=20 max=95 start=0");
         Assert.True(GameAudioLoopbackSender.IsDiagnosticPacket(report));
         Assert.True(GameAudioLoopbackSender.TryParseDiagnostics(report, out GameAudioDiagnostics diagnostics));
         Assert.Equal(120, diagnostics.Received);
         Assert.Equal(3, diagnostics.Lost);
         Assert.Equal(1, diagnostics.Underruns);
         Assert.Equal(2, diagnostics.Overflows);
+        Assert.Equal(18500, diagnostics.ElapsedMs);
+        Assert.Equal(20, diagnostics.MinBufferMs);
+        Assert.Equal(95, diagnostics.MaxBufferMs);
+        Assert.False(diagnostics.Startup);
+        // Ancien format sans les champs de tampon : valeurs par défaut.
+        byte[] legacy = Encoding.ASCII.GetBytes("RRR_DIAG rx=5 lost=0 under=0 over=0");
+        Assert.True(GameAudioLoopbackSender.TryParseDiagnostics(legacy, out GameAudioDiagnostics old));
+        Assert.Equal(5, old.Received);
+        Assert.Equal(0, old.ElapsedMs);
+        Assert.False(old.Startup);
+        // Marqueur de démarrage.
+        byte[] startReport = Encoding.ASCII.GetBytes("RRR_DIAG rx=5 lost=0 under=1 over=1 ms=1500 min=0 max=70 start=1");
+        Assert.True(GameAudioLoopbackSender.TryParseDiagnostics(startReport, out GameAudioDiagnostics started));
+        Assert.True(started.Startup);
+        Assert.Equal(1500, started.ElapsedMs);
+        Assert.Equal(70, started.MaxBufferMs);
         Assert.False(GameAudioLoopbackSender.TryParseDiagnostics("RRR_AUD1"u8, out _));
     }
 
