@@ -555,14 +555,12 @@ flowchart LR
 
 Cette section installe RRR à partir de la pré-version **[RRR v1.2.0-test](https://github.com/Rin-svg/RRR/releases/tag/APP-RRR-v1.2.0-test)**.
 
-> **Assets reconstruits le 27/12/2026** : les deux fichiers de la pré-version ont été reconstruits avec les correctifs **manette arcade** (identifiants `0x13` / `0x14`, type « Manette arcade » côté compagnon, zones de l'écran arcade) et **USB NCM** (`ncm0` reconnu, pastille USB rafraîchie sans redémarrer).
+> **Assets reconstruits le 27/12/2026** : les deux fichiers de la pré-version ont été reconstruits avec les correctifs **manette arcade** (identifiants `0x13` / `0x14`, type « Manette arcade » côté compagnon, zones de l'écran arcade), **USB NCM** (`ncm0` reconnu, pastille USB rafraîchie sans redémarrer) et **Bluetooth RFCOMM** (plus d'état périodique sur RFCOMM, veilleur Bluetooth à 5 s, plus de rejeu d'un état maintenu après le relâchement).
 >
 > | Asset | Taille | Contenu |
 > |---|---:|---|
-> | [`app-debug.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.0-test/app-debug.apk) | 38 425 828 octets (≈ 36,6 Mio) | Application Android (debug) avec manette arcade et USB NCM |
-> | [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.0-test/RRR-Compagnon-win-x64.zip) | 114 183 508 octets (≈ 108,9 Mio) | Compagnon Windows portable (runtime .NET 10.0.15, VIIPER, VB-CABLE ; `LISEZ-MOI.txt` mis à jour) |
->
-> Ces assets ne contiennent pas encore le correctif RFCOMM de stabilisation de la latence (présent dans `main`, à inclure au prochain téléversement).
+> | [`app-debug.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.0-test/app-debug.apk) | 38 425 828 octets (≈ 36,6 Mio) | Application Android (debug) avec manette arcade, USB NCM et correctif RFCOMM |
+> | [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.0-test/RRR-Compagnon-win-x64.zip) | 114 183 598 octets (≈ 108,9 Mio) | Compagnon Windows portable (runtime .NET 10.0.15, VIIPER, VB-CABLE ; correctif RFCOMM ; `LISEZ-MOI.txt` mis à jour) |
 
 ### 🖥️ Compagnon Windows (PC)
 
@@ -597,7 +595,7 @@ Cette section installe RRR à partir de la pré-version **[RRR v1.2.0-test](http
 
 ## 🚀 Démarrage
 
-> Le compagnon Windows accepte les sessions RRR v1 en UDP (Wi‑Fi et partage USB) et RFCOMM. Les essais réels Wi‑Fi et USB sont validés ; dans les assets publiés du 27/12/2026, la session et les entrées RFCOMM fonctionnent mais un état maintenu peut être rejoué après relâchement (latence par rafales). Le correctif RFCOMM (plus d'état périodique sur RFCOMM, veilleur Bluetooth à 5 s) est dans `main` et sera inclus au prochain téléversement. Pour l'installation depuis la release, voir [Installation](#-installation).
+> Le compagnon Windows accepte les sessions RRR v1 en UDP (Wi‑Fi et partage USB) et RFCOMM. Les essais réels Wi‑Fi et USB sont validés. Les assets publiés du 27/12/2026 incluent le correctif RFCOMM (plus d'état périodique sur RFCOMM, veilleur Bluetooth à 5 s) : un appui maintenu produit un seul front à l'appui puis un seul au relâchement, sans rejeu. Pour l'installation depuis la release, voir [Installation](#-installation).
 
 **Prérequis :** Android Studio, un téléphone Android 9 ou plus, .NET 10 et Windows 10 ou 11. L'archive de release du compagnon embarque .NET et VIIPER.
 
