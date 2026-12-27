@@ -39,7 +39,7 @@
 **Périphériques :** Xbox, manette arcade (stick), PS4, PS5, clavier, souris.
 **Hors périmètre :** la PS3 (retirée de l'application, remplacée par la manette arcade).
 
-> **Manette arcade :** stick de combat à levier 8 directions sur porte octogonale et 8 boutons (X, Y, RB, LB, A, B, RT, LT), avec SELECT / SHARE (Back), START / OPTIONS (Start) et AUDIO. Le levier est numérique : il alimente à la fois la croix directionnelle et le stick gauche ; LT et RT sont des gâchettes numériques (0 ou 255). Le sélecteur **XBOX / PS4** du bandeau choisit le profil exposé au PC : manette Xbox 360 (XInput, profil par défaut) ou DualShock 4. L'application envoie un identifiant propre à la manette arcade (`0x13` profil Xbox 360, `0x14` profil PS4) : le compagnon l'annonce toujours comme « Manette arcade », jamais comme une Xbox ou une PS4. Côté Windows, le pilote virtuel reste le profil compatible choisi (Xbox 360 XInput ou DualShock 4), car VIIPER ne propose pas de profil « stick arcade » ; c'est aussi ce que fait un vrai stick arcade sur PC.
+> **Manette arcade :** stick de combat à levier 8 directions sur porte octogonale et 8 boutons (X, Y, RB, LB, A, B, RT, LT), avec SELECT / SHARE (Back), START / OPTIONS (Start), AUDIO, la pastille d'état **CONNECTED / CONNECTING** (comme sur les manettes Xbox et PlayStation) et un bouton **DISCONNECT** en bas à droite du panneau. Le levier est numérique : il alimente à la fois la croix directionnelle et le stick gauche ; LT et RT sont des gâchettes numériques (0 ou 255). Le sélecteur **XBOX / PS4** du bandeau choisit le profil exposé au PC : manette Xbox 360 (XInput, profil par défaut) ou DualShock 4. L'application envoie un identifiant propre à la manette arcade (`0x13` profil Xbox 360, `0x14` profil PS4) : le compagnon l'annonce toujours comme « Manette arcade », jamais comme une Xbox ou une PS4. Côté Windows, le pilote virtuel reste le profil compatible choisi (Xbox 360 XInput ou DualShock 4), car VIIPER ne propose pas de profil « stick arcade » ; c'est aussi ce que fait un vrai stick arcade sur PC.
 
 ---
 
@@ -553,22 +553,26 @@ flowchart LR
 
 ## 📦 Installation
 
-Cette section installe RRR à partir de la version officielle **[RRR v1.2.0](https://github.com/Rin-svg/RRR/releases/tag/APP-RRR-v1.2.0)**.
+Cette section installe RRR à partir de la version officielle **[RRR v1.2.1](https://github.com/Rin-svg/RRR/releases/tag/APP-RRR-v1.2.1)**.
 
-> **Assets de la version officielle RRR v1.2.0 (reconstruits le 27/12/2026)** : les deux fichiers ont été reconstruits avec les correctifs **manette arcade** (identifiants `0x13` / `0x14`, type « Manette arcade » côté compagnon, zones de l'écran arcade), **USB NCM** (`ncm0` reconnu, pastille USB rafraîchie sans redémarrer) et **Bluetooth RFCOMM** (plus d'état périodique sur RFCOMM, veilleur Bluetooth à 5 s, plus de rejeu d'un état maintenu après le relâchement).
+> **Assets de la version officielle RRR v1.2.1 (reconstruits le 27/12/2026)** : les deux fichiers reprennent RRR v1.2.0 et ajoutent sur la **manette arcade** la pastille d'état **CONNECTED / CONNECTING** dans le bandeau haut et le bouton **DISCONNECT** en bas à droite du panneau, comme sur les manettes Xbox et PlayStation.
 >
 > | Asset | Taille | Contenu |
 > |---|---:|---|
-> | [`app-debug.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.0/app-debug.apk) | 38 425 828 octets (≈ 36,6 Mio) | Application Android (debug) avec manette arcade, USB NCM et correctif RFCOMM |
-> | [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.0/RRR-Compagnon-win-x64.zip) | 114 183 598 octets (≈ 108,9 Mio) | Compagnon Windows portable (runtime .NET 10.0.15, VIIPER, VB-CABLE ; correctif RFCOMM ; `LISEZ-MOI.txt` mis à jour) |
+> | [`app-debug.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.1/app-debug.apk) | 38 906 280 octets (≈ 37,1 Mio) | Application Android (debug) avec manette arcade (pastille CONNECTED / CONNECTING, bouton DISCONNECT) |
+> | [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.1/RRR-Compagnon-win-x64.zip) | 114 183 668 octets (≈ 108,9 Mio) | Compagnon Windows portable (runtime .NET 10.0.15, VIIPER, VB-CABLE ; `LISEZ-MOI.txt` mis à jour pour v1.2.1) |
 >
-> **Validation des assets publiés (27/12/2026)** : `app-debug.apk` de la release installé sur le Pixel 6a et `RRR-Compagnon-win-x64.zip` extrait dans `C:\RRR-Compagnon`. En Bluetooth, manette arcade : la session s'ouvre, l'appui maintenu sur A passe une seule fois à `A=1`, puis une seule fois à `A=0` au relâchement, sans rejeu. En USB (partage NCM), la session « Manette arcade via USB » s'ouvre et le même appui/relâchement donne un seul front à l'appui et un seul au relâchement.
+> **Empreintes SHA-256** : `app-debug.apk` → `fad7e61b…d46627c`, `RRR-Compagnon-win-x64.zip` → `fcbefdf7…054a2845`.
+>
+> **Validation des assets publiés (27/12/2026)** : `app-debug.apk` de la release installé sur le Pixel 6a et `RRR-Compagnon-win-x64.zip` extrait dans `C:\RRR-Compagnon`. En USB (partage NCM), la manette arcade affiche `● CONNECTED` et `DISCONNECT` ; un appui sur `DISCONNECT` ramène à l'écran d'accueil. Le test Bluetooth RFCOMM de la v1.2.0 reste valable (même code de transport, même compagnon).
+>
+> **Paquet GitHub** : la même version est publiée dans la section Paquets du dépôt : `ghcr.io/rin-svg/rrr:1.2.1` (artefact OCI avec `app-debug.apk` et `RRR-Compagnon-win-x64.zip`).
 
 ### 🖥️ Compagnon Windows (PC)
 
 **Prérequis :** Windows 10 ou 11 64 bits, un réseau Wi‑Fi ou un câble USB vers le téléphone, et le Bluetooth pour le mode RFCOMM.
 
-1. Télécharge [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.0/RRR-Compagnon-win-x64.zip) dans la release.
+1. Télécharge [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.1/RRR-Compagnon-win-x64.zip) dans la release.
 2. Extrais l'archive dans un dossier, par exemple `C:\RRR-Compagnon`. Elle contient `dotnet\` (runtime .NET 10 portable, rien à installer), `ThirdParty\VIIPER\`, `Lancer-RRR-Compagnon.bat` et `LISEZ-MOI.txt`.
 3. Lance `Lancer-RRR-Compagnon.bat`. Le compagnon écoute sur UDP `45800` et RFCOMM, et prépare le service de manettes virtuelles VIIPER.
 4. Autorise l'accès réseau privé quand le pare-feu Windows le demande (ou autorise le port UDP `45800` sur réseau privé seulement).
@@ -579,7 +583,7 @@ Cette section installe RRR à partir de la version officielle **[RRR v1.2.0](htt
 
 **Prérequis :** Android 9 ou plus et le compagnon lancé sur le PC.
 
-1. Télécharge [`app-debug.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.0/app-debug.apk) dans la release.
+1. Télécharge [`app-debug.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.1/app-debug.apk) dans la release.
 2. Sur le téléphone, autorise l'installation d'applications inconnues pour le navigateur ou le gestionnaire de fichiers, puis ouvre l'APK et installe-le.
 3. Ouvre RRR, choisis le périphérique (Clavier, Souris, Manette Xbox, Manette arcade, PS4 ou PS5), puis le mode :
    - **Wi‑Fi (UDP)** : le téléphone et le PC sur le même réseau (par exemple le point d'accès Wi‑Fi du téléphone).
