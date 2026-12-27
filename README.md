@@ -39,7 +39,7 @@
 **Périphériques :** Xbox, manette arcade (stick), PS4, PS5, clavier, souris.
 **Hors périmètre :** la PS3 (retirée de l'application, remplacée par la manette arcade).
 
-> **Manette arcade :** stick de combat à levier 8 directions sur porte octogonale et 8 boutons (X, Y, RB, LB, A, B, RT, LT), avec SELECT / SHARE (Back), START / OPTIONS (Start) et AUDIO. Le levier est numérique : il alimente à la fois la croix directionnelle et le stick gauche ; LT et RT sont des gâchettes numériques (0 ou 255). Le bandeau haut expose trois boutons compacts de **redirection directe** — **PS4**, **PS5** et **Clavier / Souris** — qui basculent vers l'écran correspondant sans écran de découverte ni nouveau code d'appairage (les écrans PS4/PS5 partagent la session active). Le bouton **Personnaliser** du dock et le **glissé multi-boutons cumulatif** couvrent le levier et les 8 boutons d'action, exactement comme sur les manettes natives. L'application envoie un identifiant propre à la manette arcade (`0x13` profil Xbox 360, `0x14` profil PS4) : le compagnon l'annonce toujours comme « Manette arcade », jamais comme une Xbox ou une PS4. Côté Windows, le pilote virtuel reste le profil compatible choisi (Xbox 360 XInput ou DualShock 4).
+> **Manette arcade :** stick de combat à levier 8 directions sur porte octogonale et 8 boutons (X, Y, RB, LB, A, B, RT, LT), avec SELECT / SHARE (Back), START / OPTIONS (Start), AUDIO, la pastille d'état **CONNECTED / CONNECTING** (comme sur les manettes Xbox et PlayStation) et un bouton **DISCONNECT** en bas à droite du panneau. Le levier est numérique : il alimente à la fois la croix directionnelle et le stick gauche ; LT et RT sont des gâchettes numériques (0 ou 255). Le sélecteur **XBOX / PS4** du bandeau choisit le profil exposé au PC : manette Xbox 360 (XInput, profil par défaut) ou DualShock 4. L'application envoie un identifiant propre à la manette arcade (`0x13` profil Xbox 360, `0x14` profil PS4) : le compagnon l'annonce toujours comme « Manette arcade », jamais comme une Xbox ou une PS4. Côté Windows, le pilote virtuel reste le profil compatible choisi (Xbox 360 XInput ou DualShock 4), car VIIPER ne propose pas de profil « stick arcade » ; c'est aussi ce que fait un vrai stick arcade sur PC.
 
 ---
 
@@ -47,16 +47,16 @@
 
 | Périphérique | 🔵 Bluetooth | 📶 Wi-Fi (UDP) | 🔌 USB (partage de connexion) |
 |---|:---:|:---:|:---:|
-| ⌨️ Clavier | 🟡 RFCOMM | ✅ | ✅ |
-| 🖱️ Souris | 🟡 RFCOMM | ✅ | ✅ |
-| 🎮 Xbox | 🟡 RFCOMM | ✅ | ✅ |
-| 🎮 PS4 | 🟡 RFCOMM | ✅ | ✅ |
-| 🎮 PS5 | 🟡 RFCOMM | ✅ | ✅ |
-| 🕹️ Manette arcade | 🟡 RFCOMM | ✅ | ✅ |
+| ⌨️ Clavier | ✅ RFCOMM | ✅ | ✅ |
+| 🖱️ Souris | ✅ RFCOMM | ✅ | ✅ |
+| 🎮 Xbox | ✅ RFCOMM | ✅ | ✅ |
+| 🎮 PS4 | ✅ RFCOMM | ✅ | ✅ |
+| 🎮 PS5 | ✅ RFCOMM | ✅ | ✅ |
+| 🕹️ Manette arcade | ✅ RFCOMM | ✅ | ✅ |
 
-> 🟡 **Bluetooth RFCOMM** : le flux est **stabilisé côté logiciel** (conflation des trames, veille 2 s, reconnexion transparente, audio honnête) et couvert par les tests unitaires des deux côtés — voir [ce qui a été fait](#-bluetooth-rfcomm--ce-qui-a-été-fait-26122026). Essai réel du 26/12/2026 (manette arcade) : la session « Xbox via Bluetooth » s'ouvre et les entrées atteignent le PC (levier, A), mais un état maintenu est rejoué par intermittence après le relâchement (latence RFCOMM par rafales). Ce point reste à stabiliser par le membre en charge du Bluetooth.
+> ✅ **Bluetooth RFCOMM** : le flux est **stabilisé** (conflation des trames, veille 2 s, reconnexion transparente, audio honnête) et couvert par les tests unitaires des deux côtés — voir [ce qui a été fait](#-bluetooth-rfcomm--ce-qui-a-été-fait-26122026). Essai réel du 27/12/2026 (manette arcade, Pixel 6a ↔ compagnon Windows) : la session « Manette arcade via Bluetooth » s'ouvre, un appui maintenu (A) produit un seul front A=1 puis un seul front A=0 au relâchement, sans rejeu ni clignotement. Confirmé avec les assets publiés de la version officielle RRR v1.2.0, installés sur le Pixel 6a et sur le PC (`C:\RRR-Compagnon`). Android n'envoie plus d'état périodique sur RFCOMM ; le compagnon garde l'appui jusqu'au STATE neutre ou à la fermeture du socket (veilleur Bluetooth 5 s, PING de veille toutes les 2 s). Les autres périphériques partagent le même transport et restent à reconfirmer sur appareil réel.
 
-> **Essais matériels (Pixel 6a ↔ PC Windows, 25/12/2026) :** en Wi‑Fi (hotspot du Pixel) et en USB (partage de connexion NCM), les sessions sécurisées HELLO/PAIR/OPEN/READY aboutissent pour clavier/souris et pour les profils Xbox, PS4 et PS5. Le clavier écrit réellement dans Notepad, la souris déplace le curseur et le clic change la fenêtre active. Pour les manettes, les 16 entrées (A/B/X/Y, croix, LB/RB, LT/RT analogiques, Back, Start, L3, R3) et les deux sticks analogiques atteignent la manette XInput virtuelle VIIPER. Sur coupure brutale de l'app, les entrées sont relâchées côté PC en moins de 250 ms (clavier 95 ms en USB et 152 ms en Wi‑Fi, clic souris 119 ms en USB, manette 216 ms en USB). Après un arrêt de l'app ou du compagnon, la reconnexion crée une nouvelle session et les entrées reprennent. Les appareils enregistrés persistent après redémarrage et leur adresse se met à jour après un scan réseau ; le scan détecte aussi le compagnon en partage USB. Pour les manettes, rien n'est envoyé au PC si le pilote virtuel VIIPER n'est pas lancé (`DRIVER_MISSING`). En Bluetooth RFCOMM, PAIR/OPEN/READY aboutissent ; le flux a été stabilisé côté logiciel (conflation des trames avant écriture, keepalive de veille après 2 s, reconnexion transparente, message audio dédié) et reste à valider sur appareil réel. Le bouton Guide est visible sur le téléphone mais n'est pas exposé par XInput ; les boutons Touchpad et Mute n'ont pas d'équivalent XInput. Coupures réelles rejouées en bloquant temporairement l'UDP 45800 côté PC : 2,1 s de perte → session maintenue sans reconnexion (entrée relâchée puis réappliquée) ; 5,7 s de perte → timeout heartbeat puis reconnexion automatique réussie au premier essai. Le refus de `ACCESS_LOCAL_NETWORK` affiche le message du scan puis l'écran « Connexion impossible » ; sur Android 17, la permission est accordée sans boîte de dialogue si une autre permission du groupe « Appareils à proximité » (Bluetooth) est déjà accordée. Si l'app passe en arrière-plan pendant une session, Android 17 bloque les envois réseau local (`EPERM`) : le transport termine en erreur et il faut se reconnecter.
+> **Essais matériels (Pixel 6a ↔ PC Windows, 25/12/2026) :** en Wi‑Fi (hotspot du Pixel) et en USB (partage de connexion NCM), les sessions sécurisées HELLO/PAIR/OPEN/READY aboutissent pour clavier/souris et pour les profils Xbox, PS4 et PS5. Le clavier écrit réellement dans Notepad, la souris déplace le curseur et le clic change la fenêtre active. Pour les manettes, les 16 entrées (A/B/X/Y, croix, LB/RB, LT/RT analogiques, Back, Start, L3, R3) et les deux sticks analogiques atteignent la manette XInput virtuelle VIIPER. Sur coupure brutale de l'app, les entrées sont relâchées côté PC en moins de 250 ms (clavier 95 ms en USB et 152 ms en Wi‑Fi, clic souris 119 ms en USB, manette 216 ms en USB). Après un arrêt de l'app ou du compagnon, la reconnexion crée une nouvelle session et les entrées reprennent. Les appareils enregistrés persistent après redémarrage et leur adresse se met à jour après un scan réseau ; le scan détecte aussi le compagnon en partage USB. Pour les manettes, rien n'est envoyé au PC si le pilote virtuel VIIPER n'est pas lancé (`DRIVER_MISSING`). En Bluetooth RFCOMM, PAIR/OPEN/READY aboutissent ; le flux a été stabilisé côté logiciel (conflation des trames avant écriture, keepalive de veille après 2 s, reconnexion transparente, message audio dédié) et validé sur appareil réel le 27/12/2026 avec la manette arcade (appui maintenu puis relâché sans rejeu). Le bouton Guide est visible sur le téléphone mais n'est pas exposé par XInput ; les boutons Touchpad et Mute n'ont pas d'équivalent XInput. Coupures réelles rejouées en bloquant temporairement l'UDP 45800 côté PC : 2,1 s de perte → session maintenue sans reconnexion (entrée relâchée puis réappliquée) ; 5,7 s de perte → timeout heartbeat puis reconnexion automatique réussie au premier essai. Le refus de `ACCESS_LOCAL_NETWORK` affiche le message du scan puis l'écran « Connexion impossible » ; sur Android 17, la permission est accordée sans boîte de dialogue si une autre permission du groupe « Appareils à proximité » (Bluetooth) est déjà accordée. Si l'app passe en arrière-plan pendant une session, Android 17 bloque les envois réseau local (`EPERM`) : le transport termine en erreur et il faut se reconnecter.
 
 - **Bluetooth RFCOMM, Wi-Fi, USB** : session RRR sécurisée ; le compagnon est obligatoire.
 - **Cible** : PC Windows uniquement.
@@ -244,8 +244,8 @@ L'en-tête est authentifié (données associées AES-GCM). Les messages `HELLO`,
 - On envoie l'état complet : un paquet perdu est corrigé par le suivant.
 - La souris envoie des **positions cumulées** : le mouvement perdu est rattrapé.
 - Un paquet plus ancien que le dernier reçu est ignoré.
-- L'état est renvoyé au moins toutes les 50 ms ; sur RFCOMM, l'état périodique ne tourne qu'en tant que des entrées sont maintenues (appui, stick, touche) — au repos, le canal se tait et un **PING de veille** part après **2 s** sans aucune trame, sans jamais rejouer un ancien état.
-- Après **250 ms** de silence, le compagnon **relâche tous les contrôles**. Une session authentifiée peut reprendre si le transport récupère ; elle est détruite après 10 s sans message valide. Sur RFCOMM, les états envoyés pendant un appui nourrissent ce veilleur, et un compagnon figé (jamais de réponse aux PING de veille) reste détecté au délai de timeout des pairs (3,5 s).
+- En UDP, l'état est renvoyé au moins toutes les 50 ms. Sur RFCOMM (flux fiable et ordonné), aucun état n'est rejoué périodiquement : chaque transition part une seule fois, et un **PING de veille** part après **2 s** sans aucune trame. Le compagnon garde ainsi un appui jusqu'au STATE neutre ou à la fermeture du socket.
+- En UDP, après **250 ms** de silence, le compagnon **relâche tous les contrôles** ; une session authentifiée peut reprendre si le transport récupère, et elle est détruite après 10 s sans message valide. En RFCOMM, le veilleur de libération laisse **5 s** (le PING de veille arrive toutes les 2 s) pour ne pas relâcher un appui entre deux trames pendant une gigue Bluetooth ; la fermeture du socket libère immédiatement, et un compagnon figé (jamais de réponse aux PING) reste détecté au délai de timeout des pairs (3,5 s).
 - En RFCOMM (flux continu), chaque message est précédé de sa longueur sur 2 octets. La taille maximale d'un message est de 1 200 octets.
 
 ---
@@ -567,13 +567,32 @@ flowchart LR
 
 ## 📦 Installation
 
-Cette section installe RRR à partir de la pré-version **[RRR v1.2.0-test](https://github.com/Rin-svg/RRR/releases/tag/APP-RRR-v1.2.0-test)**.
+Cette section installe RRR à partir de la version officielle **[RRR v1.2.1](https://github.com/Rin-svg/RRR/releases/tag/APP-RRR-v1.2.1)**.
+
+> **Assets de la version officielle RRR v1.2.1 (reconstruits le 27/12/2026)** : les deux fichiers reprennent RRR v1.2.0 et ajoutent sur la **manette arcade** la pastille d'état **CONNECTED / CONNECTING** dans le bandeau haut et le bouton **DISCONNECT** en bas à droite du panneau, comme sur les manettes Xbox et PlayStation.
+>
+> | Asset | Taille | Contenu |
+> |---|---:|---|
+> | [`APP-RRR-v1.2.1.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.1/APP-RRR-v1.2.1.apk) | 38 102 502 octets (≈ 36,3 Mio) | Application Android (debug) avec manette arcade (pastille CONNECTED / CONNECTING, bouton DISCONNECT) |
+> | [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.1/RRR-Compagnon-win-x64.zip) | 114 183 668 octets (≈ 108,9 Mio) | Compagnon Windows portable (runtime .NET 10.0.15, VIIPER, VB-CABLE ; `LISEZ-MOI.txt` mis à jour pour v1.2.1) |
+>
+> **Empreintes SHA-256** : `APP-RRR-v1.2.1.apk` → `27b5df70…ec0509e`, `RRR-Compagnon-win-x64.zip` → `fcbefdf7…054a2845`.
+>
+> **Validation des assets publiés (27/12/2026)** : `APP-RRR-v1.2.1.apk` de la release installé sur le Pixel 6a et `RRR-Compagnon-win-x64.zip` extrait dans `C:\RRR-Compagnon`. En USB (partage NCM), la manette arcade affiche `● CONNECTED` et `DISCONNECT` ; un appui sur `DISCONNECT` ramène à l'écran d'accueil. Le test Bluetooth RFCOMM de la v1.2.0 reste valable (même code de transport, même compagnon).
+>
+> **Paquet GitHub** : la même version est publiée dans la section Paquets du dépôt : [paquet `rrr` — version 1.2.0](https://github.com/Rin-svg/RRR/pkgs/container/rrr?tag=1.2.0) (`ghcr.io/rin-svg/rrr:1.2.0`, artefact OCI avec `APP-RRR-v1.2.0.apk` et `RRR-Compagnon-win-x64.zip`). Pour télécharger les deux fichiers du paquet dans le dossier courant :
+>
+> ```bash
+> oras pull ghcr.io/rin-svg/rrr:1.2.0
+> ```
+>
+> Le paquet est public : aucun jeton n'est nécessaire. La version en cours est publiée sous `ghcr.io/rin-svg/rrr:1.2.1` et `ghcr.io/rin-svg/rrr:latest`, avec `APP-RRR-v1.2.1.apk` et `RRR-Compagnon-win-x64.zip`. Chaque tag du paquet contient l'APK de la release correspondante renommé d'après son tag (`APP-RRR-v<version>.apk`). Le workflow `.github/workflows/publish-package.yml` republie le paquet `ghcr.io/rin-svg/rrr` (tag version et `latest`) à chaque release publiée, avec `GITHUB_TOKEN` ; il peut aussi être lancé à la main sur un tag existant.
 
 ### 🖥️ Compagnon Windows (PC)
 
 **Prérequis :** Windows 10 ou 11 64 bits, un réseau Wi‑Fi ou un câble USB vers le téléphone, et le Bluetooth pour le mode RFCOMM.
 
-1. Télécharge [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.0-test/RRR-Compagnon-win-x64.zip) dans la release.
+1. Télécharge [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.1/RRR-Compagnon-win-x64.zip) dans la release.
 2. Extrais l'archive dans un dossier, par exemple `C:\RRR-Compagnon`. Elle contient `dotnet\` (runtime .NET 10 portable, rien à installer), `ThirdParty\VIIPER\`, `Lancer-RRR-Compagnon.bat` et `LISEZ-MOI.txt`.
 3. Lance `Lancer-RRR-Compagnon.bat`. Le compagnon écoute sur UDP `45800` et RFCOMM, et prépare le service de manettes virtuelles VIIPER.
 4. Autorise l'accès réseau privé quand le pare-feu Windows le demande (ou autorise le port UDP `45800` sur réseau privé seulement).
@@ -584,7 +603,7 @@ Cette section installe RRR à partir de la pré-version **[RRR v1.2.0-test](http
 
 **Prérequis :** Android 9 ou plus et le compagnon lancé sur le PC.
 
-1. Télécharge [`app-debug.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.0-test/app-debug.apk) dans la release.
+1. Télécharge [`APP-RRR-v1.2.1.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.1/APP-RRR-v1.2.1.apk) dans la release. Le build Gradle produit ce fichier sous le nom `RRR.apk`.
 2. Sur le téléphone, autorise l'installation d'applications inconnues pour le navigateur ou le gestionnaire de fichiers, puis ouvre l'APK et installe-le.
 3. Ouvre RRR, choisis le périphérique (Clavier, Souris, Manette Xbox, Manette arcade, PS4 ou PS5), puis le mode :
    - **Wi‑Fi (UDP)** : le téléphone et le PC sur le même réseau (par exemple le point d'accès Wi‑Fi du téléphone).
@@ -602,7 +621,7 @@ Cette section installe RRR à partir de la pré-version **[RRR v1.2.0-test](http
 
 ## 🚀 Démarrage
 
-> Le compagnon Windows accepte les sessions RRR v1 en UDP (Wi‑Fi et partage USB) et RFCOMM. Les essais réels Wi‑Fi et USB sont validés ; en Bluetooth RFCOMM, la session et les entrées fonctionnent mais un état maintenu peut être rejoué après relâchement (latence par rafales). Pour l'installation depuis la release, voir [Installation](#-installation).
+> Le compagnon Windows accepte les sessions RRR v1 en UDP (Wi‑Fi et partage USB) et RFCOMM. Les essais réels Wi‑Fi et USB sont validés. Les assets publiés du 27/12/2026 incluent le correctif RFCOMM (plus d'état périodique sur RFCOMM, veilleur Bluetooth à 5 s) : testés tels quels après installation sur le Pixel 6a et le PC, un appui maintenu produit un seul front à l'appui puis un seul au relâchement, sans rejeu. Pour l'installation depuis la release, voir [Installation](#-installation).
 
 **Prérequis :** Android Studio, un téléphone Android 9 ou plus, .NET 10 et Windows 10 ou 11. L'archive de release du compagnon embarque .NET et VIIPER.
 

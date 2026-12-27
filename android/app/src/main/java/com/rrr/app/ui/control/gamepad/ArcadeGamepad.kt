@@ -368,6 +368,62 @@ private fun DrawScope.drawArcadeBottomDock(
     )
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Bouton DISCONNECT (comme sur les manettes Xbox et PlayStation)
+// ─────────────────────────────────────────────────────────────────────────────
+
+private fun DrawScope.drawArcadeDisconnectButton(
+    state: GamepadVisualState,
+    textMeasurer: TextMeasurer,
+    density: Density,
+) {
+    val rect = ArcadeLayout.DisconnectPill
+    val radius = CornerRadius(rect.height / 2f)
+    val pressed = state.disconnectZonePressed
+    val accent = if (pressed) Color(0xFFFF8282) else GamepadPalette.DisconnectRed
+
+    if (pressed) {
+        drawGlowRoundRect(rect.topLeft, rect.size, rect.height / 2f, GamepadPalette.DisconnectRed, coreWidth = 1.6f, intensity = 1.15f)
+    }
+    drawRoundRect(
+        color = if (pressed) Color(0xFF441B20) else GamepadPalette.DisconnectBg,
+        topLeft = rect.topLeft,
+        size = rect.size,
+        cornerRadius = radius,
+    )
+    drawRoundRect(
+        color = if (pressed) GamepadPalette.DisconnectRed else GamepadPalette.DisconnectBorder,
+        topLeft = rect.topLeft,
+        size = rect.size,
+        cornerRadius = radius,
+        style = Stroke(1.4f),
+    )
+
+    val cy = rect.center.y
+    // Icône d'alimentation
+    val iconCenter = Offset(rect.left + 28f, cy)
+    drawArc(
+        color = accent,
+        startAngle = -55f,
+        sweepAngle = 290f,
+        useCenter = false,
+        topLeft = Offset(iconCenter.x - 6.5f, iconCenter.y - 5.5f),
+        size = Size(13f, 13f),
+        style = Stroke(width = 1.8f, cap = StrokeCap.Round),
+    )
+    drawLine(
+        color = accent,
+        start = Offset(iconCenter.x, iconCenter.y - 8.5f),
+        end = Offset(iconCenter.x, iconCenter.y - 0.5f),
+        strokeWidth = 1.8f,
+        cap = StrokeCap.Round,
+    )
+    drawDesignText(
+        textMeasurer, density, "DISCONNECT", Offset(rect.left + 42f, cy), 12.5f, accent,
+        weight = FontWeight.SemiBold, letterSpacingUnits = 0.4f, anchorStart = true,
+    )
+}
+
 private fun DrawScope.drawArcadePill(rect: Rect, active: Boolean, accent: Color) {
     val radius = CornerRadius(rect.height / 2f)
     drawRoundRect(

@@ -1,0 +1,87 @@
+name: Publier le paquet
+
+# Publie l'artefact OCI ghcr.io/rin-svg/rrr pour chaque release publiée.
+# Le jeton GITHUB_TOKEN lie le paquet au dépôt ; la visibilité du paquet suit
+# les réglages GitHub (public pour un dépôt public sous réserve du réglage du compte).
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag de release (ex. APP-RRR-v1.2.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: package-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Définir la release et la version
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          if [ -z "$TAG" ]; then
+            echo "Tag de release manquant."
+            exit 1
+          fi
+          version="${TAG#APP-RRR-v}"
+          if [ "$version" = "$TAG" ]; then
+            version="${TAG#v}"
+          fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "Release : $TAG, version du paquet : $version"
+
+      - name: Télécharger les assets de la release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p dist
+          gh release download "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "*.apk" \
+            --pattern RRR-Compagnon-win-x64.zip \
+            --dir dist \
+            --clobber
+          apk="$(ls dist/*.apk | head -n 1)"
+          if [ "$apk" != "dist/${TAG}.apk" ]; then
+            mv "$apk" "dist/${TAG}.apk"
+          fi
+          ls -l dist
+          test -f "dist/${TAG}.apk"
+          test -f dist/RRR-Compagnon-win-x64.zip
+
+      - name: Installer oras
+        uses: oras-project/setup-oras@v2.0.5
+
+      - name: Se connecter à ghcr.io
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Publier le paquet
+        run: |
+          owner="$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          image="ghcr.io/${owner}/rrr"
+          cd dist
+          for tag in "$VERSION" latest; do
+            oras push "${image}:${tag}" \
+              "${TAG}.apk" \
+              RRR-Compagnon-win-x64.zip \
+              --artifact-type application/vnd.rrr.release.v1 \
+              --annotation "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \
+              --annotation "org.opencontainers.image.title=RRR" \
+              --annotation "org.opencontainers.image.description=RRR ${VERSION} - application Android et compagnon Windows" \
+              --annotation "org.opencontainers.image.version=${VERSION}" \
+              --annotation "org.opencontainers.image.revision=${GITHUB_SHA}"
+          done
