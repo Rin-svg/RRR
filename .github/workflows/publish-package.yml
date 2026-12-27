@@ -49,12 +49,14 @@ jobs:
           mkdir -p dist
           gh release download "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
-            --pattern app-debug.apk \
+            --pattern "*.apk" \
             --pattern RRR-Compagnon-win-x64.zip \
             --dir dist \
             --clobber
+          apk="$(ls dist/*.apk | head -n 1)"
+          mv "$apk" "dist/${TAG}.apk"
           ls -l dist
-          test -f dist/app-debug.apk
+          test -f "dist/${TAG}.apk"
           test -f dist/RRR-Compagnon-win-x64.zip
 
       - name: Installer oras
@@ -72,7 +74,7 @@ jobs:
           cd dist
           for tag in "$VERSION" latest; do
             oras push "${image}:${tag}" \
-              app-debug.apk \
+              "${TAG}.apk" \
               RRR-Compagnon-win-x64.zip \
               --artifact-type application/vnd.rrr.release.v1 \
               --annotation "org.opencontainers.image.source=https://github.com/${GITHUB_REPOSITORY}" \

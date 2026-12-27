@@ -559,20 +559,20 @@ Cette section installe RRR à partir de la version officielle **[RRR v1.2.1](htt
 >
 > | Asset | Taille | Contenu |
 > |---|---:|---|
-> | [`app-debug.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.1/app-debug.apk) | 38 906 280 octets (≈ 37,1 Mio) | Application Android (debug) avec manette arcade (pastille CONNECTED / CONNECTING, bouton DISCONNECT) |
+> | [`APP-RRR-v1.2.1.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.1/APP-RRR-v1.2.1.apk) | 38 102 502 octets (≈ 36,3 Mio) | Application Android (debug) avec manette arcade (pastille CONNECTED / CONNECTING, bouton DISCONNECT) |
 > | [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.1/RRR-Compagnon-win-x64.zip) | 114 183 668 octets (≈ 108,9 Mio) | Compagnon Windows portable (runtime .NET 10.0.15, VIIPER, VB-CABLE ; `LISEZ-MOI.txt` mis à jour pour v1.2.1) |
 >
-> **Empreintes SHA-256** : `app-debug.apk` → `fad7e61b…d46627c`, `RRR-Compagnon-win-x64.zip` → `fcbefdf7…054a2845`.
+> **Empreintes SHA-256** : `APP-RRR-v1.2.1.apk` → `27b5df70…ec0509e`, `RRR-Compagnon-win-x64.zip` → `fcbefdf7…054a2845`.
 >
-> **Validation des assets publiés (27/12/2026)** : `app-debug.apk` de la release installé sur le Pixel 6a et `RRR-Compagnon-win-x64.zip` extrait dans `C:\RRR-Compagnon`. En USB (partage NCM), la manette arcade affiche `● CONNECTED` et `DISCONNECT` ; un appui sur `DISCONNECT` ramène à l'écran d'accueil. Le test Bluetooth RFCOMM de la v1.2.0 reste valable (même code de transport, même compagnon).
+> **Validation des assets publiés (27/12/2026)** : `APP-RRR-v1.2.1.apk` de la release installé sur le Pixel 6a et `RRR-Compagnon-win-x64.zip` extrait dans `C:\RRR-Compagnon`. En USB (partage NCM), la manette arcade affiche `● CONNECTED` et `DISCONNECT` ; un appui sur `DISCONNECT` ramène à l'écran d'accueil. Le test Bluetooth RFCOMM de la v1.2.0 reste valable (même code de transport, même compagnon).
 >
-> **Paquet GitHub** : la même version est publiée dans la section Paquets du dépôt : [paquet `rrr` — version 1.2.0](https://github.com/Rin-svg/RRR/pkgs/container/rrr?tag=1.2.0) (`ghcr.io/rin-svg/rrr:1.2.0`, artefact OCI avec `app-debug.apk` et `RRR-Compagnon-win-x64.zip`). Pour télécharger les deux fichiers du paquet dans le dossier courant :
+> **Paquet GitHub** : la même version est publiée dans la section Paquets du dépôt : [paquet `rrr` — version 1.2.0](https://github.com/Rin-svg/RRR/pkgs/container/rrr?tag=1.2.0) (`ghcr.io/rin-svg/rrr:1.2.0`, artefact OCI avec l'APK et `RRR-Compagnon-win-x64.zip`). Pour télécharger les deux fichiers du paquet dans le dossier courant :
 >
 > ```bash
 > oras pull ghcr.io/rin-svg/rrr:1.2.0
 > ```
 >
-> Le paquet est public : aucun jeton n'est nécessaire. La version en cours est aussi publiée sous `ghcr.io/rin-svg/rrr:1.2.1` et `ghcr.io/rin-svg/rrr:latest`. Le workflow `.github/workflows/publish-package.yml` republie le paquet `ghcr.io/rin-svg/rrr` (tag version et `latest`) à chaque release publiée, avec `GITHUB_TOKEN` ; il peut aussi être lancé à la main sur un tag existant.
+> Le paquet est public : aucun jeton n'est nécessaire. La version en cours est publiée sous `ghcr.io/rin-svg/rrr:1.2.1` et `ghcr.io/rin-svg/rrr:latest`, avec `APP-RRR-v1.2.1.apk` et `RRR-Compagnon-win-x64.zip`. Le workflow `.github/workflows/publish-package.yml` republie le paquet `ghcr.io/rin-svg/rrr` (tag version et `latest`) à chaque release publiée, avec `GITHUB_TOKEN` ; il peut aussi être lancé à la main sur un tag existant.
 
 ### 🖥️ Compagnon Windows (PC)
 
@@ -589,7 +589,7 @@ Cette section installe RRR à partir de la version officielle **[RRR v1.2.1](htt
 
 **Prérequis :** Android 9 ou plus et le compagnon lancé sur le PC.
 
-1. Télécharge [`app-debug.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.1/app-debug.apk) dans la release.
+1. Télécharge [`APP-RRR-v1.2.1.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.1/APP-RRR-v1.2.1.apk) dans la release. Le build Gradle produit ce fichier sous le nom `RRR.apk`.
 2. Sur le téléphone, autorise l'installation d'applications inconnues pour le navigateur ou le gestionnaire de fichiers, puis ouvre l'APK et installe-le.
 3. Ouvre RRR, choisis le périphérique (Clavier, Souris, Manette Xbox, Manette arcade, PS4 ou PS5), puis le mode :
    - **Wi‑Fi (UDP)** : le téléphone et le PC sur le même réseau (par exemple le point d'accès Wi‑Fi du téléphone).
