@@ -948,6 +948,8 @@ class RrrSessionTransportTest {
         Device.XBOX -> 0x10
         Device.PS4 -> 0x11
         Device.PS5 -> 0x12
+        Device.ARCADE_XBOX -> 0x13
+        Device.ARCADE_PS4 -> 0x14
     }
 
     private data class InputCase(

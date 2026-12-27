@@ -103,6 +103,18 @@ class ArcadeStickTest {
     }
 
     @Test
+    fun arcade_profile_sends_its_own_device_code() {
+        assertEquals(
+            com.rrr.app.connection.Device.ARCADE_XBOX,
+            com.rrr.app.ui.ArcadeProfile.XBOX.toConnectionDevice(),
+        )
+        assertEquals(
+            com.rrr.app.connection.Device.ARCADE_PS4,
+            com.rrr.app.ui.ArcadeProfile.PS4.toConnectionDevice(),
+        )
+    }
+
+    @Test
     fun arcade_triggers_are_digital() {
         val emulator = GamepadEmulator(Device.ARCADE, profile = Device.PS4)
         val state = emulator.apply(GamepadEvent.LeftTrigger(1f)) as InputState.Gamepad
