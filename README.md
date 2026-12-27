@@ -529,8 +529,10 @@ Le retour du son du jeu (UDP 45802, bouton audio des manettes Xbox, PS4 et PS5) 
 - `AdaptiveJitterBuffer.readFrame` retourne 0 quand une trame n'est pas complète (le fondu sortant est écrit à la place), et la reprise après une coupure se fait en fondu court.
 - Constantes : cible et pré-remplissage 60 ms (`JITTER_TARGET_BYTES`), seuils bas/haut 40/80 ms, gros rattrapage au-delà de 160 ms, capacité 640 ms.
 - Revue du 27/12/2026 : plus de curseur fractionnaire ; `readFrame` retourne un booléen ; un seul compteur de sauts (`catchUpCount`) ; le drapeau de fondu de répétition (`rewindCrossfade`) n'est effacé que quand une trame est réellement produite.
+- Reprise après un paquet perdu ou un trou (27/12/2026, v1.2.3) : la trame réelle lue après les trames de fondu sortant (ou après un gros trou) reprend en **fondu entrant court** depuis la dernière trame lue (`gapResumeFade`, `gapFramesBeforeFade`, `gapFadeFramesToSkip`). Avant ce correctif, le test JVM durci mesurait un saut sec de 4 702 entre deux échantillons voisins.
+- Compteurs de diagnostic plus parlants (v1.2.3) : `RRR_DIAG` ajoute `ms=` (temps écoulé depuis le premier paquet), `min=` / `max=` (niveau min/max du tampon de gigue, en ms) et `start=` (1 pendant les 5 premières secondes). Le compagnon affiche « temps : N s • tampon min/max : X/Y ms » et un marqueur « • démarrage » pendant cette phase. Les anciens champs restent inchangés.
 
-**Tests** : `./gradlew :app:testDebugUnitTest` → **187/187** (dont `skipsOneWholeFrameWithCrossfadeAboveHighWatermark`, `repeatsOneFrameWithCrossfadeBelowLowWatermarkAndHonoursCooldown` et `readFrameReturnsZeroUntilFrameIsComplete`) ; `assembleDebug` OK (`RRR.apk`). Pas encore essayé sur le Pixel 6a (téléphone non branché au moment du correctif) : installer le nouvel APK et écouter le son du jeu.
+**Tests** : `./gradlew :app:testDebugUnitTest` → **192/192** (dont `skipsOneWholeFrameWithCrossfadeAboveHighWatermark`, `repeatsOneFrameWithCrossfadeBelowLowWatermarkAndHonoursCooldown` et `readFrameReturnsZeroUntilFrameIsComplete`) ; `dotnet test` → **114/114** ; `assembleDebug` OK (`RRR.apk`). Validé à l'oreille sur le Pixel 6a (v1.2.1 / v1.2.2).
 
 **Test JVM de gigue et de dérive (27/12/2026, sans téléphone)** : `GameAudioReceiverTest` simule 60 s de lecture (6000 trames de 10 ms) d'un sinus 440 Hz à travers le vrai `AdaptiveJitterBuffer` et un `AudioTrack` simulé de 4 trames, avec pré-remplissage réel (4 trames + cible de 60 ms). La gigue est une file FIFO (ordre conservé) : retard uniforme 0–20 ms + rafales de +25 ms toutes les 4 s ; la dérive fait varier la période d'envoi du PC (±0,5 % = ±30 trames sur 60 s). Résultats :
 
@@ -540,8 +542,15 @@ Le retour du son du jeu (UDP 45802, bouton audio des manettes Xbox, PS4 et PS5) 
 | PC rapide +0,5 % (gigue 0–10 ms) | 28 | 0 | 0 | 0 | 479 | 5656 |
 | PC lent −0,5 % (gigue 0–10 ms) | 1 | 30 | 0 | 0 | 461 | 5655 |
 | Gigue 0–15 ms + rafales 20 ms + PC +0,4 % | 24 | 1 | 0 | 0 | 479 | 5655 |
+| Pertes isolées 1 % (1 paquet perdu / s) | 1 | 2 | 0 | 59 | 461 | 5624 |
+| Réordonnancement (paire N/N+1 inversée / s) | 1 | 2 | 0 | 22 | 461 | 5650 |
+| Trou de 120 ms (12 paquets perdus) | 1 | 9 | 2 | 12 | 494 | 5653 |
+| Pic de 110 ms, AudioTrack 4 trames | 2 | 1 | 1 | 0 | 494 | 5655 |
+| Pic de 110 ms, AudioTrack 8 trames | 1 | 1 | 0 | 0 | 494 | 5656 |
 
-Le signal reste continu : aucune trame de silence (aucune suite de zéros), aucun underrun, aucun paquet perdu, et le plus grand écart entre deux échantillons voisins reste sous 480 (pente normale du sinus à 8000 d'amplitude ; une coupure sèche dépasserait 10 000). Les corrections sont des trames entières avec fondu de 2,5 ms : la hauteur du son ne change pas. Le scénario « PC rapide » saute 28 trames (~0,47 % du temps) et le scénario « PC lent » en répète 30 (~0,5 %), comme prévu. Limite : c'est un modèle, pas une mesure Wi-Fi réelle.
+Le signal reste continu : aucune trame de silence (aucune suite de zéros), aucun underrun, aucun paquet perdu, et le plus grand écart entre deux échantillons voisins reste sous 480 (pente normale du sinus à 8000 d'amplitude ; une coupure sèche dépasserait 10 000). Les corrections sont des trames entières avec fondu de 2,5 ms : la hauteur du son ne change pas. Le scénario « PC rapide » saute 28 trames (~0,47 % du temps) et le scénario « PC lent » en répète 30 (~0,5 %), comme prévu. Durcissement du 27/12/2026 (v1.2.3) : le simulateur accepte des paquets perdus, des paquets réordonnés, un pic de gigue ponctuel et une capacité AudioTrack variable (4 ou 8 trames) ; le chemin de lecture ne met en file que des trames réelles et compte un underrun seulement quand la file est vide. Nouveaux tests : `isolatedPacketLossesAreFilledWithFadesWithoutUnderrun`, `reorderedPacketsAreRejectedAndSignalStaysContinuous`, `longBurstLossCausesUnderrunButFadesKeepSignalContinuous`, `largerAudioTrackBufferAbsorbsLongJitterSpike`, et le test de non-régression « hauteur fixe » `fixedRatePlaybackWithoutCorrectionIsBitExact` (PCM identique bit à bit sans correction : aucune correction comptée, aucune perte). Limite : c'est un modèle, pas une mesure Wi-Fi réelle.
+
+**Essais sur le Pixel 6a et la rafale de démarrage (27/12/2026)** : le compteur « rattrapages » du compagnon est `catchUpCount` (sauts de trame seulement ; `repeatCount` n'est pas envoyé) et « underruns » compte les épisodes de tampon vide. Trois sessions PS4 montrent la même **rafale de démarrage** : elle commence à l'activation du son et dure environ 4 s (exemple PS4-b : underruns 0 → 21 et rattrapages 0 → 21 entre 0 s et 4 s, puis plus rien jusqu'à 110 s ; `perdus/hors-ordre` reste à 0). Le tampon max mesuré est de 270 ms (PS4) ou 220 ms (Xbox) : le pré-remplissage dépasse le seuil de gros rattrapage (160 ms), d'où un saut immédiat vers la cible de 60 ms puis une courte oscillation au démarrage. Ces événements ne viennent pas d'une perte de paquet. Le marqueur « • démarrage » du compagnon (5 premières secondes) les distingue du reste de la session. Essai long Xbox (12 min 28 s de flux, 748 s affichés) : `perdus/hors-ordre` = 0 ; après la rafale de démarrage (underruns 14, rattrapages 25 à 10 s), quelques corrections isolées (environ 1 par minute) puis une petite rafale en fin d'essai ; tampon min/max 0/220 ms.
 
 ---
 
@@ -611,32 +620,32 @@ flowchart LR
 
 ## 📦 Installation
 
-Cette section installe RRR à partir de la version officielle **[RRR v1.2.2](https://github.com/Rin-svg/RRR/releases/tag/APP-RRR-v1.2.2)**.
+Cette section installe RRR à partir de la version officielle **[RRR v1.2.3](https://github.com/Rin-svg/RRR/releases/tag/APP-RRR-v1.2.3)**.
 
-> **Assets de la version officielle RRR v1.2.2 (27/12/2026)** : l'APK reprend RRR v1.2.1 (manette arcade avec pastille `CONNECTED / CONNECTING` et bouton `DISCONNECT`) et ajoute le **correctif audio du jeu PC → téléphone** (plus de time-stretch, hauteur fixe, saut ou répétition d'une trame avec fondu aux seuils). Le compagnon Windows est inchangé par rapport à v1.2.1.
+> **Assets de la version officielle RRR v1.2.3 (27/12/2026)** : l'APK reprend RRR v1.2.2 (correctif audio du jeu PC → téléphone : hauteur fixe, saut ou répétition d'une trame avec fondu) et ajoute le **fondu entrant après un paquet perdu ou un trou** (plus de saut sec) ; le compagnon Windows affiche des **compteurs plus parlants** (durée écoulée, niveau min/max du tampon, marqueur « démarrage »).
 >
 > | Asset | Taille | Contenu |
 > |---|---:|---|
-> | [`APP-RRR-v1.2.2.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.2/APP-RRR-v1.2.2.apk) | 38 157 480 octets (≈ 36,4 Mio) | Application Android (debug) : manette arcade (pastille CONNECTED / CONNECTING, bouton DISCONNECT) et correctif audio du jeu PC → téléphone |
-> | [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.2/RRR-Compagnon-win-x64.zip) | 114 183 668 octets (≈ 108,9 Mio) | Compagnon Windows portable (runtime .NET 10.0.15, VIIPER, VB-CABLE ; `LISEZ-MOI.txt` v1.2.1), inchangé depuis v1.2.1 |
+> | [`APP-RRR-v1.2.3.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.3/APP-RRR-v1.2.3.apk) | 38 159 180 octets (≈ 36,4 Mio) | Application Android (debug) : manette arcade, correctif audio + fondu entrant après perte, diagnostics étendus |
+> | [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.3/RRR-Compagnon-win-x64.zip) | 128 267 923 octets (≈ 122,3 Mio) | Compagnon Windows portable (runtime .NET 10.0.15, VIIPER, VB-CABLE ; `LISEZ-MOI.txt` v1.2.3) avec compteurs temps / tampon min/max / démarrage |
 >
-> **Empreintes SHA-256** : `APP-RRR-v1.2.2.apk` → `4d388f27…108a872c1`, `RRR-Compagnon-win-x64.zip` → `fcbefdf7…054a2845`.
+> **Empreintes SHA-256** : `APP-RRR-v1.2.3.apk` → `057d5067…40e2f6`, `RRR-Compagnon-win-x64.zip` → `99ea1bfb…bb71e0`.
 >
-> **Validation (27/12/2026)** : `APP-RRR-v1.2.2.apk` est le même build que l'APK v1.2.1 reconstruit depuis `main` (`56bb970`) : `./gradlew :app:testDebugUnitTest` → 183/183 OK (dont saut, répétition, cooldown et trame incomplète du tampon audio) et `assembleDebug` OK. Le correctif audio n'a pas encore été écouté sur le Pixel 6a (téléphone non détecté par `adb` lors de la préparation). La validation matérielle v1.2.1 reste valable pour la manette arcade et le compagnon (même archive `RRR-Compagnon-win-x64.zip`).
+> **Validation (27/12/2026)** : `./gradlew :app:testDebugUnitTest` → **192/192** OK (dont pertes de paquets, réordonnancement, trou long, capacité AudioTrack 4/8 trames et test « hauteur fixe » bit à bit) ; `dotnet test` → **114/114** OK ; `assembleDebug` et build Release du compagnon OK. Nouveaux compteurs vus en direct sur le Pixel 6a (« temps : N s • tampon min/max : 0/220 ms • démarrage »).
 >
-> **Paquet GitHub** : la même version est publiée dans la section Paquets du dépôt : [paquet `rrr` — version 1.2.2](https://github.com/Rin-svg/RRR/pkgs/container/rrr?tag=1.2.2) (`ghcr.io/rin-svg/rrr:1.2.2`, artefact OCI avec `APP-RRR-v1.2.2.apk` et `RRR-Compagnon-win-x64.zip`). Pour télécharger les deux fichiers du paquet dans le dossier courant :
+> **Paquet GitHub** : la même version est publiée dans la section Paquets du dépôt : [paquet `rrr` — version 1.2.3](https://github.com/Rin-svg/RRR/pkgs/container/rrr?tag=1.2.3) (`ghcr.io/rin-svg/rrr:1.2.3`, artefact OCI avec `APP-RRR-v1.2.3.apk` et `RRR-Compagnon-win-x64.zip`). Pour télécharger les deux fichiers du paquet dans le dossier courant :
 >
 > ```bash
-> oras pull ghcr.io/rin-svg/rrr:1.2.2
+> oras pull ghcr.io/rin-svg/rrr:1.2.3
 > ```
 >
-> Le paquet est public : aucun jeton n'est nécessaire. La version en cours est publiée sous `ghcr.io/rin-svg/rrr:1.2.2` et `ghcr.io/rin-svg/rrr:latest`, avec `APP-RRR-v1.2.2.apk` et `RRR-Compagnon-win-x64.zip`. Chaque tag du paquet contient l'APK de la release correspondante renommé d'après son tag (`APP-RRR-v<version>.apk`). Le workflow `.github/workflows/publish-package.yml` republie le paquet `ghcr.io/rin-svg/rrr` (tag version et `latest`) à chaque release publiée, avec `GITHUB_TOKEN` ; il peut aussi être lancé à la main sur un tag existant.
+> Le paquet est public : aucun jeton n'est nécessaire. La version en cours est publiée sous `ghcr.io/rin-svg/rrr:1.2.3` et `ghcr.io/rin-svg/rrr:latest`, avec `APP-RRR-v1.2.3.apk` et `RRR-Compagnon-win-x64.zip`. Chaque tag du paquet contient l'APK de la release correspondante renommé d'après son tag (`APP-RRR-v<version>.apk`). Le workflow `.github/workflows/publish-package.yml` republie le paquet `ghcr.io/rin-svg/rrr` (tag version et `latest`) à chaque release publiée, avec `GITHUB_TOKEN` ; il peut aussi être lancé à la main sur un tag existant.
 
 ### 🖥️ Compagnon Windows (PC)
 
 **Prérequis :** Windows 10 ou 11 64 bits, un réseau Wi‑Fi ou un câble USB vers le téléphone, et le Bluetooth pour le mode RFCOMM.
 
-1. Télécharge [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.2/RRR-Compagnon-win-x64.zip) dans la release.
+1. Télécharge [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.3/RRR-Compagnon-win-x64.zip) dans la release.
 2. Extrais l'archive dans un dossier, par exemple `C:\RRR-Compagnon`. Elle contient `dotnet\` (runtime .NET 10 portable, rien à installer), `ThirdParty\VIIPER\`, `Lancer-RRR-Compagnon.bat` et `LISEZ-MOI.txt`.
 3. Lance `Lancer-RRR-Compagnon.bat`. Le compagnon écoute sur UDP `45800` et RFCOMM, et prépare le service de manettes virtuelles VIIPER.
 4. Autorise l'accès réseau privé quand le pare-feu Windows le demande (ou autorise le port UDP `45800` sur réseau privé seulement).
@@ -647,7 +656,7 @@ Cette section installe RRR à partir de la version officielle **[RRR v1.2.2](htt
 
 **Prérequis :** Android 9 ou plus et le compagnon lancé sur le PC.
 
-1. Télécharge [`APP-RRR-v1.2.2.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.2/APP-RRR-v1.2.2.apk) dans la release. Le build Gradle produit ce fichier sous le nom `RRR.apk`.
+1. Télécharge [`APP-RRR-v1.2.3.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.3/APP-RRR-v1.2.3.apk) dans la release. Le build Gradle produit ce fichier sous le nom `RRR.apk`.
 2. Sur le téléphone, autorise l'installation d'applications inconnues pour le navigateur ou le gestionnaire de fichiers, puis ouvre l'APK et installe-le.
 3. Ouvre RRR, choisis le périphérique (Clavier, Souris, Manette Xbox, Manette arcade, PS4 ou PS5), puis le mode :
    - **Wi‑Fi (UDP)** : le téléphone et le PC sur le même réseau (par exemple le point d'accès Wi‑Fi du téléphone).

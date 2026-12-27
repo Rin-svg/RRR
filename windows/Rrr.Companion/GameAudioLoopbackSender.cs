@@ -7,7 +7,15 @@ using System.Text;
 
 namespace Rrr.Companion;
 
-internal sealed record GameAudioDiagnostics(long Received, long Lost, long Underruns, long Overflows);
+internal sealed record GameAudioDiagnostics(
+    long Received,
+    long Lost,
+    long Underruns,
+    long Overflows,
+    long ElapsedMs = 0,
+    int MinBufferMs = 0,
+    int MaxBufferMs = 0,
+    bool Startup = false);
 
 internal sealed record GameAudioLoopbackStatus(
     bool Capturing,
@@ -19,7 +27,11 @@ internal sealed record GameAudioLoopbackStatus(
     long PacketsReceived = 0,
     long PacketsLost = 0,
     long Underruns = 0,
-    long Overflows = 0);
+    long Overflows = 0,
+    long ElapsedMs = 0,
+    int MinBufferMs = 0,
+    int MaxBufferMs = 0,
+    bool Startup = false);
 
 /// <summary>
 /// Capture le son système Windows (jeu / PC) en loopback WASAPI et l'envoie en UDP
@@ -65,6 +77,10 @@ internal sealed class GameAudioLoopbackSender : IDisposable
     private long _clientLost;
     private long _clientUnderruns;
     private long _clientOverflows;
+    private long _clientElapsedMs;
+    private long _clientMinBufferMs;
+    private long _clientMaxBufferMs;
+    private long _clientStartup;
     private volatile bool _capturing;
     private volatile string _outputDeviceName = "En attente d'abonnement audio";
     private volatile string _statusMessage = "Son jeu PC → téléphone en veille";
@@ -101,7 +117,11 @@ internal sealed class GameAudioLoopbackSender : IDisposable
             PacketsReceived: Interlocked.Read(ref _clientReceived),
             PacketsLost: Interlocked.Read(ref _clientLost),
             Underruns: Interlocked.Read(ref _clientUnderruns),
-            Overflows: Interlocked.Read(ref _clientOverflows));
+            Overflows: Interlocked.Read(ref _clientOverflows),
+            ElapsedMs: Interlocked.Read(ref _clientElapsedMs),
+            MinBufferMs: (int)Interlocked.Read(ref _clientMinBufferMs),
+            MaxBufferMs: (int)Interlocked.Read(ref _clientMaxBufferMs),
+            Startup: Interlocked.Read(ref _clientStartup) != 0);
     }
 
     internal static bool IsVirtualCableDeviceName(string? name) =>
@@ -132,11 +152,15 @@ internal sealed class GameAudioLoopbackSender : IDisposable
 
     /// <summary>
     /// Lit le rapport de diagnostic envoyé par le téléphone (une fois toutes les 500 ms) :
-    /// « RRR_DIAG rx=… lost=… under=… over=… ».
+            /// « RRR_DIAG rx=… lost=… under=… over=… ms=… min=… max=… start=… ».
     /// </summary>
     internal static bool TryParseDiagnostics(ReadOnlySpan<byte> data, out GameAudioDiagnostics diagnostics)
     {
         diagnostics = new GameAudioDiagnostics(0, 0, 0, 0);
+        long elapsedMs = 0;
+        long minBufferMs = 0;
+        long maxBufferMs = 0;
+        long startup = 0;
         if (!IsDiagnosticPacket(data))
         {
             return false;
@@ -165,9 +189,33 @@ internal sealed class GameAudioLoopbackSender : IDisposable
             {
                 overflows = value;
             }
+            else if (TryReadField(token, "ms=", out value))
+            {
+                elapsedMs = value;
+            }
+            else if (TryReadField(token, "min=", out value))
+            {
+                minBufferMs = value;
+            }
+            else if (TryReadField(token, "max=", out value))
+            {
+                maxBufferMs = value;
+            }
+            else if (TryReadField(token, "start=", out value))
+            {
+                startup = value;
+            }
         }
 
-        diagnostics = new GameAudioDiagnostics(received, lost, underruns, overflows);
+        diagnostics = new GameAudioDiagnostics(
+            received,
+            lost,
+            underruns,
+            overflows,
+            elapsedMs,
+            (int)minBufferMs,
+            (int)maxBufferMs,
+            startup != 0);
         return true;
     }
 
@@ -257,6 +305,14 @@ internal sealed class GameAudioLoopbackSender : IDisposable
                     if (_targetEndpoint is not null && _targetEndpoint.Address.Equals(remote.Address))
                     {
                         _targetEndpoint = null;
+                        Interlocked.Exchange(ref _clientReceived, 0);
+                        Interlocked.Exchange(ref _clientLost, 0);
+                        Interlocked.Exchange(ref _clientUnderruns, 0);
+                        Interlocked.Exchange(ref _clientOverflows, 0);
+                        Interlocked.Exchange(ref _clientElapsedMs, 0);
+                        Interlocked.Exchange(ref _clientMinBufferMs, 0);
+                        Interlocked.Exchange(ref _clientMaxBufferMs, 0);
+                        Interlocked.Exchange(ref _clientStartup, 0);
                         _statusReporter?.Invoke("Son jeu PC → téléphone coupé.");
                     }
                 }
@@ -275,6 +331,10 @@ internal sealed class GameAudioLoopbackSender : IDisposable
                 Interlocked.Exchange(ref _clientLost, diagnostics.Lost);
                 Interlocked.Exchange(ref _clientUnderruns, diagnostics.Underruns);
                 Interlocked.Exchange(ref _clientOverflows, diagnostics.Overflows);
+                Interlocked.Exchange(ref _clientElapsedMs, diagnostics.ElapsedMs);
+                Interlocked.Exchange(ref _clientMinBufferMs, diagnostics.MinBufferMs);
+                Interlocked.Exchange(ref _clientMaxBufferMs, diagnostics.MaxBufferMs);
+                Interlocked.Exchange(ref _clientStartup, diagnostics.Startup ? 1 : 0);
             }
         }
     }

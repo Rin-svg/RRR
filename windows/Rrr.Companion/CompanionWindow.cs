@@ -1007,7 +1007,8 @@ internal sealed class CompanionWindow : Form
         if (_gameAudioStatusProvider is not null)
         {
             GameAudioLoopbackStatus a = _gameAudioStatusProvider();
-            gameAudioLine = $"Son jeu PC → tél : {a.StatusMessage} • envoyés : {a.PacketsSent} • reçus : {a.PacketsReceived} • perdus/hors-ordre : {a.PacketsLost} • underruns : {a.Underruns} • rattrapages : {a.Overflows}";
+            string startup = a.Startup ? " • démarrage" : string.Empty;
+            gameAudioLine = $"Son jeu PC → tél : {a.StatusMessage} • envoyés : {a.PacketsSent} • reçus : {a.PacketsReceived} • perdus/hors-ordre : {a.PacketsLost} • underruns : {a.Underruns} • rattrapages : {a.Overflows} • temps : {a.ElapsedMs / 1000} s • tampon min/max : {a.MinBufferMs}/{a.MaxBufferMs} ms{startup}";
         }
 
         string summary =
