@@ -860,7 +860,8 @@ class RrrSessionTransport(
             Device.KEYBOARD -> KeyboardState(0, emptyList())
             Device.MOUSE -> MouseState(0, 0, 0, 0, 0)
             Device.DESKTOP -> KeyboardState(0, emptyList())
-            Device.XBOX, Device.PS4, Device.PS5 -> GamepadState(0, 0, 0, 0, 0, 0, 0, 0)
+            Device.XBOX, Device.PS4, Device.PS5, Device.ARCADE_XBOX, Device.ARCADE_PS4 ->
+                GamepadState(0, 0, 0, 0, 0, 0, 0, 0)
         }
 
         private fun neutralize(device: Device, input: InputState): InputState = when {
@@ -884,6 +885,8 @@ class RrrSessionTransport(
                 Device.XBOX -> 0x10
                 Device.PS4 -> 0x11
                 Device.PS5 -> 0x12
+                Device.ARCADE_XBOX -> 0x13
+                Device.ARCADE_PS4 -> 0x14
             }
 
         private fun monotonicMillis(): Long = System.nanoTime() / 1_000_000L

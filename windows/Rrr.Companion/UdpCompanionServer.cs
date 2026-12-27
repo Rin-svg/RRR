@@ -912,7 +912,8 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         }
 
         RrrDeviceType requested = (RrrDeviceType)payload[0];
-        bool isGamepad = requested is RrrDeviceType.Xbox or RrrDeviceType.Ps4 or RrrDeviceType.Ps5;
+        bool isGamepad = requested is RrrDeviceType.Xbox or RrrDeviceType.Ps4 or RrrDeviceType.Ps5 or
+            RrrDeviceType.ArcadeXbox or RrrDeviceType.ArcadePs4;
         if (requested is not (RrrDeviceType.Keyboard or RrrDeviceType.Mouse or RrrDeviceType.Desktop) && !isGamepad)
         {
             await SendErrorAsync(session, 0x0003, cancellationToken);
@@ -960,7 +961,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
             }
             catch (GamepadBackendUnavailableException exception)
             {
-                Report($"Manette virtuelle {requested} indisponible : {exception.Message}");
+                Report($"Manette virtuelle {DescribeDevice(requested)} indisponible : {exception.Message}");
                 await SendErrorAsync(session, 0x0006, cancellationToken);
                 return null;
             }
@@ -982,8 +983,9 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         string peerDescription = session.Peer.Identity is IPEndPoint ep
             ? $" ({ep})"
             : string.Empty;
-        Report($"Périphérique ouvert : {requested} via {session.Peer.TransportMode}{peerDescription}");
-        DeviceOpened?.Invoke($"Appareil connecté : {requested}{peerDescription}");
+        string deviceLabel = DescribeDevice(requested);
+        Report($"Périphérique ouvert : {deviceLabel} via {session.Peer.TransportMode}{peerDescription}");
+        DeviceOpened?.Invoke($"Appareil connecté : {deviceLabel}{peerDescription}");
         DeviceConnected?.Invoke(new DeviceConnectionInfo(
             DeviceName: session.Peer.DisplayName,
             TransportMode: session.Peer.TransportMode,
@@ -992,6 +994,11 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
             DeviceType: requested));
         return readyFrame;
     }
+
+    /// <summary>Nom lisible d'un périphérique OPEN : la manette arcade n'est jamais annoncée comme une Xbox ou une PS4.</summary>
+    internal static string DescribeDevice(RrrDeviceType device) => device is RrrDeviceType.ArcadeXbox or RrrDeviceType.ArcadePs4
+        ? "Manette arcade"
+        : device.ToString();
 
     private void ApplyState(Session session, byte[] payload)
     {

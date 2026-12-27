@@ -143,7 +143,7 @@ internal sealed class ViiperGamepadInjector : IRrrGamepadInjector
         {
             return new ViiperGamepadInjector(requested, apiPort);
         }
-        catch (GamepadBackendUnavailableException) when (requested is RrrDeviceType.Ps4 or RrrDeviceType.Ps5)
+        catch (GamepadBackendUnavailableException) when (requested is RrrDeviceType.Ps4 or RrrDeviceType.Ps5 or RrrDeviceType.ArcadePs4)
         {
             string label = requested == RrrDeviceType.Ps5 ? "PS5" : "PS4";
             ViiperGamepadInjector fallback = new(RrrDeviceType.Xbox, apiPort);
@@ -155,7 +155,7 @@ internal sealed class ViiperGamepadInjector : IRrrGamepadInjector
 
     internal static ViiperDeviceProfile ResolveProfile(RrrDeviceType deviceType) => deviceType switch
     {
-        RrrDeviceType.Xbox => new ViiperDeviceProfile(
+        RrrDeviceType.Xbox or RrrDeviceType.ArcadeXbox => new ViiperDeviceProfile(
             DeviceType: RrrDeviceType.Xbox,
             ViiperType: "xbox360",
             DisplayName: "Xbox 360 (XInput)",
@@ -166,7 +166,7 @@ internal sealed class ViiperGamepadInjector : IRrrGamepadInjector
             SupportsNativeMute: false,
             // Le profil USB Xbox 360 XInput n'expose pas de bouton Share natif.
             SupportsNativeShare: false),
-        RrrDeviceType.Ps4 => new ViiperDeviceProfile(
+        RrrDeviceType.Ps4 or RrrDeviceType.ArcadePs4 => new ViiperDeviceProfile(
             DeviceType: RrrDeviceType.Ps4,
             ViiperType: "dualshock4",
             DisplayName: "Sony DualShock 4",

@@ -11,6 +11,8 @@ public enum RrrDeviceType : byte
     Xbox = 0x10,
     Ps4 = 0x11,
     Ps5 = 0x12,
+    ArcadeXbox = 0x13,
+    ArcadePs4 = 0x14,
 }
 
 public abstract record RrrInputState;
@@ -72,7 +74,8 @@ public static class RrrStateCodec
             RrrDeviceType.Desktop => DecodeDesktop(body),
             RrrDeviceType.Keyboard => DecodeKeyboard(body),
             RrrDeviceType.Mouse => DecodeMouse(body),
-            RrrDeviceType.Xbox or RrrDeviceType.Ps4 or RrrDeviceType.Ps5 => DecodeGamepad(body),
+            RrrDeviceType.Xbox or RrrDeviceType.Ps4 or RrrDeviceType.Ps5 or
+                RrrDeviceType.ArcadeXbox or RrrDeviceType.ArcadePs4 => DecodeGamepad(body),
             _ => throw new RrrProtocolException("unsupported input device"),
         };
     }

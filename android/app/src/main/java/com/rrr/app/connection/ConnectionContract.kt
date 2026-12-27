@@ -9,6 +9,10 @@ enum class Device {
     XBOX,
     PS4,
     PS5,
+    /** Manette arcade exposée avec le profil Xbox 360 (identifiant propre, pas une Xbox). */
+    ARCADE_XBOX,
+    /** Manette arcade exposée avec le profil DualShock 4 (identifiant propre, pas une PS4). */
+    ARCADE_PS4,
 }
 
 enum class ConnectionMode {
