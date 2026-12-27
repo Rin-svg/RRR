@@ -42,6 +42,7 @@ import com.rrr.app.ui.control.ControlTab
 import com.rrr.app.ui.control.GamepadControl
 import com.rrr.app.ui.control.KeyboardControl
 import com.rrr.app.ui.control.MouseControl
+import com.rrr.app.ui.control.gamepad.ArcadeRedirectTarget
 import kotlinx.coroutines.launch
 
 /**
@@ -93,6 +94,8 @@ fun ControlScreen(
 
     var activeTab by remember { mutableStateOf(initialDevice.toControlTab()) }
     var desktopForcedOrientation by remember { mutableStateOf<Int?>(null) }
+    // Redirection directe depuis le stick arcade vers l'écran PS4 / PS5 sans couper la session.
+    var redirectedGamepadDevice by remember { mutableStateOf<Device?>(null) }
 
     fun selectTab(tab: ControlTab) {
         val sessionIsGamepad = initialDevice in setOf(Device.XBOX, Device.ARCADE, Device.PS4, Device.PS5)
@@ -136,7 +139,7 @@ fun ControlScreen(
         ) { tab ->
             when (tab) {
                 ControlTab.GAMEPAD -> GamepadControl(
-                    device = gamepadDevice,
+                    device = redirectedGamepadDevice ?: gamepadDevice,
                     sender = sender,
                     targetName = target.name,
                     mode = mode,
@@ -148,6 +151,21 @@ fun ControlScreen(
                     targetAddress = target.address,
                     arcadeProfile = arcadeProfile,
                     onArcadeProfileChange = onArcadeProfileChange,
+                    onArcadeRedirect = { target ->
+                        when (target) {
+                            ArcadeRedirectTarget.PS4 -> {
+                                redirectedGamepadDevice = Device.PS4
+                                activeTab = ControlTab.GAMEPAD
+                            }
+                            ArcadeRedirectTarget.PS5 -> {
+                                redirectedGamepadDevice = Device.PS5
+                                activeTab = ControlTab.GAMEPAD
+                            }
+                            // Même PC appairé, sans écran de découverte ni code d'appairage :
+                            // la session clavier/souris (desktop) est ouverte directement.
+                            ArcadeRedirectTarget.DESKTOP -> onSwitchDevice(Device.KEYBOARD)
+                        }
+                    },
                 )
 
                 ControlTab.KEYBOARD -> KeyboardControl(

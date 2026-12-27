@@ -310,117 +310,200 @@ fun KeyboardControl(
         val keyGap = if (isPortrait) 3.dp else 4.dp
         val barH = if (compact) 30.dp else 34.dp
         val btnRowH = when {
-            isPortrait -> 48.dp
+            isPortrait -> 46.dp
             compact -> 29.dp
             else -> 33.dp
         }
         val crossWidth = if (compact) 104.dp else 122.dp
-        val effectiveKbWeight = if (isPortrait) 0.42f else balance.keyboardWeight
-        val effectivePadWeight = if (isPortrait) 0.58f else balance.padWeight
+        // En portrait : touches compactes de 38 à 44.dp max par rangée (ratio clavier réel),
+        // ce qui libère toute la hauteur restante pour la zone tactile.
+        val portraitRowH = (maxHeight * 0.052f).coerceIn(38.dp, 44.dp)
+        val effectiveKbWeight = balance.keyboardWeight
+        val effectivePadWeight = balance.padWeight
 
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            // ── Barre du haut compacte ─────────────────────────────────────────
+        val statusDotCol = when {
+            sender.isDemoMode -> KbAmber
+            connected -> KbGreen
+            else -> KbAmber
+        }
+        val statusText = when {
+            sender.isDemoMode -> "APERÇU"
+            connected -> "CONNECTÉ"
+            else -> "CONNEXION…"
+        }
+        val statusTextColor = if (connected && !sender.isDemoMode) KbGreen else KbAmber
+
+        val layoutSelector: @Composable () -> Unit = {
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(barH)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(if (highContrast) Color.Black else Color(0xFF121A24))
-                    .border(
-                        1.dp,
-                        if (highContrast) Color.White else Color(0xFF3E5268),
-                        RoundedCornerShape(9.dp),
-                    )
-                    .padding(horizontal = 8.dp),
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(Color(0xFF0A1018))
+                    .border(1.dp, Color(0xFF4A6078), RoundedCornerShape(7.dp))
+                    .padding(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                val dotCol = when {
-                    sender.isDemoMode -> KbAmber
-                    connected -> KbGreen
-                    else -> KbAmber
-                }
-                Box(Modifier.size(8.dp).clip(CircleShape).background(dotCol))
-                Text(
-                    when {
-                        sender.isDemoMode -> "APERÇU"
-                        connected -> "CONNECTÉ"
-                        else -> "CONNEXION…"
-                    },
-                    color = if (connected && !sender.isDemoMode) KbGreen else KbAmber,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1,
-                )
-                TargetNameWithTxPulse(
-                    sender = sender,
-                    cleanName = cleanName,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    "$modeLabel · $latencyText",
-                    color = KbTextDim,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                )
-                // Sélecteur AZERTY / QWERTY
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(Color(0xFF0A1018))
-                        .border(1.dp, Color(0xFF4A6078), RoundedCornerShape(7.dp))
-                        .padding(2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    KeyboardLayout.entries.forEach { item ->
-                        val selected = layout == item
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(if (selected) Color(0xFF1C5F7E) else Color.Transparent)
-                                .clickable {
-                                    haptics.buttonPress()
-                                    layout = item
-                                }
-                                .padding(horizontal = 8.dp, vertical = 3.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = item.label,
-                                color = if (selected) Color.White else KbTextDim,
-                                fontSize = 10.sp,
-                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Bold,
-                                maxLines = 1,
-                            )
-                        }
+                KeyboardLayout.entries.forEach { item ->
+                    val selected = layout == item
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(if (selected) Color(0xFF1C5F7E) else Color.Transparent)
+                            .clickable {
+                                haptics.buttonPress()
+                                layout = item
+                            }
+                            .padding(horizontal = if (isPortrait) 6.dp else 8.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = item.label,
+                            color = if (selected) Color.White else KbTextDim,
+                            fontSize = if (isPortrait) 9.sp else 10.sp,
+                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
-                AccessToggle(
-                    label = if (isPortrait) "Paysage" else "Portrait",
-                    description = "Basculer entre mode Portrait et Paysage",
-                    active = isPortrait,
-                    modifier = Modifier.height(26.dp),
-                    onClick = { onToggleOrientation(isPortrait) },
-                )
-                AccessToggle(
-                    label = "A+",
-                    description = "Options d'accessibilité et répartition écran",
-                    active = showOptions,
-                    modifier = Modifier.height(26.dp),
-                    onClick = { showOptions = !showOptions },
-                )
-                Text(
-                    "✕",
-                    color = KbRed,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.ExtraBold,
+            }
+        }
+
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // ── Barre du haut responsive (2 lignes compactes en portrait) ──────
+            val barShape = RoundedCornerShape(9.dp)
+            if (isPortrait) {
+                Column(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .clickable(onClick = onDisconnect)
-                        .padding(horizontal = 5.dp, vertical = 2.dp)
-                        .semantics { contentDescription = "Déconnexion" },
-                )
+                        .fillMaxWidth()
+                        .clip(barShape)
+                        .background(if (highContrast) Color.Black else Color(0xFF121A24))
+                        .border(1.dp, if (highContrast) Color.White else Color(0xFF3E5268), barShape)
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(statusDotCol))
+                        Text(
+                            statusText,
+                            color = statusTextColor,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        TargetNameWithTxPulse(
+                            sender = sender,
+                            cleanName = cleanName,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "✕",
+                            color = KbRed,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(onClick = onDisconnect)
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                .semantics { contentDescription = "Déconnexion" },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            "$modeLabel · $latencyText",
+                            color = KbTextDim,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Spacer(Modifier.weight(1f))
+                        layoutSelector()
+                        AccessToggle(
+                            label = "Paysage",
+                            description = "Basculer entre mode Portrait et Paysage",
+                            active = true,
+                            modifier = Modifier.height(23.dp),
+                            onClick = { onToggleOrientation(isPortrait) },
+                        )
+                        AccessToggle(
+                            label = "A+",
+                            description = "Options d'accessibilité et répartition écran",
+                            active = showOptions,
+                            modifier = Modifier.height(23.dp),
+                            onClick = { showOptions = !showOptions },
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(barH)
+                        .clip(barShape)
+                        .background(if (highContrast) Color.Black else Color(0xFF121A24))
+                        .border(1.dp, if (highContrast) Color.White else Color(0xFF3E5268), barShape)
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(statusDotCol))
+                    Text(
+                        statusText,
+                        color = statusTextColor,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    TargetNameWithTxPulse(
+                        sender = sender,
+                        cleanName = cleanName,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "$modeLabel · $latencyText",
+                        color = KbTextDim,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    layoutSelector()
+                    AccessToggle(
+                        label = "Portrait",
+                        description = "Basculer entre mode Portrait et Paysage",
+                        active = false,
+                        modifier = Modifier.height(26.dp),
+                        onClick = { onToggleOrientation(isPortrait) },
+                    )
+                    AccessToggle(
+                        label = "A+",
+                        description = "Options d'accessibilité et répartition écran",
+                        active = showOptions,
+                        modifier = Modifier.height(26.dp),
+                        onClick = { showOptions = !showOptions },
+                    )
+                    Text(
+                        "✕",
+                        color = KbRed,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onDisconnect)
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                            .semantics { contentDescription = "Déconnexion" },
+                    )
+                }
             }
 
             // ── Tiroir d'options (masqué par défaut) ───────────────────────────
@@ -485,7 +568,11 @@ fun KeyboardControl(
                 ) {
                 visibleRows.forEach { row ->
                     Row(
-                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        modifier = if (isPortrait) {
+                            Modifier.fillMaxWidth().height(portraitRowH)
+                        } else {
+                            Modifier.fillMaxWidth().weight(1f)
+                        },
                         horizontalArrangement = Arrangement.spacedBy(keyGap),
                     ) {
                         row.forEach { cap ->
@@ -588,7 +675,21 @@ fun KeyboardControl(
                                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp),
                             )
                         }
-                        if (!isPortrait) {
+                        if (isPortrait) {
+                            Box(
+                                modifier = Modifier.width(122.dp).fillMaxHeight(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                PortraitArrowPad(
+                                    fnActive = fnActive,
+                                    highContrast = highContrast,
+                                    pressedKeys = pressedKeys,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onPress = { rawKeyDown(it) },
+                                    onRelease = { rawKeyUp(it) },
+                                )
+                            }
+                        } else {
                             DirectionalCross(
                                 modifier = Modifier.width(crossWidth).fillMaxHeight(),
                                 fnActive = fnActive,
@@ -610,16 +711,16 @@ fun KeyboardControl(
                             pressed = MouseButton.LEFT in mouseButtons,
                             highlight = true,
                             highContrast = highContrast,
-                            fontSize = if (isPortrait) 11.5.sp else 10.5.sp,
+                            fontSize = if (isPortrait) 10.sp else 10.5.sp,
                             modifier = Modifier.weight(1.2f).fillMaxHeight(),
                             onPress = { mouseEvent(MouseEvent.ButtonDown(MouseButton.LEFT)) },
                             onRelease = { mouseEvent(MouseEvent.ButtonUp(MouseButton.LEFT)) },
                         )
                         MiddleScrollPillButton(
-                            label = if (layout == KeyboardLayout.AZERTY) "SCROLL" else "MIDDLE / SCROLL",
+                            label = "SCROLL",
                             active = scrollHeld || MouseButton.MIDDLE in mouseButtons,
                             highContrast = highContrast,
-                            fontSize = 10.5.sp,
+                            fontSize = if (isPortrait) 9.5.sp else 10.5.sp,
                             modifier = Modifier.weight(0.85f).fillMaxHeight(),
                             onHoldStart = { scrollHeld = true },
                             onHoldEnd = { scrollHeld = false },
@@ -633,7 +734,7 @@ fun KeyboardControl(
                             pressed = MouseButton.RIGHT in mouseButtons,
                             highlight = false,
                             highContrast = highContrast,
-                            fontSize = if (isPortrait) 11.5.sp else 10.5.sp,
+                            fontSize = if (isPortrait) 10.sp else 10.5.sp,
                             modifier = Modifier.weight(1.2f).fillMaxHeight(),
                             onPress = { mouseEvent(MouseEvent.ButtonDown(MouseButton.RIGHT)) },
                             onRelease = { mouseEvent(MouseEvent.ButtonUp(MouseButton.RIGHT)) },
@@ -643,9 +744,10 @@ fun KeyboardControl(
             }
 
             if (isPortrait) {
-                // Portrait : maximum de place en haut pour la souris au pouce + clavier accessible en bas.
-                touchpadBlock(Modifier.fillMaxWidth().weight(effectivePadWeight))
-                keyboardBlock(Modifier.fillMaxWidth().weight(effectiveKbWeight))
+                // Portrait : le clavier compact garde sa hauteur naturelle (38..44.dp/rangée) ;
+                // toute la place restante est donnée à la zone tactile en haut.
+                touchpadBlock(Modifier.fillMaxWidth().weight(1f))
+                keyboardBlock(Modifier.fillMaxWidth())
             } else {
                 keyboardBlock(Modifier.fillMaxWidth().weight(effectiveKbWeight))
                 touchpadBlock(Modifier.fillMaxWidth().weight(effectivePadWeight))
@@ -1060,6 +1162,85 @@ private fun ArrowCell(
     }
 }
 
+/** Bloc flèches en T inversé (portrait) : Haut au-dessus, Gauche / Bas / Droite en dessous. */
+@Composable
+private fun PortraitArrowPad(
+    fnActive: Boolean,
+    highContrast: Boolean,
+    pressedKeys: Set<KeyboardKey>,
+    modifier: Modifier = Modifier,
+    onPress: (KeyboardKey) -> Unit,
+    onRelease: (KeyboardKey) -> Unit,
+) {
+    val upKey = if (fnActive) KeyboardKey.PAGE_UP else KeyboardKey.ARROW_UP
+    val downKey = if (fnActive) KeyboardKey.PAGE_DOWN else KeyboardKey.ARROW_DOWN
+    val leftKey = if (fnActive) KeyboardKey.HOME else KeyboardKey.ARROW_LEFT
+    val rightKey = if (fnActive) KeyboardKey.END else KeyboardKey.ARROW_RIGHT
+    val cellH = 42.dp
+
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (highContrast) Color.Black else Color(0xFF101824))
+            .border(1.1.dp, if (highContrast) Color.White else KbCyanGlow, RoundedCornerShape(10.dp))
+            .padding(3.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().height(cellH),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            Spacer(Modifier.weight(1f))
+            ArrowCell(
+                direction = ArrowDirection.UP,
+                active = fnActive,
+                pressed = upKey in pressedKeys,
+                highContrast = highContrast,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                description = if (fnActive) "Page précédente" else "Haut",
+                onPress = { onPress(upKey) },
+                onRelease = { onRelease(upKey) },
+            )
+            Spacer(Modifier.weight(1f))
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().height(cellH),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            ArrowCell(
+                direction = ArrowDirection.LEFT,
+                active = fnActive,
+                pressed = leftKey in pressedKeys,
+                highContrast = highContrast,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                description = if (fnActive) "Début" else "Gauche",
+                onPress = { onPress(leftKey) },
+                onRelease = { onRelease(leftKey) },
+            )
+            ArrowCell(
+                direction = ArrowDirection.DOWN,
+                active = fnActive,
+                pressed = downKey in pressedKeys,
+                highContrast = highContrast,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                description = if (fnActive) "Page suivante" else "Bas",
+                onPress = { onPress(downKey) },
+                onRelease = { onRelease(downKey) },
+            )
+            ArrowCell(
+                direction = ArrowDirection.RIGHT,
+                active = fnActive,
+                pressed = rightKey in pressedKeys,
+                highContrast = highContrast,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                description = if (fnActive) "Fin" else "Droite",
+                onPress = { onPress(rightKey) },
+                onRelease = { onRelease(rightKey) },
+            )
+        }
+    }
+}
+
 @Composable
 internal fun MouseBarButton(
     label: String,
@@ -1117,9 +1298,20 @@ internal fun MouseBarButton(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(
+            modifier = Modifier.padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             MiniMouseIcon(pressed || highlight, leftFill = label.contains("LEFT") || label.contains("GAUCHE"), rightFill = label.contains("RIGHT") || label.contains("DROIT"))
-            Text(label, color = Color.White, fontSize = fontSize, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+            Text(
+                label,
+                color = Color.White,
+                fontSize = fontSize,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                softWrap = false,
+            )
         }
     }
 }

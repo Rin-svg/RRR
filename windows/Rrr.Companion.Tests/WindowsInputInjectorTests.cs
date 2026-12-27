@@ -259,6 +259,51 @@ public sealed class WindowsInputInjectorTests
     }
 
     [Fact]
+    public void UdpCumulativeMouseStatesInjectExactSuccessiveDeltasOnceWithoutJump()
+    {
+        List<WindowsInputInjector.INPUT> emitted = [];
+        using WindowsInputInjector injector = new(
+            (buffer, count) =>
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    emitted.Add(buffer[i]);
+                }
+            },
+            enableRfcommWorkerThread: false);
+
+        // Première trame : simple référence de cumul, aucun saut de curseur.
+        injector.Apply(new RrrMouseState(0, 100, 50, 0, 0), smoothLargeMoves: false);
+        Assert.Empty(emitted);
+
+        // Delta exact = nouveau cumul - ancien cumul, injecté une seule fois.
+        injector.Apply(new RrrMouseState(0, 112, 47, 0, 0), smoothLargeMoves: false);
+        Assert.Single(emitted);
+        Assert.Equal(12, emitted[0].Data.Mouse.X);
+        Assert.Equal(-3, emitted[0].Data.Mouse.Y);
+        Assert.Equal(0x0001u, emitted[0].Data.Mouse.Flags); // MOUSEEVENTF_MOVE
+        emitted.Clear();
+
+        injector.Apply(new RrrMouseState(0, 130, 40, 0, 0), smoothLargeMoves: false);
+        Assert.Single(emitted);
+        Assert.Equal(18, emitted[0].Data.Mouse.X);
+        Assert.Equal(-7, emitted[0].Data.Mouse.Y);
+        emitted.Clear();
+
+        // Trame de keepalive (même cumul renvoyé toutes les 50 ms) : aucun mouvement rejoué.
+        injector.Apply(new RrrMouseState(0, 130, 40, 0, 0), smoothLargeMoves: false);
+        Assert.Empty(emitted);
+
+        // Retour brutal du cumul à (0, 0) : resynchronisation sans saut.
+        injector.Apply(new RrrMouseState(0, 0, 0, 0, 0), smoothLargeMoves: false);
+        Assert.Empty(emitted);
+        injector.Apply(new RrrMouseState(0, -4, 6, 0, 0), smoothLargeMoves: false);
+        Assert.Single(emitted);
+        Assert.Equal(-4, emitted[0].Data.Mouse.X);
+        Assert.Equal(6, emitted[0].Data.Mouse.Y);
+    }
+
+    [Fact]
     public void RfcommClickFlushesPendingSmoothedMoveBeforeButtonEvent()
     {
         List<WindowsInputInjector.INPUT> emitted = [];

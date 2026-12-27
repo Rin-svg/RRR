@@ -201,6 +201,8 @@ fun TouchpadSurface(
                         val tapSlopPx = viewConfiguration.touchSlop
                         val moveScale = moveScalePxPerDp / density
                         val scrollStepPx = 14.dp.toPx()
+                        val tracker = TrackpadMouseDeltaTracker()
+                        val singleDelta = FloatArray(2)
 
                         awaitPointerEventScope {
                             while (true) {
@@ -210,13 +212,12 @@ fun TouchpadSurface(
                                 var rawTravel = 0f
                                 var accumScrollV = 0f
                                 var accumScrollH = 0f
-                                var activePointerId: PointerId? = null
-                                var hasLastSingle = false
                                 var lastSingleX = 0f
                                 var lastSingleY = 0f
                                 var hasLastCentroid = false
                                 var lastCentroidX = 0f
                                 var lastCentroidY = 0f
+                                tracker.reset()
 
                                 val firstEvent = awaitPointerEvent()
                                 val firstChanges = firstEvent.changes
@@ -231,8 +232,7 @@ fun TouchpadSurface(
                                     val px = c.position.x
                                     val py = c.position.y
                                     if (initialCount == 0) {
-                                        activePointerId = c.id
-                                        hasLastSingle = true
+                                        tracker.anchor(c.id)
                                         lastSingleX = px
                                         lastSingleY = py
                                         c.consume()
@@ -256,8 +256,9 @@ fun TouchpadSurface(
 
                                 maxPointers = initialCount
                                 if (initialCount >= 2) {
-                                    activePointerId = null
-                                    hasLastSingle = false
+                                    tracker.reset()
+                                    lastSingleX = sumInitX / initialCount
+                                    lastSingleY = sumInitY / initialCount
                                     hasLastCentroid = true
                                     lastCentroidX = sumInitX / initialCount
                                     lastCentroidY = sumInitY / initialCount
@@ -272,12 +273,14 @@ fun TouchpadSurface(
                                     var sumX = 0f
                                     var sumY = 0f
                                     var firstPressedIdx = -1
+                                    var singlePressedIdx = -1
                                     halos.clear()
 
                                     for (i in 0 until changes.size) {
                                         val c = changes[i]
                                         if (!c.pressed) continue
                                         if (firstPressedIdx < 0) firstPressedIdx = i
+                                        singlePressedIdx = i
                                         val px = c.position.x
                                         val py = c.position.y
                                         if (pressedCount < MAX_TRACKED_POINTERS) {
@@ -302,8 +305,7 @@ fun TouchpadSurface(
                                             pendingMove[0] = 0f
                                             pendingMove[1] = 0f
                                         }
-                                        activePointerId = null
-                                        hasLastSingle = false
+                                        tracker.reset()
                                         val cx = sumX / pressedCount
                                         val cy = sumY / pressedCount
                                         if (hasLastCentroid) {
@@ -333,26 +335,25 @@ fun TouchpadSurface(
                                         lastCentroidY = cy
                                     } else {
                                         hasLastCentroid = false
-                                        val p = changes[firstPressedIdx]
+                                        // Index du seul doigt encore posé (jamais forcément changes[0]).
+                                        val p = changes[singlePressedIdx]
                                         val px = p.position.x
                                         val py = p.position.y
-                                        // Suivi explicite d'un seul activePointerId : si le doigt actif change
-                                        // ou revient après un scroll à 2 doigts, on ré-ancre (delta = 0, aucun saut).
-                                        val deltaX: Float
-                                        val deltaY: Float
-                                        if (activePointerId != p.id || !hasLastSingle) {
-                                            activePointerId = p.id
-                                            hasLastSingle = true
-                                            lastSingleX = px
-                                            lastSingleY = py
-                                            deltaX = 0f
-                                            deltaY = 0f
-                                        } else {
-                                            deltaX = px - lastSingleX
-                                            deltaY = py - lastSingleY
-                                            lastSingleX = px
-                                            lastSingleY = py
-                                        }
+                                        // Delta exact = change.position - change.previousPosition pour ce même
+                                        // pointerId. Première frame de contact ou retour 2 doigts -> 1 doigt :
+                                        // le tracker renvoie false et delta = 0 (aucun saut).
+                                        val hasDelta = tracker.onSinglePointer(
+                                            pointerId = p.id,
+                                            x = px,
+                                            y = py,
+                                            previousX = p.previousPosition.x,
+                                            previousY = p.previousPosition.y,
+                                            out = singleDelta,
+                                        )
+                                        val deltaX = if (hasDelta) singleDelta[0] else 0f
+                                        val deltaY = if (hasDelta) singleDelta[1] else 0f
+                                        lastSingleX = px
+                                        lastSingleY = py
                                         rawTravel += hypot(deltaX, deltaY)
                                         if (!tapCancelled && rawTravel > tapSlopPx) tapCancelled = true
                                         if (!moveStarted && rawTravel > moveThresholdPx) moveStarted = true
@@ -393,6 +394,7 @@ fun TouchpadSurface(
                                     }
                                 }
                                 isDraggingMove = false
+                                tracker.reset()
                                 flushPendingMove()
                                 halos.clear()
 
