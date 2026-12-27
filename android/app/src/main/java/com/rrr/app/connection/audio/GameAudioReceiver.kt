@@ -20,14 +20,15 @@ import kotlin.math.roundToInt
  * précédées d'un en-tête de 4 octets : numéro de séquence uint32 little-endian).
  *
  * Tampon de gigue circulaire pré-alloué :
- * - pré-remplissage de la marge du tampon de gigue (80 ms) EN PLUS de ce que le tampon
+ * - pré-remplissage de la marge du tampon de gigue (60 ms) EN PLUS de ce que le tampon
  *   AudioTrack absorbe au démarrage, pour que le tampon de gigue reste dans sa bande cible,
- * - régulation douce de la cadence de lecture en PCM (0,99 / 1,0 / 1,01 par interpolation
- *   linéaire logicielle) selon le remplissage du tampon de gigue : plus lent sous 40 ms,
- *   nominal entre 40 et 80 ms, plus rapide au-dessus de 80 ms. Aucun time-stretch
- *   (PlaybackParams / Sonic) : la hauteur reste stable et aucun effet de radio n'apparaît,
+ * - lecture à vitesse fixe 1,0 : aucun rééchantillonnage, la hauteur du son ne change
+ *   jamais (pas de PlaybackParams / Sonic, pas d'interpolation),
+ * - dérive d'horloge corrigée par trame entière avec fondu enchaîné de 2,5 ms :
+ *   au-dessus de 80 ms, saute une trame (10 ms) ; sous 40 ms, répète la trame lue
+ *   (10 ms). Une seule correction par 250 ms au plus (cooldown de 25 trames),
  * - trame perdue isolée comblée par un fondu sortant de 2,5 ms,
- * - rattrapage par fondu enchaîné court de 2,5 ms en dernier recours au-delà de 160 ms,
+ * - gros rattrapage au-delà de 160 ms : saute des trames jusqu'à la cible de 60 ms,
  * - tampon vide : fondu sortant doux au lieu de zéros secs, reprise en fondu court.
  *
  * Tant que la réception est active, un WifiLock faible latence est détenu et le socket UDP
@@ -209,11 +210,9 @@ class GameAudioReceiver(
 
                 track.play()
                 while (running.get()) {
-                    val level = jitterBuffer.availableBytes()
                     val produced = jitterBuffer.readFrame(
                         dst = outBuf,
                         lastFrame = lastOut,
-                        speed = speedForBufferLevel(level),
                         crossfadeIn = inUnderrun,
                     )
                     if (produced >= FRAME_BYTES) {
@@ -256,7 +255,7 @@ class GameAudioReceiver(
             val text = "RRR_DIAG rx=${buffer.receivedPackets}" +
                 " lost=${buffer.lostOrOutOfOrderPackets()}" +
                 " under=${buffer.underrunCount}" +
-                " over=${buffer.catchUpCount}"
+                " over=${buffer.catchUpCount + buffer.skipCount}"
             val bytes = text.toByteArray(Charsets.US_ASCII)
             socket.send(DatagramPacket(bytes, bytes.size, destination, port))
         } catch (_: Exception) {
@@ -349,6 +348,9 @@ class GameAudioReceiver(
         private val maxBytes: Int,
         private val frameBytes: Int = FRAME_BYTES,
         private val fadeSamples: Int = FADE_SAMPLES,
+        private val highWaterBytes: Int = JITTER_HIGH_WATER_BYTES,
+        private val lowWaterBytes: Int = JITTER_LOW_WATER_BYTES,
+        private val correctionIntervalFrames: Int = MIN_CORRECTION_INTERVAL_FRAMES,
     ) {
         private val data = ByteArray(capacityBytes)
         private val fadeScratch = ByteArray(frameBytes)
@@ -359,11 +361,11 @@ class GameAudioReceiver(
         private var hasLastSeq = false
         private var lastSeq = 0
         private var lastPacketTimeMs = 0L
-        // Position fractionnaire (en échantillons) du prochain échantillon de sortie dans le
-        // tampon circulaire, relative à readPos : permet la régulation de cadence par
-        // interpolation linéaire, sans time-stretch.
-        private var resampleCursor = 0.0
-        private var inputScratch = ShortArray(FRAME_SAMPLES + 16)
+        // Délai minimal entre deux corrections de dérive (saut ou répétition de trame).
+        private var correctionCooldownFrames = 0
+        // Vrai quand la trame qui vient d'être lue a été remise en tête pour être répétée :
+        // la lecture suivante démarre alors en fondu depuis la fin de cette trame.
+        private var rewindCrossfade = false
 
         @Volatile
         var receivedPackets: Long = 0
@@ -383,6 +385,14 @@ class GameAudioReceiver(
 
         @Volatile
         var catchUpCount: Long = 0
+            private set
+
+        @Volatile
+        var skipCount: Long = 0
+            private set
+
+        @Volatile
+        var repeatCount: Long = 0
             private set
 
         fun availableBytes(): Int = synchronized(lock) { available }
@@ -446,74 +456,70 @@ class GameAudioReceiver(
         }
 
         /**
-         * Lit une trame de [dst].size octets. Retourne [dst].size si une trame complète a été
-         * produite, 0 si le tampon ne contient pas encore assez d'échantillons.
+         * Lit une trame entière de [dst].size octets, à vitesse fixe 1,0 (aucun
+         * rééchantillonnage : la hauteur du son ne change jamais). Retourne [dst].size si une
+         * trame complète a été produite, 0 sinon (rien n'est consommé dans ce cas).
          *
-         * [speed] règle la cadence de lecture (0,985 à 1,015) par interpolation linéaire des
-         * échantillons PCM : la vitesse s'ajuste sans time-stretch ni changement de hauteur
-         * audible. Si le tampon dépasse [maxBytes], saute des trames anciennes puis effectue
-         * un fondu enchaîné court depuis [lastFrame]. Si [crossfadeIn] est vrai, la trame
-         * reprend en fondu depuis [lastFrame] (reprise après un underrun).
+         * Dérive d'horloge : au-dessus de [highWaterBytes], saute une trame entière (10 ms) ;
+         * sous [lowWaterBytes], remet la trame lue en tête pour la répéter une fois. Chaque
+         * correction s'accompagne d'un fondu enchaîné court depuis [lastFrame], et deux
+         * corrections sont séparées par au moins [correctionIntervalFrames] trames lues.
+         * Si le tampon dépasse [maxBytes], saute des trames jusqu'à [targetBytes]. Si
+         * [crossfadeIn] est vrai, la trame reprend en fondu depuis [lastFrame].
          */
         fun readFrame(
             dst: ByteArray,
             lastFrame: ByteArray,
-            speed: Float = SPEED_NOMINAL,
             crossfadeIn: Boolean = false,
         ): Int = synchronized(lock) {
-            var crossfade = crossfadeIn
+            var crossfade = crossfadeIn || rewindCrossfade
+            rewindCrossfade = false
+            var canCorrect = correctionCooldownFrames <= 0
+            if (correctionCooldownFrames > 0) {
+                correctionCooldownFrames--
+            }
+
             if (available > maxBytes) {
                 val drop = ((available - targetBytes) and 1.inv()).coerceAtLeast(0)
                 if (drop > 0) {
                     val actualDrop = minOf(drop, available)
                     readPos = (readPos + actualDrop) % capacityBytes
                     available -= actualDrop
-                    resampleCursor = 0.0
                     catchUpCount++
                     crossfade = true
                 }
+            } else if (available > highWaterBytes && canCorrect && available >= frameBytes) {
+                // Dérive vers le haut : saute une trame entière (10 ms).
+                readPos = (readPos + frameBytes) % capacityBytes
+                available -= frameBytes
+                skipCount++
+                correctionCooldownFrames = correctionIntervalFrames
+                canCorrect = false
+                crossfade = true
             }
 
-            val outSamples = dst.size / 2
-            if (outSamples <= 0) return 0
-            val ratio = speed.coerceIn(SPEED_MIN, SPEED_MAX).toDouble()
-            val lastPosition = resampleCursor + (outSamples - 1) * ratio
-            val lastIndex = kotlin.math.floor(lastPosition).toInt()
-            val lastFraction = lastPosition - lastIndex
-            val neededInput = if (lastFraction > 1e-9) lastIndex + 2 else lastIndex + 1
-            if (available < neededInput * 2) {
-                return 0
-            }
+            if (dst.size <= 0 || available < dst.size) return 0
 
-            if (inputScratch.size < neededInput) {
-                inputScratch = ShortArray(neededInput + 32)
+            val first = minOf(dst.size, capacityBytes - readPos)
+            System.arraycopy(data, readPos, dst, 0, first)
+            val rest = dst.size - first
+            if (rest > 0) {
+                System.arraycopy(data, 0, dst, first, rest)
             }
-            for (i in 0 until neededInput) {
-                inputScratch[i] = readSample(data, (readPos + i * 2) % capacityBytes)
-            }
-
-            var cursor = resampleCursor
-            for (i in 0 until outSamples) {
-                val index = cursor.toInt()
-                val frac = cursor - index
-                val s0 = inputScratch[index].toFloat()
-                val s1 = inputScratch[index + 1].toFloat()
-                val value = (s0 + (s1 - s0) * frac)
-                    .roundToInt()
-                    .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
-                dst[i * 2] = (value and 0xff).toByte()
-                dst[i * 2 + 1] = ((value shr 8) and 0xff).toByte()
-                cursor += ratio
-            }
-
-            val consumedSamples = cursor.toInt()
-            val consumedBytes = consumedSamples * 2
-            resampleCursor = cursor - consumedSamples
-            readPos = (readPos + consumedBytes) % capacityBytes
-            available -= consumedBytes
+            readPos = (readPos + dst.size) % capacityBytes
+            available -= dst.size
 
             if (crossfade) {
                 crossfadeIn(dst, lastFrame)
+            }
+
+            // Dérive vers le bas : répète la trame qui vient d'être lue (fondu à la reprise).
+            if (!crossfade && dst.size == frameBytes && canCorrect && available < lowWaterBytes) {
+                readPos = ((readPos - frameBytes) % capacityBytes + capacityBytes) % capacityBytes
+                available += frameBytes
+                repeatCount++
+                correctionCooldownFrames = correctionIntervalFrames
+                rewindCrossfade = true
             }
             dst.size
         }
@@ -574,17 +580,13 @@ class GameAudioReceiver(
         const val FRAME_BYTES = FRAME_SAMPLES * 2 // 960 octets PCM 16 bits mono
         const val PACKET_HEADER_BYTES = 4
         const val PACKET_BYTES = PACKET_HEADER_BYTES + FRAME_BYTES // 964 octets
-        const val PREFILL_MARGIN_BYTES = FRAME_BYTES * 8 // 80 ms de marge, en plus du tampon AudioTrack
+        const val PREFILL_MARGIN_BYTES = FRAME_BYTES * 6 // 60 ms de marge, en plus du tampon AudioTrack
         const val JITTER_TARGET_BYTES = FRAME_BYTES * 6 // 60 ms : cible confortable
         const val JITTER_MAX_BYTES = FRAME_BYTES * 16 // 160 ms : au-delà, rattrapage doux en dernier recours
         const val JITTER_CAPACITY_BYTES = FRAME_BYTES * 64 // 640 ms
-        const val LOW_SPEED_THRESHOLD_BYTES = SAMPLE_RATE_HZ * 40 / 1000 * 2 // 40 ms = 3840 octets
-        const val HIGH_SPEED_THRESHOLD_BYTES = SAMPLE_RATE_HZ * 80 / 1000 * 2 // 80 ms = 7680 octets
-        const val SPEED_SLOW = 0.99f
-        const val SPEED_NOMINAL = 1.0f
-        const val SPEED_FAST = 1.01f
-        const val SPEED_MIN = 0.985f
-        const val SPEED_MAX = 1.015f
+        const val JITTER_LOW_WATER_BYTES = FRAME_BYTES * 4 // 40 ms : sous ce niveau, répète une trame
+        const val JITTER_HIGH_WATER_BYTES = FRAME_BYTES * 8 // 80 ms : au-dessus, saute une trame
+        const val MIN_CORRECTION_INTERVAL_FRAMES = 25 // au plus une correction par 250 ms
         const val TRACK_MIN_FRAMES = 4 // tampon AudioTrack >= 4 trames de 10 ms
         const val SOCKET_RECEIVE_BUFFER_BYTES = 256 * 1024
         const val FADE_SAMPLES = SAMPLE_RATE_HZ * 5 / 2000 // 120 échantillons = 2,5 ms
@@ -595,17 +597,6 @@ class GameAudioReceiver(
 
         internal val SUBSCRIBE_BYTES = "RRR_AUD1".toByteArray(Charsets.US_ASCII)
         internal val UNSUBSCRIBE_BYTES = "RRR_AUD0".toByteArray(Charsets.US_ASCII)
-
-        /**
-         * Cadence de lecture selon le remplissage du tampon de gigue :
-         * 0,99 sous 40 ms, 1,0 entre 40 et 80 ms, 1,01 au-dessus de 80 ms.
-         * Toujours bornée dans [SPEED_MIN, SPEED_MAX] ; appliquée par interpolation PCM.
-         */
-        internal fun speedForBufferLevel(availableBytes: Int): Float = when {
-            availableBytes < LOW_SPEED_THRESHOLD_BYTES -> SPEED_SLOW
-            availableBytes > HIGH_SPEED_THRESHOLD_BYTES -> SPEED_FAST
-            else -> SPEED_NOMINAL
-        }.coerceIn(SPEED_MIN, SPEED_MAX)
 
         internal fun setUrgentAudioPriority() {
             try {
