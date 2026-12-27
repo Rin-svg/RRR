@@ -1,5 +1,6 @@
 package com.rrr.app.connection.protocol
 
+import com.rrr.app.connection.ConnectionState
 import com.rrr.app.connection.Device
 import com.rrr.app.connection.KeyboardState
 import com.rrr.app.connection.Target
@@ -52,31 +53,36 @@ class RrrRfcommKeepaliveTest {
     }
 
     @Test
-    fun heldInputDrivesTheMetronomeAndSuppressesIdlePings() = runBlocking {
+    fun rfcommNeverReplaysHeldStatesAndSendsReleaseOnce() = runBlocking {
         val channel = KeepaliveChannel()
         val transport = transport(channel)
 
         try {
             transport.connect(Target("loopback RFCOMM", ""))
-            // Une entrée tenue : l'état périodique doit alimenter la liaison à sa place.
+            // Une entrée tenue : sur RFCOMM, un seul STATE (la transition) part ; le canal
+            // ne rejoue jamais l'appui toutes les 50 ms.
             transport.send(KeyboardState(0, listOf(0x04)))
             withTimeout(1_000) { channel.firstState.await() }
-
-            val pingsWhileHeld = channel.pingCount.get()
-            delay(600) // bien au-delà des 400 ms de keepalive
-            val statesWhileHeld = channel.stateCount.get()
-            val pingsAfterHold = channel.pingCount.get()
+            delay(600) // bien au-delà de stateIntervalMillis (25 ms) et du keepalive (400 ms)
 
             assertEquals(
-                "aucun PING inutile pendant que les états circulent",
-                pingsWhileHeld,
-                pingsAfterHold,
+                "aucun état tenu rejoué périodiquement sur RFCOMM",
+                1,
+                channel.stateCount.get(),
             )
             assertTrue(
-                "le métronome d'état doit tourner tant que l'appui est retenu " +
-                    "($statesWhileHeld états)",
-                statesWhileHeld >= 2,
+                "le keepalive PING entretient la liaison pendant l'appui",
+                channel.pingCount.get() >= 1,
             )
+
+            // Relâchement : un seul STATE neutre, puis plus aucun état tenu.
+            transport.send(KeyboardState(0, emptyList()))
+            withTimeout(1_000) {
+                while (channel.stateCount.get() < 2) delay(10)
+            }
+            delay(300)
+            assertEquals(2, channel.stateCount.get())
+            assertEquals(ConnectionState.Connected, transport.state.value)
 
             transport.disconnect()
         } finally {
