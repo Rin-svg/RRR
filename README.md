@@ -566,7 +566,7 @@ Cette section installe RRR à partir de la version officielle **[RRR v1.2.1](htt
 >
 > **Validation des assets publiés (27/12/2026)** : `app-debug.apk` de la release installé sur le Pixel 6a et `RRR-Compagnon-win-x64.zip` extrait dans `C:\RRR-Compagnon`. En USB (partage NCM), la manette arcade affiche `● CONNECTED` et `DISCONNECT` ; un appui sur `DISCONNECT` ramène à l'écran d'accueil. Le test Bluetooth RFCOMM de la v1.2.0 reste valable (même code de transport, même compagnon).
 >
-> **Paquet GitHub** : la même version est publiée dans la section Paquets du dépôt : `ghcr.io/rin-svg/rrr:1.2.1` (artefact OCI avec `app-debug.apk` et `RRR-Compagnon-win-x64.zip`).
+> **Paquet GitHub** : la même version est publiée dans la section Paquets du dépôt : `ghcr.io/rin-svg/rrr:1.2.1` (artefact OCI avec `app-debug.apk` et `RRR-Compagnon-win-x64.zip`). Le workflow `.github/workflows/publish-package.yml` republie le paquet `ghcr.io/rin-svg/rrr` (tags version et `latest`) à chaque release publiée, avec `GITHUB_TOKEN` ; il peut aussi être lancé à la main sur un tag existant.
 
 ### 🖥️ Compagnon Windows (PC)
 
