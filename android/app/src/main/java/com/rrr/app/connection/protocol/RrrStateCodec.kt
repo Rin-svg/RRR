@@ -40,7 +40,7 @@ object RrrStateCodec {
             Device.DESKTOP -> decodeDesktop(buffer)
             Device.KEYBOARD -> decodeKeyboard(buffer)
             Device.MOUSE -> decodeMouse(buffer)
-            Device.XBOX, Device.PS4, Device.PS5 -> decodeGamepad(buffer)
+            Device.XBOX, Device.PS4, Device.PS5, Device.ARCADE_XBOX, Device.ARCADE_PS4 -> decodeGamepad(buffer)
         }.also {
             require(!buffer.hasRemaining()) { "Trailing bytes in STATE payload" }
         }
@@ -200,7 +200,9 @@ object RrrStateCodec {
         )
     }
 
-    private val GAMEPAD_DEVICES = setOf(Device.XBOX, Device.PS4, Device.PS5)
+    private val GAMEPAD_DEVICES = setOf(
+        Device.XBOX, Device.PS4, Device.PS5, Device.ARCADE_XBOX, Device.ARCADE_PS4,
+    )
     private const val DESKTOP_KEYBOARD: Byte = 0x01
     private const val DESKTOP_MOUSE: Byte = 0x02
     private const val DESKTOP_UNICODE: Byte = 0x03

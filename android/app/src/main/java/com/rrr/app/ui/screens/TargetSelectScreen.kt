@@ -227,7 +227,7 @@ fun TargetSelectScreen(
             InfoBox("Le partage de connexion USB doit être actif sur le téléphone et sur le PC.")
             if (usbSubnets.isEmpty() && !loading) {
                 InfoBox(
-                    "Aucune interface rndis0/usb0 détectée : active le partage de connexion USB " +
+                    "Aucune interface rndis0/usb0/ncm0 détectée : active le partage de connexion USB " +
                         "dans les réglages du téléphone, puis relance une recherche.",
                 )
             }

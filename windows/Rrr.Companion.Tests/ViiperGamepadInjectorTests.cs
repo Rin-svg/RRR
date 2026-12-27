@@ -104,6 +104,19 @@ public sealed class ViiperGamepadInjectorTests
         Assert.Equal(expectedXInputY, BitConverter.ToInt16(encoded, 12));
     }
 
+    [Theory]
+    [InlineData(RrrDeviceType.ArcadeXbox, "xbox360", 20)]
+    [InlineData(RrrDeviceType.ArcadePs4, "dualshock4", 31)]
+    public void ArcadeStickUsesTheChosenCompatibleProfile(
+        RrrDeviceType requested,
+        string expectedViiperType,
+        int expectedPacketSize)
+    {
+        ViiperDeviceProfile profile = ViiperGamepadInjector.ResolveProfile(requested);
+        Assert.Equal(expectedViiperType, profile.ViiperType);
+        Assert.Equal(expectedPacketSize, profile.PacketSize);
+    }
+
     [Fact]
     public void EncodesDualShock4ProfileWithNativeTouchpadShareAndDpad()
     {

@@ -92,6 +92,8 @@ public sealed class RrrStateCodecTests
     [InlineData(RrrDeviceType.Xbox)]
     [InlineData(RrrDeviceType.Ps4)]
     [InlineData(RrrDeviceType.Ps5)]
+    [InlineData(RrrDeviceType.ArcadeXbox)]
+    [InlineData(RrrDeviceType.ArcadePs4)]
     public void DecodesNativeTouchpadMuteAndShareBitsForAllGamepadProfiles(RrrDeviceType deviceType)
     {
         ushort expectedButtons =

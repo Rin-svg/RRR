@@ -10,6 +10,16 @@ class AndroidPcDiscoveryTest {
     private val usbSubnet = AndroidLocalNetworks.Subnet(inet4("192.168.42.1"), 24)
 
     @Test
+    fun usbInterfaceNamesIncludeNcmUsedByPixelTethering() {
+        listOf("rndis0", "usb0", "ncm0", "ncm1", "rndis1").forEach { name ->
+            assertEquals(name, true, AndroidLocalNetworks.isUsbInterfaceName(name))
+        }
+        listOf("wlan0", "rmnet16", "ap_br_wlan2", "eth0").forEach { name ->
+            assertEquals(name, false, AndroidLocalNetworks.isUsbInterfaceName(name))
+        }
+    }
+
+    @Test
     fun usbAddressReplacesTheStaleWifiAddress() {
         val wifi = target("192.168.174.12")
         val usb = target("192.168.42.137")
