@@ -54,7 +54,9 @@ jobs:
             --dir dist \
             --clobber
           apk="$(ls dist/*.apk | head -n 1)"
-          mv "$apk" "dist/${TAG}.apk"
+          if [ "$apk" != "dist/${TAG}.apk" ]; then
+            mv "$apk" "dist/${TAG}.apk"
+          fi
           ls -l dist
           test -f "dist/${TAG}.apk"
           test -f dist/RRR-Compagnon-win-x64.zip
