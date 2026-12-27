@@ -513,7 +513,8 @@ Le retour du son du jeu (UDP 45802, bouton audio des manettes Xbox, PS4 et PS5) 
 - Dérive d'horloge corrigée par trame entière avec fondu enchaîné de 2,5 ms : au-dessus de 80 ms, saute une trame (10 ms) ; sous 40 ms, répète la trame lue (10 ms). Une seule correction par 250 ms au plus (`MIN_CORRECTION_INTERVAL_FRAMES = 25`).
 - Pré-remplissage = capacité réelle du tampon AudioTrack (`bufferSizeInFrames`) + marge de gigue de 60 ms.
 - `AdaptiveJitterBuffer.readFrame` retourne 0 quand une trame n'est pas complète (le fondu sortant est écrit à la place), et la reprise après une coupure se fait en fondu court.
-- Constantes : marge et cible 60 ms, seuils bas/haut 40/80 ms, gros rattrapage au-delà de 160 ms, capacité 640 ms.
+- Constantes : cible et pré-remplissage 60 ms (`JITTER_TARGET_BYTES`), seuils bas/haut 40/80 ms, gros rattrapage au-delà de 160 ms, capacité 640 ms.
+- Revue du 27/12/2026 : plus de curseur fractionnaire ; `readFrame` retourne un booléen ; un seul compteur de sauts (`catchUpCount`) ; le drapeau de fondu de répétition (`rewindCrossfade`) n'est effacé que quand une trame est réellement produite.
 
 **Tests** : `./gradlew :app:testDebugUnitTest` → **183/183** (dont `skipsOneWholeFrameWithCrossfadeAboveHighWatermark`, `repeatsOneFrameWithCrossfadeBelowLowWatermarkAndHonoursCooldown` et `readFrameReturnsZeroUntilFrameIsComplete`) ; `assembleDebug` OK (`RRR.apk`). Pas encore essayé sur le Pixel 6a (téléphone non branché au moment du correctif) : installer le nouvel APK et écouter le son du jeu.
 

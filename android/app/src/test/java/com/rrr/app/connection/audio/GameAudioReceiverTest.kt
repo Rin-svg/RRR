@@ -1,6 +1,7 @@
 package com.rrr.app.connection.audio
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -33,7 +34,6 @@ class GameAudioReceiverTest {
         assertEquals(480, GameAudioReceiver.FRAME_SAMPLES)
         assertEquals(960, GameAudioReceiver.FRAME_BYTES)
         assertEquals(964, GameAudioReceiver.PACKET_BYTES)
-        assertEquals(960 * 6, GameAudioReceiver.PREFILL_MARGIN_BYTES) // 60 ms de marge
         assertEquals(960 * 6, GameAudioReceiver.JITTER_TARGET_BYTES) // 60 ms
         assertEquals(960 * 16, GameAudioReceiver.JITTER_MAX_BYTES) // 160 ms
         assertEquals(960 * 64, GameAudioReceiver.JITTER_CAPACITY_BYTES) // 640 ms
@@ -72,15 +72,15 @@ class GameAudioReceiverTest {
         assertEquals(2L, buffer.lostOrOutOfOrderPackets()) // 1 perdu + 1 hors-ordre
         assertEquals(frame * 4, buffer.availableBytes())
 
-        assertEquals(frame, buffer.readFrame(out, last))
+        assertTrue(buffer.readFrame(out, last))
         assertEquals(0x11.toByte(), out[0])
         System.arraycopy(out, 0, last, 0, frame)
 
-        assertEquals(frame, buffer.readFrame(out, last))
+        assertTrue(buffer.readFrame(out, last))
         assertEquals(0x22.toByte(), out[0])
         System.arraycopy(out, 0, last, 0, frame)
 
-        assertEquals(frame, buffer.readFrame(out, last))
+        assertTrue(buffer.readFrame(out, last))
         // Départ continu depuis le dernier échantillon, décroissance douce puis silence.
         assertEquals(0x2222.toShort(), readShort(out, 0))
         val lastFadeSample = readShort(out, (GameAudioReceiver.FADE_SAMPLES - 1) * 2)
@@ -90,7 +90,7 @@ class GameAudioReceiverTest {
         assertEquals(0.toShort(), GameAudioReceiver.lastSampleOf(out))
         System.arraycopy(out, 0, last, 0, frame)
 
-        assertEquals(frame, buffer.readFrame(out, last))
+        assertTrue(buffer.readFrame(out, last))
         assertEquals(0x44.toByte(), out[0])
     }
 
@@ -109,7 +109,7 @@ class GameAudioReceiverTest {
         val out = ByteArray(frame)
         val last = constantFrame(2000)
 
-        assertEquals(frame, buffer.readFrame(out, last))
+        assertTrue(buffer.readFrame(out, last))
         assertEquals(1L, buffer.catchUpCount)
         // Rattrapage vers 70 ms : 13 trames sautées, lecture depuis la trame 14 (14000).
         val firstSample = readShort(out, 0).toInt()
@@ -120,7 +120,7 @@ class GameAudioReceiverTest {
         assertEquals(frame * 6, buffer.availableBytes())
 
         // La trame suivante reprend sans fondu.
-        assertEquals(frame, buffer.readFrame(out, last))
+        assertTrue(buffer.readFrame(out, last))
         assertEquals(15000.toShort(), readShort(out, 0))
     }
 
@@ -139,8 +139,8 @@ class GameAudioReceiverTest {
         val out = ByteArray(frame)
         val last = constantFrame(2000)
 
-        assertEquals(frame, buffer.readFrame(out, last))
-        assertEquals(1L, buffer.skipCount)
+        assertTrue(buffer.readFrame(out, last))
+        assertEquals(1L, buffer.catchUpCount)
         // Trame 2000 lue sans rééchantillonnage : 480 échantillons identiques.
         for (i in 0 until GameAudioReceiver.FRAME_SAMPLES) {
             assertEquals(2000.toShort(), readShort(out, i * 2))
@@ -150,8 +150,8 @@ class GameAudioReceiverTest {
 
         // 70 ms : pas de nouveau saut, la trame suivante (3000) est lue telle quelle.
         System.arraycopy(out, 0, last, 0, frame)
-        assertEquals(frame, buffer.readFrame(out, last))
-        assertEquals(1L, buffer.skipCount)
+        assertTrue(buffer.readFrame(out, last))
+        assertEquals(1L, buffer.catchUpCount)
         assertEquals(3000.toShort(), readShort(out, 0))
         assertEquals(3000.toShort(), readShort(out, frame - 2))
     }
@@ -171,7 +171,7 @@ class GameAudioReceiverTest {
         val out = ByteArray(frame)
         val last = ByteArray(frame)
 
-        assertEquals(frame, buffer.readFrame(out, last))
+        assertTrue(buffer.readFrame(out, last))
         // Après lecture il restait 20 ms : la trame lue est remise en tête pour être répétée.
         assertEquals(1L, buffer.repeatCount)
         assertEquals(frame * 3, buffer.availableBytes())
@@ -181,7 +181,7 @@ class GameAudioReceiverTest {
 
         // Deuxième lecture : même trame, fondu court depuis la fin de la trame précédente.
         System.arraycopy(out, 0, last, 0, frame)
-        assertEquals(frame, buffer.readFrame(out, last))
+        assertTrue(buffer.readFrame(out, last))
         assertEquals(1L, buffer.repeatCount)
         assertEquals(4000.toShort(), readShort(out, 0))
         assertEquals(4000.toShort(), readShort(out, GameAudioReceiver.FADE_SAMPLES * 2))
@@ -189,17 +189,17 @@ class GameAudioReceiverTest {
 
         // Cooldown : les lectures suivantes ne répètent plus, même si le niveau reste bas.
         System.arraycopy(out, 0, last, 0, frame)
-        assertEquals(frame, buffer.readFrame(out, last))
+        assertTrue(buffer.readFrame(out, last))
         assertEquals(1L, buffer.repeatCount)
         System.arraycopy(out, 0, last, 0, frame)
-        assertEquals(frame, buffer.readFrame(out, last))
+        assertTrue(buffer.readFrame(out, last))
         assertEquals(1L, buffer.repeatCount)
         assertEquals(0, buffer.availableBytes())
-        assertEquals(0, buffer.readFrame(out, last))
+        assertFalse(buffer.readFrame(out, last))
     }
 
     @Test
-    fun readFrameReturnsZeroUntilFrameIsComplete() {
+    fun readFrameReturnsFalseUntilFrameIsComplete() {
         val frame = GameAudioReceiver.FRAME_BYTES
         val buffer = GameAudioReceiver.AdaptiveJitterBuffer(
             capacityBytes = frame * 16,
@@ -212,18 +212,18 @@ class GameAudioReceiverTest {
         val last = ByteArray(frame)
         // 478 échantillons : moins d'une trame complète, rien n'est consommé.
         buffer.write(constantFrame(1000), frame - 4)
-        assertEquals(0, buffer.readFrame(out, last))
+        assertFalse(buffer.readFrame(out, last))
         assertEquals(frame - 4, buffer.availableBytes())
 
         buffer.write(constantFrame(1000), 4) // 2 échantillons -> 480
-        assertEquals(frame, buffer.readFrame(out, last))
+        assertTrue(buffer.readFrame(out, last))
         assertEquals(0, buffer.availableBytes())
 
         buffer.write(constantFrame(1000), frame - 2) // 479 < 480
-        assertEquals(0, buffer.readFrame(out, last))
+        assertFalse(buffer.readFrame(out, last))
         assertEquals(frame - 2, buffer.availableBytes())
         buffer.write(constantFrame(1000), 2) // 480
-        assertEquals(frame, buffer.readFrame(out, last))
+        assertTrue(buffer.readFrame(out, last))
         assertEquals(0, buffer.availableBytes())
     }
 
