@@ -532,7 +532,7 @@ Le retour du son du jeu (UDP 45802, bouton audio des manettes Xbox, PS4 et PS5) 
 - Reprise après un paquet perdu ou un trou (27/12/2026, v1.2.3) : la trame réelle lue après les trames de fondu sortant (ou après un gros trou) reprend en **fondu entrant court** depuis la dernière trame lue (`gapResumeFade`, `gapFramesBeforeFade`, `gapFadeFramesToSkip`). Avant ce correctif, le test JVM durci mesurait un saut sec de 4 702 entre deux échantillons voisins.
 - Compteurs de diagnostic plus parlants (v1.2.3) : `RRR_DIAG` ajoute `ms=` (temps écoulé depuis le premier paquet), `min=` / `max=` (niveau min/max du tampon de gigue, en ms) et `start=` (1 pendant les 5 premières secondes). Le compagnon affiche « temps : N s • tampon min/max : X/Y ms » et un marqueur « • démarrage » pendant cette phase. Les anciens champs restent inchangés.
 
-**Tests** : `./gradlew :app:testDebugUnitTest` → **192/192** (dont `skipsOneWholeFrameWithCrossfadeAboveHighWatermark`, `repeatsOneFrameWithCrossfadeBelowLowWatermarkAndHonoursCooldown` et `readFrameReturnsZeroUntilFrameIsComplete`) ; `dotnet test` → **114/114** ; `assembleDebug` OK (`RRR.apk`). Validé à l'oreille sur le Pixel 6a (v1.2.1 / v1.2.2).
+**Tests** : `./gradlew :app:testDebugUnitTest` → **226/226** (dont `skipsOneWholeFrameWithCrossfadeAboveHighWatermark`, `repeatsOneFrameWithCrossfadeBelowLowWatermarkAndHonoursCooldown` et `readFrameReturnsZeroUntilFrameIsComplete`) ; `dotnet test` → **118/118** ; `assembleDebug` OK (`RRR.apk`). Validé à l'oreille sur le Pixel 6a (v1.2.1 / v1.2.2).
 
 **Test JVM de gigue et de dérive (27/12/2026, sans téléphone)** : `GameAudioReceiverTest` simule 60 s de lecture (6000 trames de 10 ms) d'un sinus 440 Hz à travers le vrai `AdaptiveJitterBuffer` et un `AudioTrack` simulé de 4 trames, avec pré-remplissage réel (4 trames + cible de 60 ms). La gigue est une file FIFO (ordre conservé) : retard uniforme 0–20 ms + rafales de +25 ms toutes les 4 s ; la dérive fait varier la période d'envoi du PC (±0,5 % = ±30 trames sur 60 s). Résultats :
 
@@ -626,12 +626,12 @@ Cette section installe RRR à partir de la version officielle **[RRR v1.2.3](htt
 >
 > | Asset | Taille | Contenu |
 > |---|---:|---|
-> | [`APP-RRR-v1.2.3.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.3/APP-RRR-v1.2.3.apk) | 38 159 180 octets (≈ 36,4 Mio) | Application Android (debug) : manette arcade, correctif audio + fondu entrant après perte, diagnostics étendus |
-> | [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.3/RRR-Compagnon-win-x64.zip) | 128 267 923 octets (≈ 122,3 Mio) | Compagnon Windows portable (runtime .NET 10.0.15, VIIPER, VB-CABLE ; `LISEZ-MOI.txt` v1.2.3) avec compteurs temps / tampon min/max / démarrage |
+> | [`APP-RRR-v1.2.3.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.3/APP-RRR-v1.2.3.apk) | 39 020 788 octets (≈ 37,2 Mio) | Application Android (debug) : manette arcade, correctif audio + fondu entrant après perte, diagnostics étendus |
+> | [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.3/RRR-Compagnon-win-x64.zip) | 76 503 259 octets (≈ 73,0 Mio) | Compagnon Windows portable (runtime .NET 10.0.15, VIIPER, VB-CABLE ; `LISEZ-MOI.txt` v1.2.3) avec compteurs temps / tampon min/max / démarrage |
 >
-> **Empreintes SHA-256** : `APP-RRR-v1.2.3.apk` → `057d5067…40e2f6`, `RRR-Compagnon-win-x64.zip` → `99ea1bfb…bb71e0`.
+> **Empreintes SHA-256** : `APP-RRR-v1.2.3.apk` → `d9454cc5…405c21`, `RRR-Compagnon-win-x64.zip` → `e84146aa…a830ed`.
 >
-> **Validation (27/12/2026)** : `./gradlew :app:testDebugUnitTest` → **192/192** OK (dont pertes de paquets, réordonnancement, trou long, capacité AudioTrack 4/8 trames et test « hauteur fixe » bit à bit) ; `dotnet test` → **114/114** OK ; `assembleDebug` et build Release du compagnon OK. Nouveaux compteurs vus en direct sur le Pixel 6a (« temps : N s • tampon min/max : 0/220 ms • démarrage »).
+> **Validation (27/12/2026)** : `./gradlew :app:testDebugUnitTest` → **226/226** OK (dont pertes de paquets, réordonnancement, trou long, capacité AudioTrack 4/8 trames et test « hauteur fixe » bit à bit) ; `dotnet test` → **118/118** OK ; `assembleDebug` et build Release du compagnon OK. Nouveaux compteurs vus en direct sur le Pixel 6a (« temps : N s • tampon min/max : 0/220 ms • démarrage »).
 >
 > **Paquet GitHub** : la même version est publiée dans la section Paquets du dépôt : [paquet `rrr` — version 1.2.3](https://github.com/Rin-svg/RRR/pkgs/container/rrr?tag=1.2.3) (`ghcr.io/rin-svg/rrr:1.2.3`, artefact OCI avec `APP-RRR-v1.2.3.apk` et `RRR-Compagnon-win-x64.zip`). Pour télécharger les deux fichiers du paquet dans le dossier courant :
 >
