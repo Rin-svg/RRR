@@ -58,6 +58,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -99,12 +100,14 @@ private val KbRed = Color(0xFFFF7084)
 private val KbTextMain = Color(0xFFFFFFFF)
 private val KbTextDim = Color(0xFFC8D8E8)
 private val KbTextSecondary = Color(0xFF9EB4CC)
-private val KbKeyTop = Color(0xFF1D2836)
-private val KbKeyBorder = Color(0xFF4F667E)
-private val KbAccentTop = Color(0xFF1C3B52)
+private val KbKeyTop = Color(0xFF16212E)
+// Bordure cyan uniforme sur toutes les touches, comme sur la capture.
+private val KbKeyBorder = Color(0xFF3EC9E8)
+// Touches d'accent : même fond que les autres touches (visuel homogène de la capture).
+private val KbAccentTop = Color(0xFF16212E)
 private val KbPressedTop = Color(0xFF1A7095)
 
-private data class KeyCap(
+internal data class KeyCap(
     /** Légende / caractère principal (plan normal). */
     val label: String,
     /** Légende / caractère Shift (affiché en haut à droite). */
@@ -118,6 +121,11 @@ private data class KeyCap(
     val isWindowsLogo: Boolean = false,
     /** Vrai si la touche produit un caractère imprimable envoyé en Unicode (KEYEVENTF_UNICODE). */
     val printable: Boolean = false,
+    /**
+     * Bascule locale de vue («123 » ↔ « ABC ») : aucune touche HID n'est envoyée,
+     * c'est l'UI qui change de vue. Réservé au clavier portrait.
+     */
+    val viewToggle: Boolean = false,
 )
 
 /**
@@ -161,6 +169,8 @@ fun KeyboardControl(
     var altGrLatched by remember { mutableStateOf(false) }
     var altGrHeld by remember { mutableStateOf(false) }
     var altGrDownAt by remember { mutableStateOf(0L) }
+    /** Vue du clavier portrait : false = lettres (défaut), true = symboles «123 ». */
+    var symbolsMode by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -286,6 +296,10 @@ fun KeyboardControl(
         if (layout == KeyboardLayout.AZERTY) azertyFnRows() else qwertyFnRows()
     }
     val visibleRows = if (fnActive) fnRows else mainRows
+    // Portrait : deux vues seulement — lettres (défaut) et «123 » (symboles).
+    val portraitRows = remember(layout, symbolsMode) {
+        if (symbolsMode) portraitSymbolRows() else portraitLetterRows(layout)
+    }
 
     val cutout = WindowInsets.displayCutout.asPaddingValues()
     val padL = cutout.calculateLeftPadding(layoutDir).coerceAtLeast(8.dp)
@@ -301,23 +315,21 @@ fun KeyboardControl(
     ) {
         val isPortrait = maxHeight > maxWidth
         val compact = maxHeight < 340.dp
-        val baseFont = when {
-            isPortrait -> 13.5.sp
-            compact -> 15.sp
-            else -> 17.sp
-        }
+        // Gabarit Gboard : 4.dp entre touches, 6.dp entre rangées (portrait).
+        val keyGap = if (isPortrait) PORTRAIT_KEY_GAP_DP.dp else 4.dp
+        val rowGap = if (isPortrait) PORTRAIT_ROW_GAP_DP.dp else keyGap
+        val baseFont = if (compact) 15.sp else 17.sp
         val keyFont = if (largeFonts) (baseFont.value + 2.5f).sp else baseFont
-        val keyGap = if (isPortrait) 3.dp else 4.dp
+        // Portrait : lettres/chiffres/icônes à 18.sp (20.sp en police agrandie).
+        val portraitFont = if (largeFonts) 20.sp else 18.sp
         val barH = if (compact) 30.dp else 34.dp
         val btnRowH = when {
-            isPortrait -> 46.dp
+            // Boutons de souris : 40 dp de haut (reste confortable au pouce).
+            isPortrait -> 40.dp
             compact -> 29.dp
             else -> 33.dp
         }
         val crossWidth = if (compact) 104.dp else 122.dp
-        // En portrait : touches compactes de 38 à 44.dp max par rangée (ratio clavier réel),
-        // ce qui libère toute la hauteur restante pour la zone tactile.
-        val portraitRowH = (maxHeight * 0.052f).coerceIn(38.dp, 44.dp)
         val effectiveKbWeight = balance.keyboardWeight
         val effectivePadWeight = balance.padWeight
 
@@ -561,76 +573,113 @@ fun KeyboardControl(
                 }
             }
 
+            val renderKey: @Composable (KeyCap, Modifier, TextUnit) -> Unit =
+                { cap, keyMod, keyFontOverride ->
+                // Bascule locale 123 ↔ ABC : aucun envoi HID (voir cap.viewToggle).
+                val isViewToggle = cap.viewToggle
+                val isModifierKey = cap.key.isModifier || cap.key == KeyboardKey.FN
+                val isLatched = !isViewToggle && (
+                    (cap.key == KeyboardKey.FN && fnActive) ||
+                        (cap.key == KeyboardKey.CAPS_LOCK && capsLocked) ||
+                        ((cap.key == KeyboardKey.LEFT_SHIFT || cap.key == KeyboardKey.RIGHT_SHIFT) &&
+                            (isShiftHeld || oneShotShift)) ||
+                        (cap.key == KeyboardKey.RIGHT_ALT && isAltGrActive)
+                )
+
+                val primaryText = when {
+                    cap.isSpace -> cap.label
+                    cap.printable && cap.label.length == 1 && cap.label[0].isLetter() ->
+                        if (uppercaseLetters) cap.label.uppercase() else cap.label.lowercase()
+                    cap.printable && isAltGrActive && cap.altGrLabel != null -> cap.altGrLabel
+                    cap.printable && shiftPlane && cap.subLabel != null -> cap.subLabel
+                    else -> cap.label
+                }
+                val topRightText = if (cap.printable && !isLetterKey(cap)) {
+                    if (shiftPlane && cap.subLabel != null) cap.label else cap.subLabel
+                } else {
+                    null
+                }
+                val bottomRightText = if (cap.printable) cap.altGrLabel else null
+
+                val keyHighlightTint = if (isViewToggle) null else when {
+                    cap.key == KeyboardKey.FN && fnActive -> KbCyan
+                    cap.key == KeyboardKey.CAPS_LOCK && capsLocked -> KbAmber
+                    (cap.key == KeyboardKey.LEFT_SHIFT || cap.key == KeyboardKey.RIGHT_SHIFT) &&
+                        (isShiftHeld || oneShotShift) -> KbAmber
+                    cap.key == KeyboardKey.RIGHT_ALT && isAltGrActive -> KbCyan
+                    else -> null
+                }
+
+                MechanicalKey(
+                    primary = primaryText,
+                    // Portrait (gabarit Gboard) : un seul glyphe centré, jamais de légende
+                    // secondaire ni de « … ».
+                    shiftLegend = if (isPortrait) null else topRightText,
+                    altGrLegend = if (isPortrait) null else bottomRightText,
+                    isSpace = cap.isSpace,
+                    isWindowsLogo = cap.isWindowsLogo,
+                    pressed = !isViewToggle &&
+                        (isLatched || (!isModifierKey && cap.key in pressedKeys)),
+                    accent = cap.accent || isLatched,
+                    planeTint = keyHighlightTint,
+                    highContrast = highContrast,
+                    fontSize = keyFontOverride,
+                    dense = isPortrait,
+                    modifier = keyMod,
+                    description = when {
+                        isViewToggle -> if (cap.label == "123") "Panneau symboles" else "Panneau lettres"
+                        cap.isWindowsLogo -> "Touche Windows"
+                        cap.isSpace -> if (layout == KeyboardLayout.AZERTY) "Espace" else "Space"
+                        else -> primaryText
+                    },
+                    // La bascule de vue se fait au relâchement : la rangée change de contenu
+                    // sans interrompre le geste en cours.
+                    onPress = { if (!isViewToggle) keyDown(cap) },
+                    onRelease = { if (isViewToggle) symbolsMode = !symbolsMode else keyUp(cap) },
+                )
+            }
+
             val keyboardBlock: @Composable (Modifier) -> Unit = { kbMod ->
                 Column(
                     modifier = kbMod,
-                    verticalArrangement = Arrangement.spacedBy(keyGap),
+                    verticalArrangement = Arrangement.spacedBy(rowGap),
                 ) {
-                visibleRows.forEach { row ->
-                    Row(
-                        modifier = if (isPortrait) {
-                            Modifier.fillMaxWidth().height(portraitRowH)
-                        } else {
-                            Modifier.fillMaxWidth().weight(1f)
-                        },
-                        horizontalArrangement = Arrangement.spacedBy(keyGap),
-                    ) {
-                        row.forEach { cap ->
-                            val isModifierKey = cap.key.isModifier || cap.key == KeyboardKey.FN
-                            val isLatched =
-                                (cap.key == KeyboardKey.FN && fnActive) ||
-                                    (cap.key == KeyboardKey.CAPS_LOCK && capsLocked) ||
-                                    ((cap.key == KeyboardKey.LEFT_SHIFT || cap.key == KeyboardKey.RIGHT_SHIFT) &&
-                                        (isShiftHeld || oneShotShift)) ||
-                                    (cap.key == KeyboardKey.RIGHT_ALT && isAltGrActive)
-
-                            val primaryText = when {
-                                cap.isSpace -> cap.label
-                                cap.printable && cap.label.length == 1 && cap.label[0].isLetter() ->
-                                    if (uppercaseLetters) cap.label.uppercase() else cap.label.lowercase()
-                                cap.printable && isAltGrActive && cap.altGrLabel != null -> cap.altGrLabel
-                                cap.printable && shiftPlane && cap.subLabel != null -> cap.subLabel
-                                else -> cap.label
+                    if (isPortrait) {
+                        // Portrait (gabarit Gboard) : bord à bord, sans défilement
+                        // horizontal — 5 rangées de 46 dp empilées, touches réparties
+                        // par poids, la pulpe du pouce ne rate jamais la voisine.
+                        portraitRows.forEach { row ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(PORTRAIT_ROW_HEIGHT_DP.dp),
+                                horizontalArrangement = Arrangement.spacedBy(keyGap),
+                            ) {
+                                row.forEach { cap ->
+                                    renderKey(
+                                        cap,
+                                        Modifier.weight(cap.weight).fillMaxHeight(),
+                                        portraitFont,
+                                    )
+                                }
                             }
-                            val topRightText = if (cap.printable && !isLetterKey(cap)) {
-                                if (shiftPlane && cap.subLabel != null) cap.label else cap.subLabel
-                            } else {
-                                null
+                        }
+                    } else {
+                        visibleRows.forEach { row ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(keyGap),
+                            ) {
+                                row.forEach { cap ->
+                                    renderKey(
+                                        cap,
+                                        Modifier.weight(cap.weight).fillMaxHeight(),
+                                        keyFont,
+                                    )
+                                }
                             }
-                            val bottomRightText = if (cap.printable) cap.altGrLabel else null
-
-                            val keyHighlightTint = when {
-                                cap.key == KeyboardKey.FN && fnActive -> KbCyan
-                                cap.key == KeyboardKey.CAPS_LOCK && capsLocked -> KbAmber
-                                (cap.key == KeyboardKey.LEFT_SHIFT || cap.key == KeyboardKey.RIGHT_SHIFT) &&
-                                    (isShiftHeld || oneShotShift) -> KbAmber
-                                cap.key == KeyboardKey.RIGHT_ALT && isAltGrActive -> KbCyan
-                                else -> null
-                            }
-
-                            MechanicalKey(
-                                primary = primaryText,
-                                shiftLegend = topRightText,
-                                altGrLegend = bottomRightText,
-                                isSpace = cap.isSpace,
-                                isWindowsLogo = cap.isWindowsLogo,
-                                pressed = isLatched || (!isModifierKey && cap.key in pressedKeys),
-                                accent = cap.accent || isLatched,
-                                planeTint = keyHighlightTint,
-                                highContrast = highContrast,
-                                fontSize = keyFont,
-                                modifier = Modifier.weight(cap.weight).fillMaxHeight(),
-                                description = when {
-                                    cap.isWindowsLogo -> "Touche Windows"
-                                    cap.isSpace -> if (layout == KeyboardLayout.AZERTY) "Espace" else "Space"
-                                    else -> primaryText
-                                },
-                                onPress = { keyDown(cap) },
-                                onRelease = { keyUp(cap) },
-                            )
                         }
                     }
-                }
                 }
             }
 
@@ -675,21 +724,7 @@ fun KeyboardControl(
                                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp),
                             )
                         }
-                        if (isPortrait) {
-                            Box(
-                                modifier = Modifier.width(122.dp).fillMaxHeight(),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                PortraitArrowPad(
-                                    fnActive = fnActive,
-                                    highContrast = highContrast,
-                                    pressedKeys = pressedKeys,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    onPress = { rawKeyDown(it) },
-                                    onRelease = { rawKeyUp(it) },
-                                )
-                            }
-                        } else {
+                        if (!isPortrait) {
                             DirectionalCross(
                                 modifier = Modifier.width(crossWidth).fillMaxHeight(),
                                 fnActive = fnActive,
@@ -744,10 +779,20 @@ fun KeyboardControl(
             }
 
             if (isPortrait) {
-                // Portrait : le clavier compact garde sa hauteur naturelle (38..44.dp/rangée) ;
-                // toute la place restante est donnée à la zone tactile en haut.
+                // Gabarit Gboard : tout l'espace vertical restant va au pavé tactile
+                // (weight(1f)) ; le clavier est en bas, bloc continu à hauteur intrinsèque.
                 touchpadBlock(Modifier.fillMaxWidth().weight(1f))
-                keyboardBlock(Modifier.fillMaxWidth())
+                // Filet de séparation entre les boutons de souris et le clavier (capture).
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = PORTRAIT_BOARD_PADDING_DP.dp)
+                        .height(1.dp)
+                        .background(Color(0xFF2A3B4E)),
+                )
+                keyboardBlock(
+                    Modifier.fillMaxWidth().padding(horizontal = PORTRAIT_BOARD_PADDING_DP.dp),
+                )
             } else {
                 keyboardBlock(Modifier.fillMaxWidth().weight(effectiveKbWeight))
                 touchpadBlock(Modifier.fillMaxWidth().weight(effectivePadWeight))
@@ -823,6 +868,10 @@ private fun AccessToggle(
  * - coins arrondis 7.dp, contentPadding min 4.dp horizontal / 3.dp vertical,
  * - légende principale centrée, Shift en haut à droite, Alt Gr en bas à droite,
  * - vrai logo Windows vectoriel (4 carrés symétriques, espacement 1.5.dp).
+ *
+ * En portrait (`dense`, gabarit Gboard) : un seul glyphe centré à 18.sp pour les
+ * lettres/chiffres/icônes, 11.5–12.sp pour les modificateurs courts, `softWrap = false`
+ * et `overflow = Clip` — jamais de « … ».
  */
 @Composable
 private fun MechanicalKey(
@@ -836,6 +885,7 @@ private fun MechanicalKey(
     fontSize: TextUnit,
     isSpace: Boolean = false,
     isWindowsLogo: Boolean = false,
+    dense: Boolean = false,
     modifier: Modifier = Modifier,
     description: String,
     onPress: () -> Unit,
@@ -859,7 +909,7 @@ private fun MechanicalKey(
         highContrast -> Color.White
         pressed -> KbCyan
         planeTint != null -> planeTint
-        accent -> KbCyanGlow
+        // Touche d'accent : même bordure cyan que les autres (homogénéité de la capture).
         else -> KbKeyBorder
     }
 
@@ -889,14 +939,15 @@ private fun MechanicalKey(
                     scope.launch { scale.animateTo(1f, spring(dampingRatio = 0.5f, stiffness = 1100f)) }
                 }
             }
-            .padding(horizontal = 4.dp, vertical = 3.dp)
+            // Marge intérieure : le texte ne colle jamais au bord de la touche.
+            .padding(horizontal = if (dense) 3.dp else 4.dp, vertical = 3.dp)
             .semantics { contentDescription = description },
     ) {
         when {
             isWindowsLogo -> {
                 WindowsLogoIcon(
                     color = if (pressed || planeTint != null) KbCyan else KbTextMain,
-                    modifier = Modifier.size(14.dp).align(Alignment.Center),
+                    modifier = Modifier.size(if (dense) 15.dp else 14.dp).align(Alignment.Center),
                 )
             }
 
@@ -920,9 +971,13 @@ private fun MechanicalKey(
                 Text(
                     text = primary,
                     color = KbTextDim,
-                    fontSize = (fontSize.value * 0.62f).coerceAtLeast(9f).sp,
-                    fontWeight = FontWeight.SemiBold,
+                    // Portrait (gabarit Gboard) : « Espace » à 11.5.sp comme les
+                    // autres modificateurs courts.
+                    fontSize = if (dense) (fontSize.value - 6.5f).sp else (fontSize.value * 0.62f).coerceAtLeast(9f).sp,
+                    fontWeight = if (dense) FontWeight.Medium else FontWeight.SemiBold,
                     maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Clip,
                     modifier = Modifier.align(Alignment.Center),
                 )
             }
@@ -933,10 +988,12 @@ private fun MechanicalKey(
                     Text(
                         text = shiftLegend,
                         color = KbTextSecondary,
-                        fontSize = 8.5.sp,
-                        lineHeight = 9.sp,
+                        fontSize = if (dense) (fontSize.value * 0.52f).coerceIn(7f, 9.5f).sp else 8.5.sp,
+                        lineHeight = if (dense) (fontSize.value * 0.56f).coerceIn(7f, 10f).sp else 9.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Clip,
                         modifier = Modifier.align(Alignment.TopEnd).padding(end = 1.dp),
                     )
                 }
@@ -945,16 +1002,24 @@ private fun MechanicalKey(
                     Text(
                         text = altGrLegend,
                         color = KbCyan.copy(alpha = 0.88f),
-                        fontSize = 8.sp,
-                        lineHeight = 8.5.sp,
+                        fontSize = if (dense) (fontSize.value * 0.48f).coerceIn(6.5f, 9f).sp else 8.sp,
+                        lineHeight = if (dense) (fontSize.value * 0.52f).coerceIn(7f, 9.5f).sp else 8.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Clip,
                         modifier = Modifier.align(Alignment.BottomEnd).padding(end = 1.dp),
                     )
                 }
 
                 val hasSecondary = !shiftLegend.isNullOrEmpty() || !altGrLegend.isNullOrEmpty()
                 val mainFontSize = when {
+                    // Portrait (gabarit Gboard) : glyphe unique (lettre, chiffre, ponctuation
+                    // ou icône ⇧ ⌫ ↵ ▲ ◀ ▼ ▶) = fontSize (18.sp) ; modificateurs courts
+                    // = 12.sp (≤ 4 caractères) ou 11.5.sp (« Espace », « AltGr »).
+                    dense && primary.length == 1 -> fontSize
+                    dense && primary.length <= 4 -> (fontSize.value - 6f).sp
+                    dense -> (fontSize.value - 6.5f).sp
                     primary.length <= 1 -> fontSize
                     primary.length == 2 -> (fontSize.value * 0.82f).coerceAtLeast(10f).sp
                     primary.length <= 4 -> (fontSize.value * 0.64f).coerceAtLeast(9f).sp
@@ -966,13 +1031,18 @@ private fun MechanicalKey(
                     color = if (highContrast || pressed || planeTint != null || accent) Color.White else KbTextMain,
                     fontSize = mainFontSize,
                     lineHeight = mainFontSize,
-                    fontWeight = if (primary.length == 1 || pressed) FontWeight.Bold else FontWeight.SemiBold,
+                    fontWeight = when {
+                        dense -> FontWeight.Medium
+                        primary.length == 1 || pressed -> FontWeight.Bold
+                        else -> FontWeight.SemiBold
+                    },
                     textAlign = TextAlign.Center,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    softWrap = !dense,
+                    overflow = if (dense) TextOverflow.Clip else TextOverflow.Ellipsis,
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .padding(end = if (hasSecondary) 6.dp else 0.dp),
+                        .padding(end = if (hasSecondary) (if (dense) 2.dp else 6.dp) else 0.dp),
                 )
             }
         }
@@ -1069,6 +1139,8 @@ private fun ArrowCell(
     active: Boolean,
     pressed: Boolean,
     highContrast: Boolean,
+    solidTriangle: Boolean = false,
+    glyphSize: TextUnit = 17.sp,
     modifier: Modifier = Modifier,
     description: String,
     onPress: () -> Unit,
@@ -1120,37 +1192,90 @@ private fun ArrowCell(
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
+        if (solidTriangle) {
+            // Portrait : glyphe centré 17.sp, jamais étiré.
+            val glyphColor = when {
+                highContrast -> Color.White
+                pressed || active -> tint
+                else -> KbTextMain
+            }
+            Text(
+                text = when (direction) {
+                    ArrowDirection.UP -> "▲"
+                    ArrowDirection.DOWN -> "▼"
+                    ArrowDirection.LEFT -> "◀"
+                    ArrowDirection.RIGHT -> "▶"
+                },
+                color = glyphColor,
+                fontSize = glyphSize,
+                lineHeight = glyphSize,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip,
+                textAlign = TextAlign.Center,
+            )
+            return@Box
+        }
         Canvas(Modifier.fillMaxSize(0.55f)) {
             val w = size.width
             val h = size.height
-            val path = Path().apply {
-                when (direction) {
-                    ArrowDirection.UP -> {
-                        moveTo(w * 0.5f, 0f)
-                        lineTo(w, h * 0.78f)
-                        lineTo(w * 0.5f, h * 0.54f)
-                        lineTo(0f, h * 0.78f)
+            val path = if (solidTriangle) {
+                Path().apply {
+                    when (direction) {
+                        ArrowDirection.UP -> {
+                            moveTo(w * 0.5f, h * 0.06f)
+                            lineTo(w * 0.94f, h * 0.84f)
+                            lineTo(w * 0.06f, h * 0.84f)
+                        }
+                        ArrowDirection.DOWN -> {
+                            moveTo(w * 0.5f, h * 0.94f)
+                            lineTo(w * 0.06f, h * 0.16f)
+                            lineTo(w * 0.94f, h * 0.16f)
+                        }
+                        ArrowDirection.LEFT -> {
+                            moveTo(w * 0.06f, h * 0.5f)
+                            lineTo(w * 0.84f, h * 0.06f)
+                            lineTo(w * 0.84f, h * 0.94f)
+                        }
+                        ArrowDirection.RIGHT -> {
+                            moveTo(w * 0.94f, h * 0.5f)
+                            lineTo(w * 0.16f, h * 0.06f)
+                            lineTo(w * 0.16f, h * 0.94f)
+                        }
                     }
-                    ArrowDirection.DOWN -> {
-                        moveTo(w * 0.5f, h)
-                        lineTo(0f, h * 0.22f)
-                        lineTo(w * 0.5f, h * 0.46f)
-                        lineTo(w, h * 0.22f)
-                    }
-                    ArrowDirection.LEFT -> {
-                        moveTo(0f, h * 0.5f)
-                        lineTo(w * 0.78f, 0f)
-                        lineTo(w * 0.54f, h * 0.5f)
-                        lineTo(w * 0.78f, h)
-                    }
-                    ArrowDirection.RIGHT -> {
-                        moveTo(w, h * 0.5f)
-                        lineTo(w * 0.22f, h)
-                        lineTo(w * 0.46f, h * 0.5f)
-                        lineTo(w * 0.22f, 0f)
-                    }
+                    close()
                 }
-                close()
+            } else {
+                Path().apply {
+                    when (direction) {
+                        ArrowDirection.UP -> {
+                            moveTo(w * 0.5f, 0f)
+                            lineTo(w, h * 0.78f)
+                            lineTo(w * 0.5f, h * 0.54f)
+                            lineTo(0f, h * 0.78f)
+                        }
+                        ArrowDirection.DOWN -> {
+                            moveTo(w * 0.5f, h)
+                            lineTo(0f, h * 0.22f)
+                            lineTo(w * 0.5f, h * 0.46f)
+                            lineTo(w, h * 0.22f)
+                        }
+                        ArrowDirection.LEFT -> {
+                            moveTo(0f, h * 0.5f)
+                            lineTo(w * 0.78f, 0f)
+                            lineTo(w * 0.54f, h * 0.5f)
+                            lineTo(w * 0.78f, h)
+                        }
+                        ArrowDirection.RIGHT -> {
+                            moveTo(w, h * 0.5f)
+                            lineTo(w * 0.22f, h)
+                            lineTo(w * 0.46f, h * 0.5f)
+                            lineTo(w * 0.22f, 0f)
+                        }
+                    }
+                    close()
+                }
             }
             val col = when {
                 highContrast -> Color.White
@@ -1162,84 +1287,187 @@ private fun ArrowCell(
     }
 }
 
-/** Bloc flèches en T inversé (portrait) : Haut au-dessus, Gauche / Bas / Droite en dessous. */
-@Composable
-private fun PortraitArrowPad(
-    fnActive: Boolean,
-    highContrast: Boolean,
-    pressedKeys: Set<KeyboardKey>,
-    modifier: Modifier = Modifier,
-    onPress: (KeyboardKey) -> Unit,
-    onRelease: (KeyboardKey) -> Unit,
-) {
-    val upKey = if (fnActive) KeyboardKey.PAGE_UP else KeyboardKey.ARROW_UP
-    val downKey = if (fnActive) KeyboardKey.PAGE_DOWN else KeyboardKey.ARROW_DOWN
-    val leftKey = if (fnActive) KeyboardKey.HOME else KeyboardKey.ARROW_LEFT
-    val rightKey = if (fnActive) KeyboardKey.END else KeyboardKey.ARROW_RIGHT
-    val cellH = 42.dp
+// ─────────────────────────────────────────────────────────────────────────────
+// Clavier portrait — gabarit Gboard : bord à bord, sans défilement horizontal.
+// ─────────────────────────────────────────────────────────────────────────────
 
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (highContrast) Color.Black else Color(0xFF101824))
-            .border(1.1.dp, if (highContrast) Color.White else KbCyanGlow, RoundedCornerShape(10.dp))
-            .padding(3.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().height(cellH),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            Spacer(Modifier.weight(1f))
-            ArrowCell(
-                direction = ArrowDirection.UP,
-                active = fnActive,
-                pressed = upKey in pressedKeys,
-                highContrast = highContrast,
-                modifier = Modifier.weight(1f).fillMaxHeight(),
-                description = if (fnActive) "Page précédente" else "Haut",
-                onPress = { onPress(upKey) },
-                onRelease = { onRelease(upKey) },
-            )
-            Spacer(Modifier.weight(1f))
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth().height(cellH),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
-        ) {
-            ArrowCell(
-                direction = ArrowDirection.LEFT,
-                active = fnActive,
-                pressed = leftKey in pressedKeys,
-                highContrast = highContrast,
-                modifier = Modifier.weight(1f).fillMaxHeight(),
-                description = if (fnActive) "Début" else "Gauche",
-                onPress = { onPress(leftKey) },
-                onRelease = { onRelease(leftKey) },
-            )
-            ArrowCell(
-                direction = ArrowDirection.DOWN,
-                active = fnActive,
-                pressed = downKey in pressedKeys,
-                highContrast = highContrast,
-                modifier = Modifier.weight(1f).fillMaxHeight(),
-                description = if (fnActive) "Page suivante" else "Bas",
-                onPress = { onPress(downKey) },
-                onRelease = { onRelease(downKey) },
-            )
-            ArrowCell(
-                direction = ArrowDirection.RIGHT,
-                active = fnActive,
-                pressed = rightKey in pressedKeys,
-                highContrast = highContrast,
-                modifier = Modifier.weight(1f).fillMaxHeight(),
-                description = if (fnActive) "Fin" else "Droite",
-                onPress = { onPress(rightKey) },
-                onRelease = { onRelease(rightKey) },
-            )
-        }
+/** Hauteur d'une rangée du clavier portrait, en dp (gabarit Gboard : 46 dp sous le pouce). */
+internal const val PORTRAIT_ROW_HEIGHT_DP = 46f
+
+/** Écart horizontal entre deux touches portrait, en dp (gabarit Gboard). */
+internal const val PORTRAIT_KEY_GAP_DP = 4
+
+/** Écart vertical entre deux rangées portrait, en dp (gabarit Gboard). */
+internal const val PORTRAIT_ROW_GAP_DP = 6
+
+/** Padding latéral du bloc clavier portrait, en dp (appliqué de chaque côté). */
+internal const val PORTRAIT_BOARD_PADDING_DP = 3
+
+/**
+ * Vue « lettres » du clavier portrait (gabarit Gboard) — 5 rangées de 46 dp :
+ *  1. chiffres 1…0      : 10 touches à 1 unité,
+ *  2. lettres du haut   : 10 touches à 1 unité (QWERTY : q…p),
+ *  3. lettres du milieu : 10 touches à 1 unité (QWERTY : a…l + apostrophe),
+ *  4. ⇧ (1.35) + lettres (1f) + ▲ (1f, calée à droite) + ⌫ (1.45),
+ *  5. 123 (1.35) + Ctrl (1.15) + Espace (2.8) + ◀ ▼ ▶ (1f) + ↵ (1.45).
+ *
+ * Les keycodes HID sont exactement ceux des dispositions AZERTY / QWERTY existantes.
+ */
+internal fun portraitLetterRows(layout: KeyboardLayout): List<List<KeyCap>> {
+    val digitRow = listOf(
+        KeyCap("1", key = KeyboardKey.DIGIT_1, printable = true),
+        KeyCap("2", altGrLabel = "~", key = KeyboardKey.DIGIT_2, printable = true),
+        KeyCap("3", altGrLabel = "#", key = KeyboardKey.DIGIT_3, printable = true),
+        KeyCap("4", altGrLabel = "{", key = KeyboardKey.DIGIT_4, printable = true),
+        KeyCap("5", altGrLabel = "[", key = KeyboardKey.DIGIT_5, printable = true),
+        KeyCap("6", altGrLabel = "|", key = KeyboardKey.DIGIT_6, printable = true),
+        KeyCap("7", altGrLabel = "`", key = KeyboardKey.DIGIT_7, printable = true),
+        KeyCap("8", altGrLabel = "\\", key = KeyboardKey.DIGIT_8, printable = true),
+        KeyCap("9", altGrLabel = "^", key = KeyboardKey.DIGIT_9, printable = true),
+        KeyCap("0", altGrLabel = "@", key = KeyboardKey.DIGIT_0, printable = true),
+    )
+    val topRow = if (layout == KeyboardLayout.AZERTY) {
+        listOf(
+            KeyCap("a", key = KeyboardKey.Q, printable = true),
+            KeyCap("z", key = KeyboardKey.W, printable = true),
+            KeyCap("e", altGrLabel = "€", key = KeyboardKey.E, printable = true),
+            KeyCap("r", key = KeyboardKey.R, printable = true),
+            KeyCap("t", key = KeyboardKey.T, printable = true),
+            KeyCap("y", key = KeyboardKey.Y, printable = true),
+            KeyCap("u", key = KeyboardKey.U, printable = true),
+            KeyCap("i", key = KeyboardKey.I, printable = true),
+            KeyCap("o", key = KeyboardKey.O, printable = true),
+            KeyCap("p", key = KeyboardKey.P, printable = true),
+        )
+    } else {
+        listOf(
+            KeyCap("q", key = KeyboardKey.Q, printable = true),
+            KeyCap("w", key = KeyboardKey.W, printable = true),
+            KeyCap("e", altGrLabel = "€", key = KeyboardKey.E, printable = true),
+            KeyCap("r", key = KeyboardKey.R, printable = true),
+            KeyCap("t", key = KeyboardKey.T, printable = true),
+            KeyCap("y", key = KeyboardKey.Y, printable = true),
+            KeyCap("u", key = KeyboardKey.U, printable = true),
+            KeyCap("i", key = KeyboardKey.I, printable = true),
+            KeyCap("o", key = KeyboardKey.O, printable = true),
+            KeyCap("p", key = KeyboardKey.P, printable = true),
+        )
     }
+    val midRow = if (layout == KeyboardLayout.AZERTY) {
+        listOf(
+            KeyCap("q", key = KeyboardKey.A, printable = true),
+            KeyCap("s", key = KeyboardKey.S, printable = true),
+            KeyCap("d", key = KeyboardKey.D, printable = true),
+            KeyCap("f", key = KeyboardKey.F, printable = true),
+            KeyCap("g", key = KeyboardKey.G, printable = true),
+            KeyCap("h", key = KeyboardKey.H, printable = true),
+            KeyCap("j", key = KeyboardKey.J, printable = true),
+            KeyCap("k", key = KeyboardKey.K, printable = true),
+            KeyCap("l", key = KeyboardKey.L, printable = true),
+            KeyCap("m", key = KeyboardKey.SEMICOLON, printable = true),
+        )
+    } else {
+        listOf(
+            KeyCap("a", key = KeyboardKey.A, printable = true),
+            KeyCap("s", key = KeyboardKey.S, printable = true),
+            KeyCap("d", key = KeyboardKey.D, printable = true),
+            KeyCap("f", key = KeyboardKey.F, printable = true),
+            KeyCap("g", key = KeyboardKey.G, printable = true),
+            KeyCap("h", key = KeyboardKey.H, printable = true),
+            KeyCap("j", key = KeyboardKey.J, printable = true),
+            KeyCap("k", key = KeyboardKey.K, printable = true),
+            KeyCap("l", key = KeyboardKey.L, printable = true),
+            KeyCap("'", key = KeyboardKey.APOSTROPHE, printable = true),
+        )
+    }
+    val bottomLetters = if (layout == KeyboardLayout.AZERTY) {
+        listOf(
+            KeyCap("w", key = KeyboardKey.Z, printable = true),
+            KeyCap("x", key = KeyboardKey.X, printable = true),
+            KeyCap("c", key = KeyboardKey.C, printable = true),
+            KeyCap("v", key = KeyboardKey.V, printable = true),
+            KeyCap("b", key = KeyboardKey.B, printable = true),
+            KeyCap("n", key = KeyboardKey.N, printable = true),
+        )
+    } else {
+        listOf(
+            KeyCap("z", key = KeyboardKey.Z, printable = true),
+            KeyCap("x", key = KeyboardKey.X, printable = true),
+            KeyCap("c", key = KeyboardKey.C, printable = true),
+            KeyCap("v", key = KeyboardKey.V, printable = true),
+            KeyCap("b", key = KeyboardKey.B, printable = true),
+            KeyCap("n", key = KeyboardKey.N, printable = true),
+            KeyCap("m", key = KeyboardKey.M, printable = true),
+        )
+    }
+    return listOf(
+        digitRow,
+        topRow,
+        midRow,
+        listOf(
+            KeyCap("⇧", key = KeyboardKey.LEFT_SHIFT, weight = 1.35f, accent = true),
+        ) + bottomLetters + listOf(
+            KeyCap("▲", key = KeyboardKey.ARROW_UP, weight = 1f, accent = true),
+            KeyCap("⌫", key = KeyboardKey.BACKSPACE, weight = 1.45f, accent = true),
+        ),
+        listOf(
+            KeyCap("123", key = KeyboardKey.FN, weight = 1.35f, accent = true, viewToggle = true),
+            KeyCap("Ctrl", key = KeyboardKey.LEFT_CTRL, weight = 1.15f, accent = true),
+            KeyCap("Espace", key = KeyboardKey.SPACE, weight = 2.8f, isSpace = true),
+            KeyCap("◀", key = KeyboardKey.ARROW_LEFT, weight = 1f, accent = true),
+            KeyCap("▼", key = KeyboardKey.ARROW_DOWN, weight = 1f, accent = true),
+            KeyCap("▶", key = KeyboardKey.ARROW_RIGHT, weight = 1f, accent = true),
+            KeyCap("↵", key = KeyboardKey.ENTER, weight = 1.45f, accent = true),
+        ),
+    )
 }
+
+/**
+ * Vue «123 » du clavier portrait — même hauteur (46 dp) et même style que la vue
+ * lettres : les 8 modificateurs sur la 1re rangée, la ponctuation AZERTY (mêmes
+ * keycodes HID) sur les 3 rangées suivantes, et le bouton ABC (bas gauche) qui
+ * ramène à la vue lettres.
+ */
+internal fun portraitSymbolRows(): List<List<KeyCap>> = listOf(
+    listOf(
+        KeyCap("Tab", key = KeyboardKey.TAB, weight = 1.15f, accent = true),
+        KeyCap("Caps", key = KeyboardKey.CAPS_LOCK, weight = 1.2f, accent = true),
+        KeyCap("Win", key = KeyboardKey.LEFT_GUI, weight = 1.05f, accent = true, isWindowsLogo = true),
+        KeyCap("Alt", key = KeyboardKey.LEFT_ALT, weight = 1.05f, accent = true),
+        KeyCap("AltGr", key = KeyboardKey.RIGHT_ALT, weight = 1.35f, accent = true),
+        KeyCap("Fn", key = KeyboardKey.FN, weight = 0.95f, accent = true),
+        KeyCap("Esc", key = KeyboardKey.ESC, weight = 1f, accent = true),
+        KeyCap("Del", key = KeyboardKey.DELETE, weight = 1f, accent = true),
+    ),
+    listOf(
+        KeyCap("&", key = KeyboardKey.DIGIT_1, printable = true),
+        KeyCap("é", key = KeyboardKey.DIGIT_2, printable = true),
+        KeyCap("\"", key = KeyboardKey.DIGIT_3, printable = true),
+        KeyCap("'", key = KeyboardKey.DIGIT_4, printable = true),
+        KeyCap("(", key = KeyboardKey.DIGIT_5, printable = true),
+        KeyCap("-", key = KeyboardKey.DIGIT_6, printable = true),
+        KeyCap("è", key = KeyboardKey.DIGIT_7, printable = true),
+    ),
+    listOf(
+        KeyCap("_", key = KeyboardKey.DIGIT_8, printable = true),
+        KeyCap("ç", key = KeyboardKey.DIGIT_9, printable = true),
+        KeyCap("à", key = KeyboardKey.DIGIT_0, printable = true),
+        KeyCap(")", key = KeyboardKey.MINUS, printable = true),
+        KeyCap("=", key = KeyboardKey.EQUAL, printable = true),
+        KeyCap("^", key = KeyboardKey.LEFT_BRACKET, printable = true),
+        KeyCap("$", key = KeyboardKey.RIGHT_BRACKET, printable = true),
+    ),
+    listOf(
+        KeyCap("ABC", key = KeyboardKey.FN, weight = 1.3f, accent = true, viewToggle = true),
+        KeyCap("ù", key = KeyboardKey.APOSTROPHE, printable = true),
+        KeyCap("*", key = KeyboardKey.BACKSLASH, printable = true),
+        KeyCap(",", key = KeyboardKey.M, printable = true),
+        KeyCap(";", key = KeyboardKey.COMMA, printable = true),
+        KeyCap(":", key = KeyboardKey.PERIOD, printable = true),
+        KeyCap("!", key = KeyboardKey.SLASH, printable = true),
+        KeyCap("?", key = KeyboardKey.SLASH, printable = true),
+    ),
+)
 
 @Composable
 internal fun MouseBarButton(
@@ -1437,6 +1665,7 @@ private fun azertyMainRows(): List<List<KeyCap>> = listOf(
         KeyCap("p", "P", key = KeyboardKey.P, printable = true),
         KeyCap("^", "¨", key = KeyboardKey.LEFT_BRACKET, printable = true),
         KeyCap("$", "£", "¤", key = KeyboardKey.RIGHT_BRACKET, printable = true),
+        KeyCap("£", key = KeyboardKey.NON_US_BACKSLASH, printable = true),
     ),
     listOf(
         KeyCap("Verr Maj", key = KeyboardKey.CAPS_LOCK, weight = 1.6f, accent = true),
