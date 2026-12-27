@@ -566,7 +566,13 @@ Cette section installe RRR à partir de la version officielle **[RRR v1.2.1](htt
 >
 > **Validation des assets publiés (27/12/2026)** : `app-debug.apk` de la release installé sur le Pixel 6a et `RRR-Compagnon-win-x64.zip` extrait dans `C:\RRR-Compagnon`. En USB (partage NCM), la manette arcade affiche `● CONNECTED` et `DISCONNECT` ; un appui sur `DISCONNECT` ramène à l'écran d'accueil. Le test Bluetooth RFCOMM de la v1.2.0 reste valable (même code de transport, même compagnon).
 >
-> **Paquet GitHub** : la même version est publiée dans la section Paquets du dépôt : `ghcr.io/rin-svg/rrr:1.2.1` (artefact OCI avec `app-debug.apk` et `RRR-Compagnon-win-x64.zip`). Le workflow `.github/workflows/publish-package.yml` republie le paquet `ghcr.io/rin-svg/rrr` (tags version et `latest`) à chaque release publiée, avec `GITHUB_TOKEN` ; il peut aussi être lancé à la main sur un tag existant.
+> **Paquet GitHub** : la même version est publiée dans la section Paquets du dépôt : [paquet `rrr` — version 1.2.0](https://github.com/Rin-svg/RRR/pkgs/container/rrr?tag=1.2.0) (`ghcr.io/rin-svg/rrr:1.2.0`, artefact OCI avec `app-debug.apk` et `RRR-Compagnon-win-x64.zip`). Pour télécharger les deux fichiers du paquet dans le dossier courant :
+>
+> ```bash
+> oras pull ghcr.io/rin-svg/rrr:1.2.0
+> ```
+>
+> Le paquet est public : aucun jeton n'est nécessaire. La version en cours est aussi publiée sous `ghcr.io/rin-svg/rrr:1.2.1` et `ghcr.io/rin-svg/rrr:latest`. Le workflow `.github/workflows/publish-package.yml` republie le paquet `ghcr.io/rin-svg/rrr` (tag version et `latest`) à chaque release publiée, avec `GITHUB_TOKEN` ; il peut aussi être lancé à la main sur un tag existant.
 
 ### 🖥️ Compagnon Windows (PC)
 
