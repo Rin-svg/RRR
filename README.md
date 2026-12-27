@@ -588,14 +588,14 @@ flowchart LR
 
 Cette section installe RRR à partir de la version officielle **[RRR v1.2.1](https://github.com/Rin-svg/RRR/releases/tag/APP-RRR-v1.2.1)**.
 
-> **Assets de la version officielle RRR v1.2.1 (reconstruits le 27/12/2026)** : les deux fichiers reprennent RRR v1.2.0 et ajoutent sur la **manette arcade** la pastille d'état **CONNECTED / CONNECTING** dans le bandeau haut et le bouton **DISCONNECT** en bas à droite du panneau, comme sur les manettes Xbox et PlayStation.
+> **Assets de la version officielle RRR v1.2.1 (reconstruits le 27/12/2026)** : les deux fichiers reprennent RRR v1.2.0 et ajoutent sur la **manette arcade** la pastille d'état **CONNECTED / CONNECTING** dans le bandeau haut et le bouton **DISCONNECT** en bas à droite du panneau, comme sur les manettes Xbox et PlayStation. L'APK est reconstruit à partir de `main` (`56bb970`) : il inclut aussi le **correctif audio du jeu PC → téléphone** (plus de time-stretch, hauteur fixe, saut ou répétition d'une trame avec fondu aux seuils).
 >
 > | Asset | Taille | Contenu |
 > |---|---:|---|
-> | [`APP-RRR-v1.2.1.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.1/APP-RRR-v1.2.1.apk) | 38 102 502 octets (≈ 36,3 Mio) | Application Android (debug) avec manette arcade (pastille CONNECTED / CONNECTING, bouton DISCONNECT) |
+> | [`APP-RRR-v1.2.1.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.1/APP-RRR-v1.2.1.apk) | 38 157 480 octets (≈ 36,4 Mio) | Application Android (debug) avec manette arcade (pastille CONNECTED / CONNECTING, bouton DISCONNECT) et correctif audio du jeu PC → téléphone |
 > | [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.1/RRR-Compagnon-win-x64.zip) | 114 183 668 octets (≈ 108,9 Mio) | Compagnon Windows portable (runtime .NET 10.0.15, VIIPER, VB-CABLE ; `LISEZ-MOI.txt` mis à jour pour v1.2.1) |
 >
-> **Empreintes SHA-256** : `APP-RRR-v1.2.1.apk` → `27b5df70…ec0509e`, `RRR-Compagnon-win-x64.zip` → `fcbefdf7…054a2845`.
+> **Empreintes SHA-256** : `APP-RRR-v1.2.1.apk` → `4d388f27…108a872c1`, `RRR-Compagnon-win-x64.zip` → `fcbefdf7…054a2845`.
 >
 > **Validation des assets publiés (27/12/2026)** : `APP-RRR-v1.2.1.apk` de la release installé sur le Pixel 6a et `RRR-Compagnon-win-x64.zip` extrait dans `C:\RRR-Compagnon`. En USB (partage NCM), la manette arcade affiche `● CONNECTED` et `DISCONNECT` ; un appui sur `DISCONNECT` ramène à l'écran d'accueil. Le test Bluetooth RFCOMM de la v1.2.0 reste valable (même code de transport, même compagnon).
 >
