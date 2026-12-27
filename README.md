@@ -530,7 +530,18 @@ Le retour du son du jeu (UDP 45802, bouton audio des manettes Xbox, PS4 et PS5) 
 - Constantes : cible et pré-remplissage 60 ms (`JITTER_TARGET_BYTES`), seuils bas/haut 40/80 ms, gros rattrapage au-delà de 160 ms, capacité 640 ms.
 - Revue du 27/12/2026 : plus de curseur fractionnaire ; `readFrame` retourne un booléen ; un seul compteur de sauts (`catchUpCount`) ; le drapeau de fondu de répétition (`rewindCrossfade`) n'est effacé que quand une trame est réellement produite.
 
-**Tests** : `./gradlew :app:testDebugUnitTest` → **183/183** (dont `skipsOneWholeFrameWithCrossfadeAboveHighWatermark`, `repeatsOneFrameWithCrossfadeBelowLowWatermarkAndHonoursCooldown` et `readFrameReturnsZeroUntilFrameIsComplete`) ; `assembleDebug` OK (`RRR.apk`). Pas encore essayé sur le Pixel 6a (téléphone non branché au moment du correctif) : installer le nouvel APK et écouter le son du jeu.
+**Tests** : `./gradlew :app:testDebugUnitTest` → **187/187** (dont `skipsOneWholeFrameWithCrossfadeAboveHighWatermark`, `repeatsOneFrameWithCrossfadeBelowLowWatermarkAndHonoursCooldown` et `readFrameReturnsZeroUntilFrameIsComplete`) ; `assembleDebug` OK (`RRR.apk`). Pas encore essayé sur le Pixel 6a (téléphone non branché au moment du correctif) : installer le nouvel APK et écouter le son du jeu.
+
+**Test JVM de gigue et de dérive (27/12/2026, sans téléphone)** : `GameAudioReceiverTest` simule 60 s de lecture (6000 trames de 10 ms) d'un sinus 440 Hz à travers le vrai `AdaptiveJitterBuffer` et un `AudioTrack` simulé de 4 trames, avec pré-remplissage réel (4 trames + cible de 60 ms). La gigue est une file FIFO (ordre conservé) : retard uniforme 0–20 ms + rafales de +25 ms toutes les 4 s ; la dérive fait varier la période d'envoi du PC (±0,5 % = ±30 trames sur 60 s). Résultats :
+
+| Scénario | Sauts | Répétitions | Underruns | Perdus | Plus grand saut d'échantillon | RMS |
+|---|---|---|---|---|---|---|
+| Gigue seule (0–20 ms + rafales 25 ms) | 10 | 11 | 0 | 0 | 465 | 5656 |
+| PC rapide +0,5 % (gigue 0–10 ms) | 28 | 0 | 0 | 0 | 479 | 5656 |
+| PC lent −0,5 % (gigue 0–10 ms) | 1 | 30 | 0 | 0 | 461 | 5655 |
+| Gigue 0–15 ms + rafales 20 ms + PC +0,4 % | 24 | 1 | 0 | 0 | 479 | 5655 |
+
+Le signal reste continu : aucune trame de silence (aucune suite de zéros), aucun underrun, aucun paquet perdu, et le plus grand écart entre deux échantillons voisins reste sous 480 (pente normale du sinus à 8000 d'amplitude ; une coupure sèche dépasserait 10 000). Les corrections sont des trames entières avec fondu de 2,5 ms : la hauteur du son ne change pas. Le scénario « PC rapide » saute 28 trames (~0,47 % du temps) et le scénario « PC lent » en répète 30 (~0,5 %), comme prévu. Limite : c'est un modèle, pas une mesure Wi-Fi réelle.
 
 ---
 
