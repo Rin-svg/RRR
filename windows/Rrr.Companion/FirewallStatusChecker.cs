@@ -118,6 +118,7 @@ internal static class NetworkEnvironment
         return text.Contains("RNDIS", StringComparison.OrdinalIgnoreCase) ||
                text.Contains("USB", StringComparison.OrdinalIgnoreCase) ||
                text.Contains("Remote NDIS", StringComparison.OrdinalIgnoreCase) ||
+               text.Contains("NCM", StringComparison.OrdinalIgnoreCase) ||
                text.Contains("Tether", StringComparison.OrdinalIgnoreCase);
     }
 
