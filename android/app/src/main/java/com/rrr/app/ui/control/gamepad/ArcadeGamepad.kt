@@ -43,9 +43,12 @@ private object ArcadeLayout {
 
     val SelectPill = Rect(156f, 24f, 315f, 54f)
     val StartPill = Rect(331f, 24f, 504f, 54f)
+    val ConnectionPill = Rect(516f, 24f, 623f, 54f)
     val AudioPill = Rect(635f, 24f, 735f, 54f)
     val ProfilePill = Rect(747f, 24f, 873f, 54f)
     val StatusPill = Rect(888f, 24f, 982f, 54f)
+
+    val DisconnectPill = Rect(792f, 458f, 956f, 498f)
 
     const val ButtonRadius = 50f
 
@@ -77,6 +80,7 @@ fun buildArcadeHitZones(): List<HitZone> = buildList {
     add(HitZone.RectButton(GamepadButton.START, ArcadeLayout.StartPill))
     add(HitZone.ToggleGameAudioRect(ArcadeLayout.AudioPill))
     add(HitZone.ToggleProfile(ArcadeLayout.ProfilePill))
+    add(HitZone.Disconnect(ArcadeLayout.DisconnectPill))
     add(
         HitZone.Stick(
             isLeft = true,
@@ -111,6 +115,7 @@ fun DrawScope.drawArcadeGamepad(
         }
         drawArcadeButton(spec, pressed, textMeasurer, density)
     }
+    drawArcadeDisconnectButton(state, textMeasurer, density)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -187,6 +192,29 @@ private fun DrawScope.drawArcadeTopBar(
     // AUDIO (retour audio du PC, comme le bouton MUTE des manettes)
     drawArcadePill(ArcadeLayout.AudioPill, state.gameAudioActive, GamepadPalette.ArcadeTeal)
     drawSpeakerIcon(Offset(652f, 39f), if (state.gameAudioActive) GamepadPalette.ArcadeTeal else iconColor)
+    // État de la liaison au PC : CONNECTED / CONNECTING, comme sur les autres manettes
+    val statusColor = when {
+        state.isDemoMode -> GamepadPalette.StatusConnecting
+        state.txPulse -> Color.White
+        state.connected -> GamepadPalette.StatusConnected
+        else -> GamepadPalette.StatusConnecting
+    }
+    val statusText = when {
+        state.isDemoMode -> "APERÇU"
+        state.connected -> "CONNECTED"
+        else -> "CONNECTING"
+    }
+    drawArcadePill(ArcadeLayout.ConnectionPill, false, GamepadPalette.ArcadeTeal)
+    val connY = ArcadeLayout.ConnectionPill.center.y
+    drawCircle(statusColor.copy(alpha = if (state.txPulse) 0.55f else 0.35f), if (state.txPulse) 9f else 7f, Offset(533f, connY))
+    drawCircle(statusColor, 3.8f, Offset(533f, connY))
+    drawDesignText(
+        textMeasurer, density, statusText, Offset(545f, connY), 10.5f,
+        if (state.isDemoMode) GamepadPalette.StatusConnecting
+        else if (state.connected) GamepadPalette.StatusConnected else GamepadPalette.StatusConnecting,
+        weight = FontWeight.SemiBold, letterSpacingUnits = 0.2f, anchorStart = true,
+    )
+
     drawDesignText(
         textMeasurer, density, "AUDIO", Offset(667f, 39f), 12.5f,
         if (state.gameAudioActive) GamepadPalette.ArcadeTeal else textColor,
@@ -233,6 +261,62 @@ private fun DrawScope.drawProfileLabel(
         textMeasurer, density, "PS4", Offset(start.x + xboxWidth + sepWidth, start.y), size,
         if (profile == ArcadeProfile.PS4) active else dim,
         letterSpacingUnits = spacing, anchorStart = true,
+    )
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Bouton DISCONNECT (comme sur les manettes Xbox et PlayStation)
+// ─────────────────────────────────────────────────────────────────────────────
+
+private fun DrawScope.drawArcadeDisconnectButton(
+    state: GamepadVisualState,
+    textMeasurer: TextMeasurer,
+    density: Density,
+) {
+    val rect = ArcadeLayout.DisconnectPill
+    val radius = CornerRadius(rect.height / 2f)
+    val pressed = state.disconnectZonePressed
+    val accent = if (pressed) Color(0xFFFF8282) else GamepadPalette.DisconnectRed
+
+    if (pressed) {
+        drawGlowRoundRect(rect.topLeft, rect.size, rect.height / 2f, GamepadPalette.DisconnectRed, coreWidth = 1.6f, intensity = 1.15f)
+    }
+    drawRoundRect(
+        color = if (pressed) Color(0xFF441B20) else GamepadPalette.DisconnectBg,
+        topLeft = rect.topLeft,
+        size = rect.size,
+        cornerRadius = radius,
+    )
+    drawRoundRect(
+        color = if (pressed) GamepadPalette.DisconnectRed else GamepadPalette.DisconnectBorder,
+        topLeft = rect.topLeft,
+        size = rect.size,
+        cornerRadius = radius,
+        style = Stroke(1.4f),
+    )
+
+    val cy = rect.center.y
+    // Icône d'alimentation
+    val iconCenter = Offset(rect.left + 28f, cy)
+    drawArc(
+        color = accent,
+        startAngle = -55f,
+        sweepAngle = 290f,
+        useCenter = false,
+        topLeft = Offset(iconCenter.x - 6.5f, iconCenter.y - 5.5f),
+        size = Size(13f, 13f),
+        style = Stroke(width = 1.8f, cap = StrokeCap.Round),
+    )
+    drawLine(
+        color = accent,
+        start = Offset(iconCenter.x, iconCenter.y - 8.5f),
+        end = Offset(iconCenter.x, iconCenter.y - 0.5f),
+        strokeWidth = 1.8f,
+        cap = StrokeCap.Round,
+    )
+    drawDesignText(
+        textMeasurer, density, "DISCONNECT", Offset(rect.left + 42f, cy), 12.5f, accent,
+        weight = FontWeight.SemiBold, letterSpacingUnits = 0.4f, anchorStart = true,
     )
 }
 
