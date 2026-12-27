@@ -82,6 +82,7 @@ import com.rrr.app.emulation.GamepadEvent
 import com.rrr.app.emulation.Stick
 import com.rrr.app.ui.ArcadeProfile
 import com.rrr.app.ui.ControlSender
+import com.rrr.app.ui.control.gamepad.ArcadeRedirectTarget
 import com.rrr.app.ui.control.gamepad.CometTrail
 import com.rrr.app.ui.control.gamepad.ControlTransform
 import com.rrr.app.ui.control.gamepad.GamepadControlId
@@ -145,6 +146,7 @@ fun GamepadControl(
     rumbleStrength: Float = 0f,
     arcadeProfile: ArcadeProfile = ArcadeProfile.XBOX,
     onArcadeProfileChange: (ArcadeProfile) -> Unit = {},
+    onArcadeRedirect: (ArcadeRedirectTarget) -> Unit = {},
 ) {
     // La manette arcade est toujours émulée comme une manette Xbox 360 ou une DualShock 4.
     val emulator = remember(device, arcadeProfile) {
@@ -606,6 +608,7 @@ fun GamepadControl(
         onDisconnect = onDisconnect,
         onToggleGameAudio = ::toggleGameAudio,
         onArcadeProfileToggle = { onArcadeProfileChange(arcadeProfile.toggled()) },
+        onArcadeRedirect = onArcadeRedirect,
     )
 }
 
@@ -638,6 +641,7 @@ private fun GamepadSurface(
     onUpdateLayout: (GamepadLayoutConfig, persist: Boolean) -> Unit = { _, _ -> },
     onResetLayout: () -> Unit = {},
     onArcadeProfileToggle: () -> Unit = {},
+    onArcadeRedirect: (ArcadeRedirectTarget) -> Unit = {},
 ) {
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
@@ -684,6 +688,7 @@ private fun GamepadSurface(
     val latestUpdateLayout = rememberUpdatedState(onUpdateLayout)
     val latestSelectedControl = rememberUpdatedState(selectedControl)
     val latestProfileToggle = rememberUpdatedState(onArcadeProfileToggle)
+    val latestArcadeRedirect = rememberUpdatedState(onArcadeRedirect)
 
     val profileAccent = when (state.device) {
         Device.XBOX -> GamepadPalette.XboxTeal
@@ -716,7 +721,7 @@ private fun GamepadSurface(
             layout.clampToViewport(controlGeometries, viewport)
         }
         val hitZones = remember(baseHitZones, controlGeometries, clampedLayout) {
-            applyLayoutToHitZones(baseHitZones, controlGeometries, clampedLayout)
+            applyLayoutToHitZones(baseHitZones, controlGeometries, clampedLayout, state.device)
         }
         val latestHitZones = rememberUpdatedState(hitZones)
         val latestLayout = rememberUpdatedState(clampedLayout)
@@ -732,7 +737,7 @@ private fun GamepadSurface(
                     cameraDistance = 14f * density.density
                 }
                 .pointerInput(state.device, viewport, editMode) {
-                    if (editMode && state.device != Device.ARCADE) {
+                    if (editMode) {
                         val editPointers = mutableMapOf<PointerId, Offset>()
                         val gesture = GamepadEditGestureState()
 
@@ -816,7 +821,7 @@ private fun GamepadSurface(
                                         zone == null -> Unit
                                         else -> {
                                             change.consume()
-                                            val group = if (state.device == Device.ARCADE) null else slideGroupOf(zone)
+                                            val group = slideGroupOf(zone, state.device)
                                             if (group != null) {
                                                 // ── Glissé multi-boutons cumulatif ──
                                                 val chord = SlideChordState(group, zone)
@@ -828,7 +833,7 @@ private fun GamepadSurface(
                                                     else -> null
                                                 }
                                                 when (group) {
-                                                    SlideGroup.FACE, SlideGroup.MENU -> {
+                                                    SlideGroup.FACE, SlideGroup.MENU, SlideGroup.ARCADE -> {
                                                         if (zoneButton != null) {
                                                             chord.beginButton(zoneButton)
                                                             val accent = buttonAccent(zoneButton, state.device, profileAccent)
@@ -850,7 +855,11 @@ private fun GamepadSurface(
                                                             val dirX = ((center.x - 500f) / 500f).coerceIn(-1f, 1f)
                                                             val dirY = ((center.y - 270f) / 270f).coerceIn(-1f, 1f)
                                                             latestImpact.value(dirX, dirY, 0.72f)
-                                                            latestButtonDown.value(zoneButton)
+                                                            if (group == SlideGroup.ARCADE && isArcadeTrigger(zoneButton)) {
+                                                                latestTrigger.value(zoneButton == GamepadButton.LT, 1f)
+                                                            } else {
+                                                                latestButtonDown.value(zoneButton)
+                                                            }
                                                         }
                                                     }
                                                     SlideGroup.SHOULDER_LEFT, SlideGroup.SHOULDER_RIGHT -> {
@@ -1009,6 +1018,11 @@ private fun GamepadSurface(
                                                         latestProfileToggle.value()
                                                         active[change.id] = ActiveTouch.AudioToggle
                                                     }
+                                                    is HitZone.RedirectArcade -> {
+                                                        haptics.buttonPress()
+                                                        latestArcadeRedirect.value(zone.target)
+                                                        active[change.id] = ActiveTouch.AudioToggle
+                                                    }
                                                     else -> Unit
                                                 }
                                             }
@@ -1035,6 +1049,7 @@ private fun GamepadSurface(
                                                     SlideGroup.FACE -> 40f
                                                     SlideGroup.MENU -> 26f
                                                     SlideGroup.SHOULDER_LEFT, SlideGroup.SHOULDER_RIGHT -> 30f
+                                                    SlideGroup.ARCADE -> 40f
                                                     SlideGroup.DPAD ->
                                                         (chord.claimed as HitZone.Dpad).outerRadius * 0.28f
                                                 }
@@ -1054,9 +1069,12 @@ private fun GamepadSurface(
                                                 var m = added
                                                 while (m != 0) {
                                                     val bit = m and -m
-                                                    latestButtonDown.value(
-                                                        GamepadButton.entries[Integer.numberOfTrailingZeros(bit)],
-                                                    )
+                                                    val btn = GamepadButton.entries[Integer.numberOfTrailingZeros(bit)]
+                                                    if (state.device == Device.ARCADE && isArcadeTrigger(btn)) {
+                                                        latestTrigger.value(btn == GamepadButton.LT, 1f)
+                                                    } else {
+                                                        latestButtonDown.value(btn)
+                                                    }
                                                     m = m xor bit
                                                 }
                                             }
@@ -1065,9 +1083,12 @@ private fun GamepadSurface(
                                                 var m = removed
                                                 while (m != 0) {
                                                     val bit = m and -m
-                                                    latestButtonUp.value(
-                                                        GamepadButton.entries[Integer.numberOfTrailingZeros(bit)],
-                                                    )
+                                                    val btn = GamepadButton.entries[Integer.numberOfTrailingZeros(bit)]
+                                                    if (state.device == Device.ARCADE && isArcadeTrigger(btn)) {
+                                                        latestTrigger.value(btn == GamepadButton.LT, 0f)
+                                                    } else {
+                                                        latestButtonUp.value(btn)
+                                                    }
                                                     m = m xor bit
                                                 }
                                                 haptics.buttonRelease()
@@ -1140,9 +1161,12 @@ private fun GamepadSurface(
                                             var any = false
                                             while (m != 0) {
                                                 val bit = m and -m
-                                                latestButtonUp.value(
-                                                    GamepadButton.entries[Integer.numberOfTrailingZeros(bit)],
-                                                )
+                                                val btn = GamepadButton.entries[Integer.numberOfTrailingZeros(bit)]
+                                                if (state.device == Device.ARCADE && isArcadeTrigger(btn)) {
+                                                    latestTrigger.value(btn == GamepadButton.LT, 0f)
+                                                } else {
+                                                    latestButtonUp.value(btn)
+                                                }
                                                 m = m xor bit
                                                 any = true
                                             }
@@ -1189,11 +1213,11 @@ private fun GamepadSurface(
             }) {
                 when (state.device) {
                     Device.XBOX -> drawXboxGamepad(viewport, state, textMeasurer, density, clampedLayout, controlGeometries)
-                    Device.ARCADE -> drawArcadeGamepad(viewport, state, textMeasurer, density)
+                    Device.ARCADE -> drawArcadeGamepad(viewport, state, textMeasurer, density, clampedLayout, controlGeometries)
                     Device.PS5 -> drawPs5Gamepad(viewport, state, mode, textMeasurer, density, clampedLayout, controlGeometries)
                     else -> drawPs4Gamepad(viewport, state, mode, textMeasurer, density, clampedLayout, controlGeometries)
                 }
-                if (editMode && state.device != Device.ARCADE) {
+                if (editMode) {
                     val dashed = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
                     for (id in GamepadControlId.entries) {
                         val rect = transformedBoundsOf(id, controlGeometries, clampedLayout) ?: continue
@@ -1240,7 +1264,7 @@ private fun GamepadSurface(
         }
 
         // Le bouton « Personnaliser » est désormais intégré directement dans la barre d'état du bas.
-        if (editMode && state.device != Device.ARCADE) {
+        if (editMode) {
             // Barre d'édition dédiée : sélection, curseur taille 0.70x..1.50x, Reset visible, OK
             val selectedScale = selectedControl?.let { clampedLayout.transformOf(it).scale } ?: 1f
             val pillShape = RoundedCornerShape(16.dp)

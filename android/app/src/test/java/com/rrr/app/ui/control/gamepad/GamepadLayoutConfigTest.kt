@@ -99,7 +99,7 @@ class GamepadLayoutConfigTest {
         val baseZones = buildPlayStationHitZones(viewport, isPs5 = true)
         val geoms = buildControlGeometries(baseZones)
 
-        assertEquals(GamepadControlId.entries.toSet(), geoms.keys)
+        assertEquals(editableControlIdsFor(Device.PS5), geoms.keys)
         // Guide, Back, Start, Touchpad, Dock ne sont PAS éditables.
         assertNull(controlIdOf(baseZones.filterIsInstance<HitZone.Button>().first { it.button == GamepadButton.GUIDE }))
         assertNull(controlIdOf(baseZones.filterIsInstance<HitZone.Button>().first { it.button == GamepadButton.BACK }))
@@ -139,7 +139,7 @@ class GamepadLayoutConfigTest {
                 else -> buildPlayStationHitZones(viewport, isPs5 = false)
             }
             val visual = buildVisualControlGeometries(device, viewport)
-            assertEquals("$device: 10 contrôles éditables attendus", GamepadControlId.entries.toSet(), visual.keys)
+            assertEquals("$device: 10 contrôles éditables attendus", editableControlIdsFor(device), visual.keys)
 
             // R3 / RS : le cadre pointillé doit être parfaitement centré sur la HitZone réelle.
             val rsZone = baseZones.filterIsInstance<HitZone.RectButton>().first { it.button == GamepadButton.RS }

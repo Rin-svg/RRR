@@ -35,18 +35,41 @@ enum class SlideGroup {
 
     /** D-pad à glissement fluide. */
     DPAD,
+
+    /** 8 boutons du stick arcade (X, Y, RB, LB, A, B, RT, LT) : cumul jusqu'à la levée. */
+    ARCADE,
+}
+
+/** Les 8 boutons d'action du stick arcade (identiques aux boutons de la manette). */
+fun isArcadeSlideButton(button: GamepadButton): Boolean = when (button) {
+    GamepadButton.X, GamepadButton.Y, GamepadButton.A, GamepadButton.B,
+    GamepadButton.LB, GamepadButton.RB, GamepadButton.LT, GamepadButton.RT -> true
+    else -> false
+}
+
+fun slideBit(button: GamepadButton): Int = 1 shl button.ordinal
+
+/** Groupe slide-chord d'une zone pour la manette Arcade (les 8 boutons forment un seul groupe). */
+fun slideGroupOfArcade(zone: HitZone): SlideGroup? = when (zone) {
+    is HitZone.Button -> if (isArcadeSlideButton(zone.button)) SlideGroup.ARCADE else null
+    is HitZone.RectButton -> if (isArcadeSlideButton(zone.button)) SlideGroup.ARCADE else null
+    else -> null
 }
 
 /** Seuil de glissement : 85 % du rayon sur les boutons ronds. */
 const val SLIDE_THRESHOLD = 0.85f
 
-fun slideBit(button: GamepadButton): Int = 1 shl button.ordinal
-
 /** Groupe slide-chord d'une zone, ou null si la zone garde le chemin simple (Btn). */
-fun slideGroupOf(zone: HitZone): SlideGroup? = when (zone) {
-    is HitZone.Button -> when (zone.button) {
-        GamepadButton.A, GamepadButton.B, GamepadButton.X, GamepadButton.Y -> SlideGroup.FACE
-        GamepadButton.BACK, GamepadButton.START, GamepadButton.SHARE -> SlideGroup.MENU
+fun slideGroupOf(zone: HitZone, device: com.rrr.app.compatibility.Device? = null): SlideGroup? = when (zone) {
+    is HitZone.Button -> when {
+        device == com.rrr.app.compatibility.Device.ARCADE && isArcadeSlideButton(zone.button) ->
+            SlideGroup.ARCADE
+        zone.button == GamepadButton.A || zone.button == GamepadButton.B ||
+            zone.button == GamepadButton.X || zone.button == GamepadButton.Y -> SlideGroup.FACE
+        zone.button == GamepadButton.BACK || zone.button == GamepadButton.START ||
+            zone.button == GamepadButton.SHARE -> SlideGroup.MENU
+        // Boutons LB/RB/LT/RT en HitZone.Button n'existent que sur le stick arcade.
+        isArcadeSlideButton(zone.button) -> SlideGroup.ARCADE
         else -> null
     }
     is HitZone.RectButton -> when (zone.button) {
@@ -98,6 +121,7 @@ object SlideChord {
         is HitZone.ToggleGameAudio -> hypot(p.x - zone.center.x, p.y - zone.center.y) <= zone.radius
         is HitZone.ToggleGameAudioRect -> rectHits(zone.rect, p, 0f)
         is HitZone.ToggleProfile -> rectHits(zone.rect, p, 0f)
+        is HitZone.RedirectArcade -> rectHits(zone.rect, p, 0f)
     }
 
     private fun rectHits(rect: Rect, p: Offset, margin: Float): Boolean =
@@ -236,10 +260,14 @@ class SlideChordState(val group: SlideGroup, val claimed: HitZone) {
         triggerEntered = false
         triggerExited = false
         when (group) {
-            SlideGroup.FACE, SlideGroup.MENU -> {
+            SlideGroup.FACE, SlideGroup.MENU, SlideGroup.ARCADE -> {
                 var mask = heldMask
                 for (zone in zones) {
-                    if (slideGroupOf(zone) == group && SlideChord.insideSlide(zone, p)) {
+                    val zoneGroup = when (group) {
+                        SlideGroup.ARCADE -> slideGroupOfArcade(zone)
+                        else -> slideGroupOf(zone)
+                    }
+                    if (zoneGroup == group && SlideChord.insideSlide(zone, p)) {
                         val button = when (zone) {
                             is HitZone.Button -> zone.button
                             is HitZone.RectButton -> zone.button

@@ -23,10 +23,18 @@ enum class GamepadControlId {
     R1,
     R2,
     L3,
-    R3;
+    R3,
+    ARCADE_X,
+    ARCADE_Y,
+    ARCADE_RB,
+    ARCADE_LB,
+    ARCADE_A,
+    ARCADE_B,
+    ARCADE_RT,
+    ARCADE_LT;
 
     fun label(device: Device): String = when (this) {
-        LEFT_STICK -> "Stick G"
+        LEFT_STICK -> if (device == Device.ARCADE) "Levier" else "Stick G"
         RIGHT_STICK -> "Stick D"
         DPAD -> "D-pad"
         FACE_CLUSTER -> if (device == Device.XBOX) "ABXY" else "△○✕□"
@@ -36,8 +44,45 @@ enum class GamepadControlId {
         R2 -> if (device == Device.XBOX) "RT" else "R2"
         L3 -> "L3"
         R3 -> "R3"
+        ARCADE_X -> "X"
+        ARCADE_Y -> "Y"
+        ARCADE_RB -> "RB"
+        ARCADE_LB -> "LB"
+        ARCADE_A -> "A"
+        ARCADE_B -> "B"
+        ARCADE_RT -> "RT"
+        ARCADE_LT -> "LT"
     }
 }
+
+/** Éléments éditables d'un profil : 10 contrôles classiques, ou levier + 8 boutons arcade. */
+fun editableControlIdsFor(device: Device): Set<GamepadControlId> =
+    if (device == Device.ARCADE) {
+        setOf(
+            GamepadControlId.LEFT_STICK,
+            GamepadControlId.ARCADE_X,
+            GamepadControlId.ARCADE_Y,
+            GamepadControlId.ARCADE_RB,
+            GamepadControlId.ARCADE_LB,
+            GamepadControlId.ARCADE_A,
+            GamepadControlId.ARCADE_B,
+            GamepadControlId.ARCADE_RT,
+            GamepadControlId.ARCADE_LT,
+        )
+    } else {
+        setOf(
+            GamepadControlId.LEFT_STICK,
+            GamepadControlId.RIGHT_STICK,
+            GamepadControlId.DPAD,
+            GamepadControlId.FACE_CLUSTER,
+            GamepadControlId.L1,
+            GamepadControlId.L2,
+            GamepadControlId.R1,
+            GamepadControlId.R2,
+            GamepadControlId.L3,
+            GamepadControlId.R3,
+        )
+    }
 
 /** Transformation locale (décalage en unités design + échelle uniforme autour du pivot). */
 data class ControlTransform(
@@ -218,12 +263,26 @@ class SharedPrefsGamepadLayoutStore(
 }
 
 /** Identifiant éditable associé à une HitZone, ou null si la zone reste fixe. */
-fun controlIdOf(zone: HitZone): GamepadControlId? = when (zone) {
+fun controlIdOf(zone: HitZone, device: Device? = null): GamepadControlId? = when (zone) {
     is HitZone.Stick -> if (zone.isLeft) GamepadControlId.LEFT_STICK else GamepadControlId.RIGHT_STICK
     is HitZone.Dpad -> GamepadControlId.DPAD
-    is HitZone.Button -> when (zone.button) {
-        GamepadButton.A, GamepadButton.B, GamepadButton.X, GamepadButton.Y -> GamepadControlId.FACE_CLUSTER
-        else -> null
+    is HitZone.Button -> if (device == Device.ARCADE) {
+        when (zone.button) {
+            GamepadButton.X -> GamepadControlId.ARCADE_X
+            GamepadButton.Y -> GamepadControlId.ARCADE_Y
+            GamepadButton.RB -> GamepadControlId.ARCADE_RB
+            GamepadButton.LB -> GamepadControlId.ARCADE_LB
+            GamepadButton.A -> GamepadControlId.ARCADE_A
+            GamepadButton.B -> GamepadControlId.ARCADE_B
+            GamepadButton.RT -> GamepadControlId.ARCADE_RT
+            GamepadButton.LT -> GamepadControlId.ARCADE_LT
+            else -> null
+        }
+    } else {
+        when (zone.button) {
+            GamepadButton.A, GamepadButton.B, GamepadButton.X, GamepadButton.Y -> GamepadControlId.FACE_CLUSTER
+            else -> null
+        }
     }
     is HitZone.RectButton -> when (zone.button) {
         GamepadButton.LB -> GamepadControlId.L1
@@ -238,7 +297,8 @@ fun controlIdOf(zone: HitZone): GamepadControlId? = when (zone) {
     is HitZone.Disconnect,
     is HitZone.ToggleGameAudio,
     is HitZone.ToggleGameAudioRect,
-    is HitZone.ToggleProfile -> null
+    is HitZone.ToggleProfile,
+    is HitZone.RedirectArcade -> null
 }
 
 /**
@@ -259,7 +319,7 @@ fun buildVisualControlGeometries(
 
     val result = LinkedHashMap<GamepadControlId, GamepadControlGeometry>()
     when (device) {
-        Device.ARCADE -> return emptyMap()
+        Device.ARCADE -> return buildArcadeControlGeometries()
         Device.XBOX -> {
             result[GamepadControlId.L2] = geom(GamepadControlId.L2, Rect(36f - lw, 26f, 148f - lw, 126f))
             result[GamepadControlId.L1] = geom(GamepadControlId.L1, Rect(158f - lw, 26f, 266f - lw, 108f))
@@ -401,13 +461,19 @@ class GamepadEditGestureState {
     }
 }
 
-/** Calcule les pivots et emprises de base des 10 éléments éditables à partir des HitZones. */
-fun buildControlGeometries(baseZones: List<HitZone>): Map<GamepadControlId, GamepadControlGeometry> {
+/** Calcule les pivots et emprises de base des éléments éditables à partir des HitZones. */
+fun buildControlGeometries(
+    baseZones: List<HitZone>,
+    device: Device? = null,
+): Map<GamepadControlId, GamepadControlGeometry> {
+    if (device == Device.ARCADE) {
+        return buildArcadeControlGeometries()
+    }
     val result = LinkedHashMap<GamepadControlId, GamepadControlGeometry>()
     val faceButtons = mutableListOf<HitZone.Button>()
 
     for (zone in baseZones) {
-        val id = controlIdOf(zone) ?: continue
+        val id = controlIdOf(zone, device) ?: continue
         when (zone) {
             is HitZone.Stick -> {
                 val r = zone.radius
@@ -460,10 +526,11 @@ fun applyLayoutToHitZones(
     baseZones: List<HitZone>,
     geometries: Map<GamepadControlId, GamepadControlGeometry>,
     layout: GamepadLayoutConfig,
+    device: Device? = null,
 ): List<HitZone> {
     if (layout.transforms.isEmpty()) return baseZones
     return baseZones.map { zone ->
-        val id = controlIdOf(zone) ?: return@map zone
+        val id = controlIdOf(zone, device) ?: return@map zone
         val geom = geometries[id] ?: return@map zone
         val t = layout.transformOf(id)
         if (t.isIdentity) return@map zone
@@ -511,7 +578,7 @@ fun pickEditableControl(
 ): GamepadControlId? {
     var bestId: GamepadControlId? = null
     var bestArea = Float.MAX_VALUE
-    for (id in GamepadControlId.entries) {
+    for (id in geometries.keys) {
         val rect = transformedBoundsOf(id, geometries, layout) ?: continue
         if (point.x >= rect.left - padding && point.x <= rect.right + padding &&
             point.y >= rect.top - padding && point.y <= rect.bottom + padding
