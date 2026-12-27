@@ -70,6 +70,39 @@ class AndroidPcDiscoveryTest {
         assertEquals("192.168.42.137", found.getValue("pc-1").address)
     }
 
+    @Test
+    fun burstScheduleDefinesThreeSalvesAt0ms250ms650ms() {
+        assertEquals(3, AndroidPcDiscovery.DEFAULT_BURST_DELAYS_MILLIS.size)
+        assertEquals(listOf(0L, 250L, 650L), AndroidPcDiscovery.DEFAULT_BURST_DELAYS_MILLIS)
+    }
+
+    @Test
+    fun buildBroadcastAddressesIncludesGlobalBroadcast255() {
+        val declared = listOf(inet4("192.168.1.255"))
+        val local = listOf(inet4("10.0.0.255"))
+        val result = buildBroadcastAddresses(declared, local)
+
+        val globalBroadcast = InetAddress.getByName("255.255.255.255")
+        assertEquals(true, result.contains(globalBroadcast))
+        assertEquals(true, result.contains(inet4("192.168.1.255")))
+        assertEquals(true, result.contains(inet4("10.0.0.255")))
+    }
+
+    @Test
+    fun usbPriorityPreservedWhenWifiRespondsFirstDuringGracePeriod() {
+        val found = LinkedHashMap<String, Target>()
+        val wifiTarget = target("192.168.174.12", companionId = "pc-1")
+        val usbTarget = target("192.168.42.137", companionId = "pc-1")
+
+        // 1. Réponse Wi-Fi reçue en premier (ex: à t = 40 ms)
+        mergeDiscoveredTarget(found, wifiTarget, listOf(usbSubnet))
+        assertEquals("192.168.174.12", found.getValue("pc-1").address)
+
+        // 2. Réponse USB reçue pendant la période de grâce de 150 ms (ex: à t = 100 ms)
+        mergeDiscoveredTarget(found, usbTarget, listOf(usbSubnet))
+        assertEquals("192.168.42.137", found.getValue("pc-1").address)
+    }
+
     private fun target(address: String, companionId: String = "pc-1") = Target(
         name = "PC",
         address = address,

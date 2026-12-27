@@ -450,6 +450,20 @@ gantt
 
 ---
 
+### ✅ Récapitulatif des réalisations (27/12/2026)
+
+- **Modes de liaison** : Wi-Fi (UDP 45800), USB sans Internet (partage de connexion RNDIS/NCM, reconnaissance des sous-réseaux USB) et Bluetooth RFCOMM (conflation des trames, veille 2 s, reconnexion transparente, audio honnête), avec les mêmes profils côté compagnon.
+- **Compagnon Windows** : pastille **USB « Prêt »** dès que le serveur UDP écoute (« Actif » pendant une session USB), pastilles Wi-Fi / USB / Bluetooth à largeur et police adaptatives sans jamais de libellé coupé par « … », pare-feu détaillé par profil réseau, cache de transport invalidé sur changement réseau.
+- **Profils manettes natifs** : Xbox 360 (XInput), DualShock 4 et DualSense, plus la **manette arcade** (levier 8 directions + 8 boutons) avec redirection rapide **PS4 / PS5 / Clavier-Souris**.
+- **Prise en main** : glissé multi-boutons cumulatif (**slide-chord**) sur les manettes natives (bloc action, menu, épaules/triggers, D-pad 8 secteurs) **et sur les 8 boutons du stick arcade**, relâchement propre par `pointerId`.
+- **Personnalisation des touches** : bouton **Personnaliser** dans le dock, déplacement à 1 doigt, **pincement plein écran** pour zoomer de **0.70x à 1.50x**, cadres pointillés alignés au pixel près, **Reset** ; disponible sur Xbox, PS4, PS5 **et** manette arcade (levier + 8 boutons), sauvegarde isolée par profil (`SharedPreferences`).
+- **Clavier / souris Portrait & Paysage** : clavier portrait à touches compactes (38–44 dp par rangée, sans étirement), zone tactile agrandie, boutons souris et barre supérieure responsives sans texte coupé, **bloc flèches en T inversé** (Haut/Bas/Gauche/Droite) envoyant les keycodes HID flèches (et Page↑/Page↓/Début/Fin avec Fn), pavé tactile 1:1.
+- **Souris sans saut** : delta calculé uniquement depuis `change.position - change.previousPosition` du même `pointerId`, première frame de contact ignorée (delta 0), réinitialisation propre au passage 2 doigts (scroll) → 1 doigt ; cumuls 32 bits sans double addition ni inversion de signe sur toute la chaîne (`RrrStateCodec`, `RrrSessionTransport`, `RrrInputConflation`, `RrrStateCoalescer`, `RrrMouseSmoothing`, `WindowsInputInjector`).
+- **Audio bidirectionnel 48 kHz** : micro du téléphone vers le PC (UDP 45801) et retour audio du PC vers le téléphone (UDP 45802), avec **VB-CABLE embarqué** (installation et démarrage automatiques côté compagnon ; indisponible en Bluetooth affiché honnêtement).
+- **Tests** : `dotnet test` **118/118** (dont `UdpCumulativeMouseStatesInjectExactSuccessiveDeltasOnceWithoutJump`) ; `./gradlew :app:testDebugUnitTest` **208/208** (dont flèches HID, suivi souris 1:1 sans saut, redirection PS4/PS5/Clavier-Souris, personnalisation et slide-chord Arcade).
+
+---
+
 ## 🕹️ Manette arcade
 
 **Fonctionnement**

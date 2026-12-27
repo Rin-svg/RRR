@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.LinkAddress
 import android.net.LinkProperties
+import android.net.wifi.WifiManager
 import com.rrr.app.connection.protocol.RrrDiscoveryCodec
 import com.rrr.app.connection.protocol.RrrFrameCodec
 import com.rrr.app.connection.protocol.RrrMessageType
@@ -34,31 +35,56 @@ class AndroidPcDiscovery(
     override suspend fun findTargets(
         preferredSubnets: List<AndroidLocalNetworks.Subnet>,
     ): List<Target> = withContext(Dispatchers.IO) {
-        val manager = appContext.getSystemService(ConnectivityManager::class.java)
-            ?: throw IOException("Android network service is unavailable")
-        val networks = manager.allNetworks.mapNotNull { network ->
-            val broadcasts = manager.getLinkProperties(network)
-                ?.ipv4BroadcastAddresses()
-                .orEmpty()
-            broadcasts.takeIf { it.isNotEmpty() }?.let { network to it }
+        val wifiManager = appContext.getSystemService(WifiManager::class.java)
+            ?: (appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager)
+        val multicastLock = try {
+            wifiManager?.createMulticastLock("rrr:pc-discovery")?.apply {
+                setReferenceCounted(false)
+            }
+        } catch (_: Exception) {
+            null
         }
-        val request = RrrDiscoveryCodec.request()
-        val found = LinkedHashMap<String, Target>()
-        // Les réseaux déclarés par ConnectivityManager (Wi-Fi, cellulaire…)…
-        val declaredBroadcasts = networks.flatMap { (_, broadcasts) -> broadcasts }
-        // …ne couvrent jamais rndis0/usb0 : le partage de connexion n'expose pas d'objet Network.
-        // On balaie donc aussi les broadcasts IPv4 vus par le noyau, sinon l'adresse USB du PC
-        // n'est découverte que si le PC ne répond nulle part ailleurs (sinon l'IP Wi-Fi gagne).
-        val broadcasts = (declaredBroadcasts + localIpv4BroadcastAddresses()).distinct()
-        if (broadcasts.isEmpty() && networks.isEmpty()) {
-            throw IOException("No local IPv4 network is available for companion discovery")
-        }
-        if (broadcasts.isNotEmpty()) {
-            scanNetwork(broadcasts, request, preferredSubnets).forEach { target ->
-                mergeDiscoveredTarget(found, target, preferredSubnets)
+
+        try {
+            try {
+                multicastLock?.acquire()
+            } catch (_: Exception) {
+            }
+
+            val manager = appContext.getSystemService(ConnectivityManager::class.java)
+                ?: throw IOException("Android network service is unavailable")
+            val networks = manager.allNetworks.mapNotNull { network ->
+                val broadcasts = manager.getLinkProperties(network)
+                    ?.ipv4BroadcastAddresses()
+                    .orEmpty()
+                broadcasts.takeIf { it.isNotEmpty() }?.let { network to it }
+            }
+            val request = RrrDiscoveryCodec.request()
+            val found = LinkedHashMap<String, Target>()
+            // Les réseaux déclarés par ConnectivityManager (Wi-Fi, cellulaire…)…
+            val declaredBroadcasts = networks.flatMap { (_, broadcasts) -> broadcasts }
+            // …ne couvrent jamais rndis0/usb0 : le partage de connexion n'expose pas d'objet Network.
+            // On balaie donc aussi les broadcasts IPv4 vus par le noyau, sinon l'adresse USB du PC
+            // n'est découverte que si le PC ne répond nulle part ailleurs (sinon l'IP Wi-Fi gagne).
+            val localBroadcasts = localIpv4BroadcastAddresses()
+            if (declaredBroadcasts.isEmpty() && localBroadcasts.isEmpty() && networks.isEmpty()) {
+                throw IOException("No local IPv4 network is available for companion discovery")
+            }
+            val broadcasts = buildBroadcastAddresses(declaredBroadcasts, localBroadcasts)
+            if (broadcasts.isNotEmpty()) {
+                scanNetwork(broadcasts, request, preferredSubnets).forEach { target ->
+                    mergeDiscoveredTarget(found, target, preferredSubnets)
+                }
+            }
+            found.values.toList()
+        } finally {
+            try {
+                if (multicastLock?.isHeld == true) {
+                    multicastLock.release()
+                }
+            } catch (_: Exception) {
             }
         }
-        found.values.toList()
     }
 
     private fun localIpv4BroadcastAddresses(): List<InetAddress> =
@@ -71,37 +97,77 @@ class AndroidPcDiscovery(
             .distinct()
             .toList()
 
-    private fun scanNetwork(
+    internal fun scanNetwork(
         broadcasts: List<InetAddress>,
         request: ByteArray,
         preferredSubnets: List<AndroidLocalNetworks.Subnet>,
     ): List<Target> {
         val targets = LinkedHashMap<String, Target>()
+        val burstDelaysNanos = DEFAULT_BURST_DELAYS_MILLIS.map { it * NANOS_PER_MILLI }
+        val startNanos = System.nanoTime()
+        val totalDeadlineNanos = startNanos + scanWindowMillis * NANOS_PER_MILLI
+        var gracePeriodDeadlineNanos: Long? = null
+        var nextBurstIndex = 0
+
         DatagramSocket(null).use { socket ->
             socket.broadcast = true
             // Le socket est lié sur wildcard ci-dessous ; un second bind via
             // Network.bindSocket rendrait le bind wildcard impossible.
             socket.bind(InetSocketAddress(0))
-            broadcasts.forEach { address ->
-                try {
-                    socket.send(DatagramPacket(request, request.size, address, port))
-                } catch (_: IOException) {
-                    // Une interface secondaire peut refuser le broadcast sans bloquer les autres.
-                }
-            }
 
-            val deadline = System.nanoTime() + scanWindowMillis * NANOS_PER_MILLI
             val buffer = ByteArray(RrrFrameCodec.MAX_MESSAGE_SIZE + 1)
             while (true) {
-                val remainingNanos = deadline - System.nanoTime()
-                if (remainingNanos <= 0) break
-                socket.soTimeout = maxOf(1, ((remainingNanos + NANOS_PER_MILLI - 1) / NANOS_PER_MILLI).toInt())
+                val nowNanos = System.nanoTime()
+
+                // Envoie les salves prévues (t = 0ms, 250ms, 650ms) lorsque leur heure est venue
+                while (nextBurstIndex < burstDelaysNanos.size) {
+                    val scheduledTimeNanos = startNanos + burstDelaysNanos[nextBurstIndex]
+                    if (nowNanos >= scheduledTimeNanos) {
+                        broadcasts.forEach { address ->
+                            try {
+                                socket.send(DatagramPacket(request, request.size, address, port))
+                            } catch (_: IOException) {
+                                // Une interface secondaire peut refuser le broadcast sans bloquer les autres.
+                            }
+                        }
+                        nextBurstIndex++
+                    } else {
+                        break
+                    }
+                }
+
+                val currentNowNanos = System.nanoTime()
+
+                val graceNanos = gracePeriodDeadlineNanos
+                val deadlineNanos = if (graceNanos != null) {
+                    minOf(totalDeadlineNanos, graceNanos)
+                } else {
+                    totalDeadlineNanos
+                }
+
+                var nextEventNanos = deadlineNanos
+                if (nextBurstIndex < burstDelaysNanos.size) {
+                    val nextBurstNanos = startNanos + burstDelaysNanos[nextBurstIndex]
+                    nextEventNanos = minOf(nextEventNanos, nextBurstNanos)
+                }
+
+                val remainingNanos = nextEventNanos - currentNowNanos
+                if (remainingNanos <= 0) {
+                    if (currentNowNanos >= deadlineNanos) break
+                    continue
+                }
+
+                val timeoutMs = ((remainingNanos + NANOS_PER_MILLI - 1) / NANOS_PER_MILLI).toInt()
+                socket.soTimeout = maxOf(1, timeoutMs)
+
                 val packet = DatagramPacket(buffer, buffer.size)
                 try {
                     socket.receive(packet)
                 } catch (_: SocketTimeoutException) {
-                    break
+                    if (System.nanoTime() >= deadlineNanos) break
+                    continue
                 }
+
                 if (packet.length > RrrFrameCodec.MAX_MESSAGE_SIZE) continue
                 val response = try {
                     RrrDiscoveryCodec.decodeResponse(
@@ -123,6 +189,10 @@ class AndroidPcDiscovery(
                     ),
                     preferredSubnets,
                 )
+
+                if (targets.isNotEmpty() && gracePeriodDeadlineNanos == null) {
+                    gracePeriodDeadlineNanos = System.nanoTime() + GRACE_PERIOD_MILLIS * NANOS_PER_MILLI
+                }
             }
         }
         return targets.values.toList()
@@ -153,9 +223,24 @@ class AndroidPcDiscovery(
 
     companion object {
         const val DEFAULT_PORT = 45800
-        private const val DEFAULT_SCAN_WINDOW_MILLIS = 500L
+        private const val DEFAULT_SCAN_WINDOW_MILLIS = 1_500L
+        private const val GRACE_PERIOD_MILLIS = 150L
         private const val NANOS_PER_MILLI = 1_000_000L
+        internal val DEFAULT_BURST_DELAYS_MILLIS = listOf(0L, 250L, 650L)
     }
+}
+
+internal fun buildBroadcastAddresses(
+    declaredBroadcasts: List<InetAddress>,
+    localBroadcasts: List<InetAddress>,
+): List<InetAddress> {
+    val globalBroadcast = try {
+        InetAddress.getByName("255.255.255.255")
+    } catch (_: Exception) {
+        null
+    }
+    val all = declaredBroadcasts + localBroadcasts + listOfNotNull(globalBroadcast)
+    return all.distinct()
 }
 
 /**

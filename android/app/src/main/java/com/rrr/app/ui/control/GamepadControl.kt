@@ -16,13 +16,25 @@ import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -40,9 +52,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerId
@@ -50,9 +67,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rrr.app.compatibility.Device
@@ -64,20 +85,36 @@ import com.rrr.app.emulation.GamepadEvent
 import com.rrr.app.emulation.Stick
 import com.rrr.app.ui.ArcadeProfile
 import com.rrr.app.ui.ControlSender
+import com.rrr.app.ui.control.gamepad.ArcadeRedirectTarget
 import com.rrr.app.ui.control.gamepad.CometTrail
+import com.rrr.app.ui.control.gamepad.ControlTransform
+import com.rrr.app.ui.control.gamepad.GamepadControlId
+import com.rrr.app.ui.control.gamepad.GamepadEditGestureState
+import com.rrr.app.ui.control.gamepad.GamepadLayoutConfig
 import com.rrr.app.ui.control.gamepad.GamepadPalette
 import com.rrr.app.ui.control.gamepad.GamepadViewport
 import com.rrr.app.ui.control.gamepad.GamepadVisualState
 import com.rrr.app.ui.control.gamepad.HitZone
+import com.rrr.app.ui.control.gamepad.SharedPrefsGamepadLayoutStore
 import com.rrr.app.ui.control.gamepad.ShockwavePool
+import com.rrr.app.ui.control.gamepad.SlideChord
+import com.rrr.app.ui.control.gamepad.SlideChordState
+import com.rrr.app.ui.control.gamepad.SlideGroup
+import com.rrr.app.ui.control.gamepad.applyLayoutToHitZones
 import com.rrr.app.ui.control.gamepad.buildArcadeHitZones
 import com.rrr.app.ui.control.gamepad.buildPlayStationHitZones
+import com.rrr.app.ui.control.gamepad.buildVisualControlGeometries
 import com.rrr.app.ui.control.gamepad.buildXboxHitZones
 import com.rrr.app.ui.control.gamepad.drawArcadeGamepad
+import com.rrr.app.ui.control.gamepad.drawDesignText
 import com.rrr.app.ui.control.gamepad.drawPs4Gamepad
 import com.rrr.app.ui.control.gamepad.drawPs5Gamepad
 import com.rrr.app.ui.control.gamepad.drawXboxGamepad
 import com.rrr.app.ui.control.gamepad.rememberRrrHaptics
+import com.rrr.app.ui.control.gamepad.slideBit
+import com.rrr.app.ui.control.gamepad.slideGroupOf
+import com.rrr.app.ui.control.gamepad.transformedBoundsOf
+import com.rrr.app.ui.control.gamepad.triggerProgress
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -112,6 +149,7 @@ fun GamepadControl(
     rumbleStrength: Float = 0f,
     arcadeProfile: ArcadeProfile = ArcadeProfile.XBOX,
     onArcadeProfileChange: (ArcadeProfile) -> Unit = {},
+    onArcadeRedirect: (ArcadeRedirectTarget) -> Unit = {},
 ) {
     // La manette arcade est toujours émulée comme une manette Xbox 360 ou une DualShock 4.
     val emulator = remember(device, arcadeProfile) {
@@ -131,12 +169,18 @@ fun GamepadControl(
     var batteryPercent by remember { mutableIntStateOf(-1) }
     var isCharging by remember { mutableStateOf(false) }
     var keyboardPressed by remember { mutableStateOf(false) }
+    var customizePressed by remember { mutableStateOf(false) }
     var disconnectPressed by remember { mutableStateOf(false) }
     var micActive by remember { mutableStateOf(false) }
     var gameAudioActive by remember { mutableStateOf(false) }
     var guidePressedAtMs by remember(device) { mutableLongStateOf(0L) }
     // Croix virtuelle pilotée par le levier 8 directions du stick arcade.
     var arcadeDpadHeld by remember(device) { mutableStateOf(emptySet<GamepadButton>()) }
+
+    val layoutStore = remember(context) { SharedPrefsGamepadLayoutStore(context) }
+    var layoutConfig by remember(device) { mutableStateOf(layoutStore.load(device)) }
+    var editMode by remember(device) { mutableStateOf(false) }
+    var selectedControl by remember(device) { mutableStateOf<GamepadControlId?>(null) }
 
     // En Bluetooth, aucune route IP n'atteint le PC : les sockets UDP 45801/45802 ne sont
     // même pas créées, le clic se contente d'un message clair (voir GamepadAudioPolicy).
@@ -424,6 +468,7 @@ fun GamepadControl(
         isDemoMode = sender.isDemoMode,
         txPulse = txPulse,
         keyboardZonePressed = keyboardPressed,
+        customizeZonePressed = customizePressed,
         disconnectZonePressed = disconnectPressed,
         micActive = micActive,
         gameAudioActive = gameAudioActive,
@@ -437,8 +482,50 @@ fun GamepadControl(
         recoilDp = recoilOffset.value,
         chassisTiltX = tiltX.value,
         chassisTiltY = tiltY.value,
+        layout = layoutConfig,
+        editMode = editMode,
+        selectedControl = selectedControl,
         modifier = modifier,
         onImpact = { dx, dy, strength -> triggerRecoil(dx, dy, strength) },
+        onToggleEditMode = {
+            val next = !editMode
+            if (next) {
+                buttonCounts.clear()
+                heldButtons = emptySet()
+                pendingStickDirty[0] = false
+                pendingStickDirty[1] = false
+                pendingStick[0] = 0f
+                pendingStick[1] = 0f
+                pendingStick[2] = 0f
+                pendingStick[3] = 0f
+                leftStickActive = false
+                rightStickActive = false
+                leftStickDrag = Offset.Zero
+                rightStickDrag = Offset.Zero
+                leftTrigger = 0f
+                rightTrigger = 0f
+                keyboardPressed = false
+                customizePressed = false
+                disconnectPressed = false
+                sender.submit(emulator.releaseAll())
+            } else {
+                selectedControl = null
+                layoutStore.save(device, layoutConfig)
+            }
+            editMode = next
+        },
+        onSelectControl = { selectedControl = it },
+        onUpdateLayout = { updated, persist ->
+            layoutConfig = updated
+            if (persist) {
+                layoutStore.save(device, updated)
+            }
+        },
+        onResetLayout = {
+            layoutConfig = GamepadLayoutConfig.EMPTY
+            selectedControl = null
+            layoutStore.reset(device)
+        },
         onButtonDown = ::pressButton,
         onButtonUp = ::releaseButton,
         onStickChange = { isLeft, x, y, active ->
@@ -518,11 +605,13 @@ fun GamepadControl(
             }
         },
         onKeyboardPressedChange = { keyboardPressed = it },
+        onCustomizePressedChange = { customizePressed = it },
         onDisconnectPressedChange = { disconnectPressed = it },
         onOpenKeyboard = onOpenKeyboard,
         onDisconnect = onDisconnect,
         onToggleGameAudio = ::toggleGameAudio,
         onArcadeProfileToggle = { onArcadeProfileChange(arcadeProfile.toggled()) },
+        onArcadeRedirect = onArcadeRedirect,
     )
 }
 
@@ -534,6 +623,9 @@ private fun GamepadSurface(
     recoilDp: Offset = Offset.Zero,
     chassisTiltX: Float = 0f,
     chassisTiltY: Float = 0f,
+    layout: GamepadLayoutConfig = GamepadLayoutConfig.EMPTY,
+    editMode: Boolean = false,
+    selectedControl: GamepadControlId? = null,
     modifier: Modifier = Modifier,
     onImpact: (dirX: Float, dirY: Float, strength: Float) -> Unit = { _, _, _ -> },
     onButtonDown: (GamepadButton) -> Unit = {},
@@ -542,11 +634,17 @@ private fun GamepadSurface(
     onStickClick: (isLeft: Boolean) -> Unit = {},
     onTriggerChange: (isLeft: Boolean, value: Float) -> Unit = { _, _ -> },
     onKeyboardPressedChange: (Boolean) -> Unit = {},
+    onCustomizePressedChange: (Boolean) -> Unit = {},
     onDisconnectPressedChange: (Boolean) -> Unit = {},
     onOpenKeyboard: () -> Unit = {},
     onDisconnect: () -> Unit = {},
     onToggleGameAudio: () -> Unit = {},
+    onToggleEditMode: () -> Unit = {},
+    onSelectControl: (GamepadControlId?) -> Unit = {},
+    onUpdateLayout: (GamepadLayoutConfig, persist: Boolean) -> Unit = { _, _ -> },
+    onResetLayout: () -> Unit = {},
     onArcadeProfileToggle: () -> Unit = {},
+    onArcadeRedirect: (ArcadeRedirectTarget) -> Unit = {},
 ) {
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
@@ -562,14 +660,14 @@ private fun GamepadSurface(
     var fxFrameTick by remember { mutableLongStateOf(0L) }
     var fxActive by remember { mutableStateOf(false) }
 
-    // 60 fps frame driver — sleeps completely (0% CPU) when no shockwaves/comet/trigger pulse are active.
-    val triggerFullPull = state.leftTrigger >= 0.98f || state.rightTrigger >= 0.98f
-    LaunchedEffect(fxActive, triggerFullPull) {
-        while (fxActive || triggerFullPull) {
+    // 60 fps frame driver — sleeps completely (0% CPU) when no shockwaves/comet are active
+    // (L2/R2/LT/RT full-pull state is steady and never requires frame polling).
+    LaunchedEffect(fxActive) {
+        while (fxActive) {
             withFrameNanos {
                 val now = SystemClock.uptimeMillis()
                 fxFrameTick = now
-                if (!shockwaves.hasActive(now) && !touchpadComet.hasActive(now) && !triggerFullPull) {
+                if (!shockwaves.hasActive(now) && !touchpadComet.hasActive(now)) {
                     fxActive = false
                 }
             }
@@ -583,11 +681,26 @@ private fun GamepadSurface(
     val latestTrigger = rememberUpdatedState(onTriggerChange)
     val latestImpact = rememberUpdatedState(onImpact)
     val latestKbPressed = rememberUpdatedState(onKeyboardPressedChange)
+    val latestCustPressed = rememberUpdatedState(onCustomizePressedChange)
     val latestDiscPressed = rememberUpdatedState(onDisconnectPressedChange)
     val latestOpenKb = rememberUpdatedState(onOpenKeyboard)
     val latestDisconnect = rememberUpdatedState(onDisconnect)
     val latestToggleGameAudio = rememberUpdatedState(onToggleGameAudio)
+    val latestToggleEditMode = rememberUpdatedState(onToggleEditMode)
+    val latestSelectControl = rememberUpdatedState(onSelectControl)
+    val latestUpdateLayout = rememberUpdatedState(onUpdateLayout)
+    val latestSelectedControl = rememberUpdatedState(selectedControl)
     val latestProfileToggle = rememberUpdatedState(onArcadeProfileToggle)
+    val latestArcadeRedirect = rememberUpdatedState(onArcadeRedirect)
+
+    // État de geste du mode Personnaliser, conservé entre les recompositions pour que
+    // la sélection et le glissé à 1 doigt ne soient jamais interrompus.
+    val editGesture = remember(state.device) { GamepadEditGestureState() }
+    LaunchedEffect(selectedControl, editMode) {
+        if (editGesture.selectedId != selectedControl) {
+            editGesture.select(selectedControl)
+        }
+    }
 
     val profileAccent = when (state.device) {
         Device.XBOX -> GamepadPalette.XboxTeal
@@ -605,7 +718,7 @@ private fun GamepadSurface(
         val viewport = remember(widthPx, heightPx, safeLeftPx, safeRightPx) {
             GamepadViewport.compute(widthPx, heightPx, safeLeftPx, safeRightPx)
         }
-        val hitZones = remember(state.device, viewport) {
+        val baseHitZones = remember(state.device, viewport) {
             when (state.device) {
                 Device.XBOX -> buildXboxHitZones(viewport)
                 Device.ARCADE -> buildArcadeHitZones()
@@ -613,129 +726,317 @@ private fun GamepadSurface(
                 else -> buildPlayStationHitZones(viewport, isPs5 = false)
             }
         }
+        val controlGeometries = remember(state.device, viewport) {
+            buildVisualControlGeometries(state.device, viewport)
+        }
+        val clampedLayout = remember(layout, controlGeometries, viewport) {
+            layout.clampToViewport(controlGeometries, viewport)
+        }
+        val hitZones = remember(baseHitZones, controlGeometries, clampedLayout) {
+            applyLayoutToHitZones(baseHitZones, controlGeometries, clampedLayout, state.device)
+        }
+        val latestHitZones = rememberUpdatedState(hitZones)
+        val latestLayout = rememberUpdatedState(clampedLayout)
 
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    translationX = recoilXPx
-                    translationY = recoilYPx
-                    rotationX = chassisTiltX
-                    rotationY = chassisTiltY
+                    translationX = if (editMode) 0f else recoilXPx
+                    translationY = if (editMode) 0f else recoilYPx
+                    rotationX = if (editMode) 0f else chassisTiltX
+                    rotationY = if (editMode) 0f else chassisTiltY
                     cameraDistance = 14f * density.density
                 }
-                .pointerInput(state.device, viewport) {
+                .pointerInput(state.device, viewport, editMode, editGesture) {
+                    if (editMode) {
+                        val editPointers = LinkedHashMap<PointerId, Offset>()
+                        var workingLayout = latestLayout.value
+
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                if (editPointers.isEmpty()) workingLayout = latestLayout.value
+                                val hadPointers = editPointers.isNotEmpty()
+                                var firstDownPos: Offset? = null
+                                for (change in event.changes) {
+                                    val designPos = viewport.toDesign(change.position)
+                                    if (change.pressed) {
+                                        val isNew = change.id !in editPointers
+                                        editPointers[change.id] = designPos
+                                        change.consume()
+                                        if (isNew && !hadPointers && firstDownPos == null) {
+                                            firstDownPos = designPos
+                                        }
+                                    } else if (change.id in editPointers) {
+                                        editPointers.remove(change.id)
+                                        change.consume()
+                                    }
+                                }
+
+                                if (firstDownPos != null) {
+                                    val previousSelected = editGesture.selectedId
+                                    val nextSelected = editGesture.onFirstPointerDown(
+                                        designPos = firstDownPos,
+                                        geometries = controlGeometries,
+                                        layout = workingLayout,
+                                    )
+                                    if (nextSelected != previousSelected) {
+                                        latestSelectControl.value(nextSelected)
+                                        if (nextSelected != null) haptics.buttonPress()
+                                    }
+                                }
+
+                                val updated = editGesture.onPointersUpdate(
+                                    activePositions = editPointers.values.toList(),
+                                    geometries = controlGeometries,
+                                    layout = workingLayout,
+                                    viewport = viewport,
+                                )
+                                if (updated != null) {
+                                    workingLayout = updated
+                                    latestUpdateLayout.value(updated, false)
+                                } else if (editPointers.isEmpty() && editGesture.consumeDirty()) {
+                                    latestUpdateLayout.value(workingLayout, true)
+                                }
+                            }
+                        }
+                    }
+
+                    // Marges en unités design (1 dp = density px, 1 unité design = viewport.scale px).
+                    val groupMargin = with(density) { 4.dp.toPx() } / viewport.scale
+                    val palmMargin = with(density) { 14.dp.toPx() } / viewport.scale
+                    val stickMaxOffset = with(density) { 18.dp.toPx() } / viewport.scale
                     val active = mutableMapOf<PointerId, ActiveTouch>()
                     awaitPointerEventScope {
                         while (true) {
                             val event = awaitPointerEvent()
+                            val hitZonesNow = latestHitZones.value
                             val now = SystemClock.uptimeMillis()
                             event.changes.forEach { change ->
                                 val designPos = viewport.toDesign(change.position)
                                 if (change.pressed && change.id !in active) {
-                                    val zone = findHitZone(hitZones, designPos)
-                                    if (zone != null) {
-                                        change.consume()
-                                        when (zone) {
-                                            is HitZone.Button -> {
-                                                val accent = buttonAccent(zone.button, state.device, profileAccent)
-                                                // Snap ripple directly onto the button center so it frames the button cleanly.
-                                                shockwaves.spawn(zone.center, zone.radius * 0.90f, accent, now)
-                                                fxActive = true
-                                                fxFrameTick = now
-                                                haptics.buttonPress()
-                                                val dirX = ((zone.center.x - 500f) / 500f).coerceIn(-1f, 1f)
-                                                val dirY = ((zone.center.y - 270f) / 270f).coerceIn(-1f, 1f)
-                                                latestImpact.value(dirX, dirY, 0.72f)
-                                                if (state.device == Device.ARCADE && isArcadeTrigger(zone.button)) {
-                                                    // Gâchette numérique du stick : 0 ou pression pleine (255).
-                                                    latestTrigger.value(zone.button == GamepadButton.LT, 1f)
-                                                } else {
-                                                    latestButtonDown.value(zone.button)
+                                    val zone = SlideChord.claimZone(hitZonesNow, designPos, groupMargin)
+                                    // Marge anti-paume : uniquement au contact initial (jamais au glissé).
+                                    val firstContact = !change.previousPressed
+                                    val inPalmMargin = firstContact && (
+                                        designPos.x <= viewport.designMinX + palmMargin ||
+                                            designPos.x >= viewport.designMaxX - palmMargin ||
+                                            designPos.y >= viewport.designMaxY - palmMargin
+                                        )
+                                    val dockZone = zone is HitZone.OpenKeyboard || zone is HitZone.Customize || zone is HitZone.Disconnect
+                                    when {
+                                        inPalmMargin && !dockZone -> {
+                                            change.consume()
+                                            active[change.id] = ActiveTouch.Rejected
+                                        }
+                                        zone == null -> Unit
+                                        else -> {
+                                            change.consume()
+                                            val group = slideGroupOf(zone, state.device)
+                                            if (group != null) {
+                                                // ── Glissé multi-boutons cumulatif ──
+                                                val chord = SlideChordState(group, zone)
+                                                chord.begin(hitZonesNow)
+                                                active[change.id] = ActiveTouch.Chord(chord)
+                                                val zoneButton = when (zone) {
+                                                    is HitZone.Button -> zone.button
+                                                    is HitZone.RectButton -> zone.button
+                                                    else -> null
                                                 }
-                                                active[change.id] = ActiveTouch.Btn(zone.button)
-                                            }
-                                            is HitZone.RectButton -> {
-                                                val accent = buttonAccent(zone.button, state.device, profileAccent)
-                                                val isPad = zone.button == GamepadButton.TOUCHPAD
-                                                val rippleCenter = if (isPad) designPos else zone.rect.center
-                                                val rad = if (isPad) 24f else minOf(zone.rect.width, zone.rect.height) * 0.56f
-                                                shockwaves.spawn(rippleCenter, rad, accent, now)
-                                                fxActive = true
-                                                fxFrameTick = now
-                                                haptics.buttonPress()
-                                                if (isPad) {
-                                                    touchpadComet.add(designPos, now)
+                                                when (group) {
+                                                    SlideGroup.FACE, SlideGroup.MENU, SlideGroup.ARCADE -> {
+                                                        if (zoneButton != null) {
+                                                            chord.beginButton(zoneButton)
+                                                            val accent = buttonAccent(zoneButton, state.device, profileAccent)
+                                                            val center = when (zone) {
+                                                                is HitZone.Button -> zone.center
+                                                                else -> (zone as HitZone.RectButton).rect.center
+                                                            }
+                                                            val rad = when (zone) {
+                                                                is HitZone.Button -> zone.radius * 0.90f
+                                                                else -> minOf(
+                                                                    (zone as HitZone.RectButton).rect.width,
+                                                                    zone.rect.height,
+                                                                ) * 0.56f
+                                                            }
+                                                            shockwaves.spawn(center, rad, accent, now)
+                                                            fxActive = true
+                                                            fxFrameTick = now
+                                                            haptics.buttonPress()
+                                                            val dirX = ((center.x - 500f) / 500f).coerceIn(-1f, 1f)
+                                                            val dirY = ((center.y - 270f) / 270f).coerceIn(-1f, 1f)
+                                                            latestImpact.value(dirX, dirY, 0.72f)
+                                                            if (group == SlideGroup.ARCADE && isArcadeTrigger(zoneButton)) {
+                                                                latestTrigger.value(zoneButton == GamepadButton.LT, 1f)
+                                                            } else {
+                                                                latestButtonDown.value(zoneButton)
+                                                            }
+                                                        }
+                                                    }
+                                                    SlideGroup.SHOULDER_LEFT, SlideGroup.SHOULDER_RIGHT -> {
+                                                        when (zone) {
+                                                            is HitZone.Trigger -> {
+                                                                val progress = triggerProgress(designPos, zone.rect)
+                                                                chord.beginTrigger(progress)
+                                                                val rad = minOf(zone.rect.width, zone.rect.height) * 0.56f
+                                                                shockwaves.spawn(zone.rect.center, rad, profileAccent, now)
+                                                                fxActive = true
+                                                                fxFrameTick = now
+                                                                haptics.triggerRamp(progress)
+                                                                latestImpact.value(
+                                                                    if (zone.isLeft) -0.8f else 0.8f,
+                                                                    -0.7f,
+                                                                    0.45f + 0.55f * progress,
+                                                                )
+                                                                latestTrigger.value(zone.isLeft, progress)
+                                                            }
+                                                            is HitZone.RectButton -> {
+                                                                if (zoneButton != null) {
+                                                                    chord.beginButton(zoneButton)
+                                                                    shockwaves.spawn(
+                                                                        zone.rect.center,
+                                                                        minOf(zone.rect.width, zone.rect.height) * 0.56f,
+                                                                        profileAccent,
+                                                                        now,
+                                                                    )
+                                                                    fxActive = true
+                                                                    fxFrameTick = now
+                                                                    haptics.shoulderPress()
+                                                                    latestImpact.value(
+                                                                        if (group == SlideGroup.SHOULDER_LEFT) -0.8f else 0.8f,
+                                                                        -0.7f,
+                                                                        0.6f,
+                                                                    )
+                                                                    latestButtonDown.value(zoneButton)
+                                                                }
+                                                            }
+                                                            else -> Unit
+                                                        }
+                                                    }
+                                                    SlideGroup.DPAD -> {
+                                                        val dpadZone = zone as HitZone.Dpad
+                                                        val mask = SlideChord.sectorMask(designPos, dpadZone)
+                                                        chord.beginDpad(mask)
+                                                        if (mask != 0) {
+                                                            shockwaves.spawn(
+                                                                designPos,
+                                                                dpadZone.outerRadius * 0.30f,
+                                                                profileAccent,
+                                                                now,
+                                                            )
+                                                            fxActive = true
+                                                            fxFrameTick = now
+                                                            haptics.buttonPress()
+                                                            latestImpact.value(
+                                                                ((designPos.x - 500f) / 500f).coerceIn(-1f, 1f),
+                                                                ((designPos.y - 270f) / 270f).coerceIn(-1f, 1f),
+                                                                0.72f,
+                                                            )
+                                                            var m = mask
+                                                            while (m != 0) {
+                                                                val bit = m and -m
+                                                                latestButtonDown.value(
+                                                                    GamepadButton.entries[Integer.numberOfTrailingZeros(bit)],
+                                                                )
+                                                                m = m xor bit
+                                                            }
+                                                        }
+                                                    }
                                                 }
-                                                latestButtonDown.value(zone.button)
-                                                active[change.id] = ActiveTouch.Btn(zone.button, isTouchpad = isPad)
-                                            }
-                                            is HitZone.Trigger -> {
-                                                val progress = triggerProgress(designPos, zone.rect)
-                                                val rad = minOf(zone.rect.width, zone.rect.height) * 0.56f
-                                                shockwaves.spawn(zone.rect.center, rad, profileAccent, now)
-                                                fxActive = true
-                                                fxFrameTick = now
-                                                haptics.triggerRamp(progress)
-                                                latestImpact.value(if (zone.isLeft) -0.8f else 0.8f, -0.7f, 0.45f + 0.55f * progress)
-                                                latestTrigger.value(zone.isLeft, progress)
-                                                active[change.id] = ActiveTouch.Trig(zone.isLeft, zone.rect, progress)
-                                            }
-                                            is HitZone.Dpad -> {
-                                                val dir = dpadDirection(designPos, zone)
-                                                if (dir != null) {
-                                                    shockwaves.spawn(dpadKeyCenter(zone, dir), zone.outerRadius * 0.30f, profileAccent, now)
-                                                    fxActive = true
-                                                    fxFrameTick = now
-                                                    haptics.buttonPress()
-                                                    latestButtonDown.value(dir)
+                                            } else {
+                                                when (zone) {
+                                                    is HitZone.Button -> {
+                                                        val accent = buttonAccent(zone.button, state.device, profileAccent)
+                                                        shockwaves.spawn(zone.center, zone.radius * 0.90f, accent, now)
+                                                        fxActive = true
+                                                        fxFrameTick = now
+                                                        haptics.buttonPress()
+                                                        val dirX = ((zone.center.x - 500f) / 500f).coerceIn(-1f, 1f)
+                                                        val dirY = ((zone.center.y - 270f) / 270f).coerceIn(-1f, 1f)
+                                                        latestImpact.value(dirX, dirY, 0.72f)
+                                                        if (state.device == Device.ARCADE && isArcadeTrigger(zone.button)) {
+                                                            latestTrigger.value(zone.button == GamepadButton.LT, 1f)
+                                                        } else {
+                                                            latestButtonDown.value(zone.button)
+                                                        }
+                                                        active[change.id] = ActiveTouch.Btn(zone.button)
+                                                    }
+                                                    is HitZone.RectButton -> {
+                                                        val accent = buttonAccent(zone.button, state.device, profileAccent)
+                                                        val isPad = zone.button == GamepadButton.TOUCHPAD
+                                                        val rippleCenter = if (isPad) designPos else zone.rect.center
+                                                        val rad = if (isPad) 24f else minOf(zone.rect.width, zone.rect.height) * 0.56f
+                                                        shockwaves.spawn(rippleCenter, rad, accent, now)
+                                                        fxActive = true
+                                                        fxFrameTick = now
+                                                        haptics.buttonPress()
+                                                        if (isPad) {
+                                                            touchpadComet.add(designPos, now)
+                                                        }
+                                                        latestButtonDown.value(zone.button)
+                                                        active[change.id] = ActiveTouch.Btn(zone.button, isTouchpad = isPad)
+                                                    }
+                                                    is HitZone.Stick -> {
+                                                        val anchor = if (state.device == Device.ARCADE) zone.center
+                                                        else SlideChord.softStickAnchor(designPos, zone.center, stickMaxOffset)
+                                                        val (rawX, rawY) = stickVector(designPos, zone, anchor)
+                                                        val (sx, sy) = arcadeStick(state.device, rawX, rawY)
+                                                        val mag = hypot(sx, sy)
+                                                        shockwaves.spawn(zone.center, zone.radius * 0.60f, profileAccent, now)
+                                                        fxActive = true
+                                                        fxFrameTick = now
+                                                        latestStickChange.value(zone.isLeft, sx, sy, true)
+                                                        val exited = mag >= 0.08f
+                                                        val hitEdge = mag >= 0.98f
+                                                        if (hitEdge) haptics.stickEdgeHit()
+                                                        else if (exited) haptics.stickDeadzoneExit()
+                                                        active[change.id] = ActiveTouch.Stick(
+                                                            zone = zone,
+                                                            anchor = anchor,
+                                                            travel = 0f,
+                                                            lastPos = designPos,
+                                                            deadzoneExited = exited,
+                                                            edgeLatched = hitEdge,
+                                                        )
+                                                    }
+                                                    is HitZone.OpenKeyboard -> {
+                                                        haptics.buttonPress()
+                                                        latestKbPressed.value(true)
+                                                        active[change.id] = ActiveTouch.DockKeyboard(zone.rect)
+                                                    }
+                                                    is HitZone.Customize -> {
+                                                        haptics.buttonPress()
+                                                        latestCustPressed.value(true)
+                                                        active[change.id] = ActiveTouch.DockCustomize(zone.rect)
+                                                    }
+                                                    is HitZone.Disconnect -> {
+                                                        haptics.buttonPress()
+                                                        latestDiscPressed.value(true)
+                                                        active[change.id] = ActiveTouch.DockDisconnect(zone.rect)
+                                                    }
+                                                    is HitZone.ToggleGameAudio -> {
+                                                        haptics.buttonPress()
+                                                        latestToggleGameAudio.value()
+                                                        active[change.id] = ActiveTouch.AudioToggle
+                                                    }
+                                                    is HitZone.ToggleGameAudioRect -> {
+                                                        haptics.buttonPress()
+                                                        latestToggleGameAudio.value()
+                                                        active[change.id] = ActiveTouch.AudioToggle
+                                                    }
+                                                    is HitZone.ToggleProfile -> {
+                                                        haptics.buttonPress()
+                                                        latestProfileToggle.value()
+                                                        active[change.id] = ActiveTouch.AudioToggle
+                                                    }
+                                                    is HitZone.RedirectArcade -> {
+                                                        haptics.buttonPress()
+                                                        latestArcadeRedirect.value(zone.target)
+                                                        active[change.id] = ActiveTouch.AudioToggle
+                                                    }
+                                                    else -> Unit
                                                 }
-                                                active[change.id] = ActiveTouch.Dpad(zone, dir)
-                                            }
-                                            is HitZone.Stick -> {
-                                                val (rawX, rawY) = stickVector(designPos, zone)
-                                                val (sx, sy) = arcadeStick(state.device, rawX, rawY)
-                                                val mag = hypot(sx, sy)
-                                                shockwaves.spawn(zone.center, zone.radius * 0.60f, profileAccent, now)
-                                                fxActive = true
-                                                fxFrameTick = now
-                                                latestStickChange.value(zone.isLeft, sx, sy, true)
-                                                val exited = mag >= 0.08f
-                                                val hitEdge = mag >= 0.98f
-                                                if (hitEdge) haptics.stickEdgeHit()
-                                                else if (exited) haptics.stickDeadzoneExit()
-                                                active[change.id] = ActiveTouch.Stick(
-                                                    zone = zone,
-                                                    travel = 0f,
-                                                    lastPos = designPos,
-                                                    deadzoneExited = exited,
-                                                    edgeLatched = hitEdge,
-                                                )
-                                            }
-                                            is HitZone.OpenKeyboard -> {
-                                                haptics.buttonPress()
-                                                latestKbPressed.value(true)
-                                                active[change.id] = ActiveTouch.DockKeyboard(zone.rect)
-                                            }
-                                            is HitZone.Disconnect -> {
-                                                haptics.buttonPress()
-                                                latestDiscPressed.value(true)
-                                                active[change.id] = ActiveTouch.DockDisconnect(zone.rect)
-                                            }
-                                            is HitZone.ToggleGameAudio -> {
-                                                haptics.buttonPress()
-                                                latestToggleGameAudio.value()
-                                                active[change.id] = ActiveTouch.AudioToggle
-                                            }
-                                            is HitZone.ToggleGameAudioRect -> {
-                                                haptics.buttonPress()
-                                                latestToggleGameAudio.value()
-                                                active[change.id] = ActiveTouch.AudioToggle
-                                            }
-                                            is HitZone.ToggleProfile -> {
-                                                haptics.buttonPress()
-                                                latestProfileToggle.value()
-                                                active[change.id] = ActiveTouch.AudioToggle
                                             }
                                         }
                                     }
@@ -749,20 +1050,80 @@ private fun GamepadSurface(
                                                 fxFrameTick = now
                                             }
                                         }
-                                        is ActiveTouch.Trig -> {
-                                            val progress = triggerProgress(designPos, t.rect)
-                                            if (abs(progress - t.lastProgress) >= 0.03f) {
-                                                t.lastProgress = progress
-                                                latestTrigger.value(t.isLeft, progress)
-                                                haptics.triggerRamp(progress)
-                                                if (progress >= 0.98f) {
-                                                    fxActive = true
-                                                    fxFrameTick = now
+                                        is ActiveTouch.Chord -> {
+                                            val chord = t.state
+                                            chord.move(designPos, hitZonesNow)
+                                            val added = chord.addedMask
+                                            if (added != 0) {
+                                                val firstBtn = GamepadButton.entries[Integer.numberOfTrailingZeros(added and -added)]
+                                                val accent = buttonAccent(firstBtn, state.device, profileAccent)
+                                                val rippleRadius = when (chord.group) {
+                                                    SlideGroup.FACE -> 40f
+                                                    SlideGroup.MENU -> 26f
+                                                    SlideGroup.SHOULDER_LEFT, SlideGroup.SHOULDER_RIGHT -> 30f
+                                                    SlideGroup.ARCADE -> 40f
+                                                    SlideGroup.DPAD ->
+                                                        (chord.claimed as HitZone.Dpad).outerRadius * 0.28f
+                                                }
+                                                shockwaves.spawn(designPos, rippleRadius, accent, now)
+                                                fxActive = true
+                                                fxFrameTick = now
+                                                when (chord.group) {
+                                                    SlideGroup.SHOULDER_LEFT, SlideGroup.SHOULDER_RIGHT ->
+                                                        haptics.shoulderPress()
+                                                    else -> haptics.buttonPress()
+                                                }
+                                                latestImpact.value(
+                                                    ((designPos.x - 500f) / 500f).coerceIn(-1f, 1f),
+                                                    ((designPos.y - 270f) / 270f).coerceIn(-1f, 1f),
+                                                    0.72f,
+                                                )
+                                                var m = added
+                                                while (m != 0) {
+                                                    val bit = m and -m
+                                                    val btn = GamepadButton.entries[Integer.numberOfTrailingZeros(bit)]
+                                                    if (state.device == Device.ARCADE && isArcadeTrigger(btn)) {
+                                                        latestTrigger.value(btn == GamepadButton.LT, 1f)
+                                                    } else {
+                                                        latestButtonDown.value(btn)
+                                                    }
+                                                    m = m xor bit
+                                                }
+                                            }
+                                            val removed = chord.removedMask
+                                            if (removed != 0) {
+                                                var m = removed
+                                                while (m != 0) {
+                                                    val bit = m and -m
+                                                    val btn = GamepadButton.entries[Integer.numberOfTrailingZeros(bit)]
+                                                    if (state.device == Device.ARCADE && isArcadeTrigger(btn)) {
+                                                        latestTrigger.value(btn == GamepadButton.LT, 0f)
+                                                    } else {
+                                                        latestButtonUp.value(btn)
+                                                    }
+                                                    m = m xor bit
+                                                }
+                                                haptics.buttonRelease()
+                                            }
+                                            if (chord.triggerChanged) {
+                                                val isLeft = chord.group == SlideGroup.SHOULDER_LEFT
+                                                val value = chord.triggerValue
+                                                latestTrigger.value(isLeft, value)
+                                                when {
+                                                    chord.triggerEntered -> {
+                                                        haptics.triggerSlideHit()
+                                                        fxActive = true
+                                                        fxFrameTick = now
+                                                        latestImpact.value(if (isLeft) -0.8f else 0.8f, -0.7f, 1f)
+                                                    }
+                                                    chord.triggerExited -> haptics.buttonRelease()
+                                                    else -> haptics.triggerRamp(value)
                                                 }
                                             }
                                         }
+                                        is ActiveTouch.Rejected -> Unit
                                         is ActiveTouch.Stick -> {
-                                            val (rawX, rawY) = stickVector(designPos, t.zone)
+                                            val (rawX, rawY) = stickVector(designPos, t.zone, t.anchor)
                                             val (sx, sy) = arcadeStick(state.device, rawX, rawY)
                                             t.travel += (designPos - t.lastPos).getDistance()
                                             t.lastPos = designPos
@@ -783,25 +1144,11 @@ private fun GamepadSurface(
                                             }
                                             latestStickChange.value(t.zone.isLeft, sx, sy, true)
                                         }
-                                        is ActiveTouch.Dpad -> {
-                                            val next = dpadDirection(designPos, t.zone)
-                                            if (next != t.current) {
-                                                t.current?.let {
-                                                    latestButtonUp.value(it)
-                                                    haptics.buttonRelease()
-                                                }
-                                                t.current = next
-                                                if (next != null) {
-                                                    shockwaves.spawn(dpadKeyCenter(t.zone, next), t.zone.outerRadius * 0.28f, profileAccent, now)
-                                                    fxActive = true
-                                                    fxFrameTick = now
-                                                    haptics.buttonPress()
-                                                    latestButtonDown.value(next)
-                                                }
-                                            }
-                                        }
                                         is ActiveTouch.DockKeyboard -> {
                                             latestKbPressed.value(t.rect.contains(designPos))
+                                        }
+                                        is ActiveTouch.DockCustomize -> {
+                                            latestCustPressed.value(t.rect.contains(designPos))
                                         }
                                         is ActiveTouch.DockDisconnect -> {
                                             latestDiscPressed.value(t.rect.contains(designPos))
@@ -820,16 +1167,28 @@ private fun GamepadSurface(
                                             }
                                             haptics.buttonRelease()
                                         }
-                                        is ActiveTouch.Trig -> {
-                                            latestTrigger.value(t.isLeft, 0f)
-                                            haptics.buttonRelease()
-                                        }
-                                        is ActiveTouch.Dpad -> {
-                                            t.current?.let {
-                                                latestButtonUp.value(it)
-                                                haptics.buttonRelease()
+                                        is ActiveTouch.Chord -> {
+                                            val chord = t.state
+                                            var m = chord.heldMask
+                                            var any = false
+                                            while (m != 0) {
+                                                val bit = m and -m
+                                                val btn = GamepadButton.entries[Integer.numberOfTrailingZeros(bit)]
+                                                if (state.device == Device.ARCADE && isArcadeTrigger(btn)) {
+                                                    latestTrigger.value(btn == GamepadButton.LT, 0f)
+                                                } else {
+                                                    latestButtonUp.value(btn)
+                                                }
+                                                m = m xor bit
+                                                any = true
                                             }
+                                            if (chord.triggerValue != 0f) {
+                                                latestTrigger.value(chord.group == SlideGroup.SHOULDER_LEFT, 0f)
+                                                any = true
+                                            }
+                                            if (any) haptics.buttonRelease()
                                         }
+                                        ActiveTouch.Rejected -> Unit
                                         is ActiveTouch.Stick -> {
                                             latestStickChange.value(t.zone.isLeft, 0f, 0f, false)
                                             if (t.travel < 12f && state.device != Device.ARCADE) {
@@ -840,6 +1199,10 @@ private fun GamepadSurface(
                                         is ActiveTouch.DockKeyboard -> {
                                             latestKbPressed.value(false)
                                             if (t.rect.contains(designPos)) latestOpenKb.value()
+                                        }
+                                        is ActiveTouch.DockCustomize -> {
+                                            latestCustPressed.value(false)
+                                            if (t.rect.contains(designPos)) latestToggleEditMode.value()
                                         }
                                         is ActiveTouch.DockDisconnect -> {
                                             latestDiscPressed.value(false)
@@ -861,15 +1224,169 @@ private fun GamepadSurface(
                 scale(scaleX = viewport.scale, scaleY = viewport.scale, pivot = Offset.Zero)
             }) {
                 when (state.device) {
-                    Device.XBOX -> drawXboxGamepad(viewport, state, textMeasurer, density)
-                    Device.ARCADE -> drawArcadeGamepad(viewport, state, textMeasurer, density)
-                    Device.PS5 -> drawPs5Gamepad(viewport, state, mode, textMeasurer, density)
-                    else -> drawPs4Gamepad(viewport, state, mode, textMeasurer, density)
+                    Device.XBOX -> drawXboxGamepad(viewport, state, textMeasurer, density, clampedLayout, controlGeometries)
+                    Device.ARCADE -> drawArcadeGamepad(viewport, state, textMeasurer, density, clampedLayout, controlGeometries)
+                    Device.PS5 -> drawPs5Gamepad(viewport, state, mode, textMeasurer, density, clampedLayout, controlGeometries)
+                    else -> drawPs4Gamepad(viewport, state, mode, textMeasurer, density, clampedLayout, controlGeometries)
                 }
-                // Tactile comet ribbon across touchpad (zero-allocation ring buffer of 12 points / 240 ms)
-                touchpadComet.draw(this, profileAccent, maxStrokeWidth = 9f, nowMs = nowMs)
-                // Luminous shockwave rings + 90 ms white-tinted instant core flash
-                shockwaves.draw(this, nowMs = nowMs)
+                if (editMode) {
+                    val dashed = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+                    for (id in GamepadControlId.entries) {
+                        val rect = transformedBoundsOf(id, controlGeometries, clampedLayout) ?: continue
+                        val isSelected = id == selectedControl
+                        drawRoundRect(
+                            color = if (isSelected) profileAccent.copy(alpha = 0.16f) else Color.White.copy(alpha = 0.04f),
+                            topLeft = rect.topLeft,
+                            size = rect.size,
+                            cornerRadius = CornerRadius(14f),
+                        )
+                        drawRoundRect(
+                            color = if (isSelected) profileAccent else Color.White.copy(alpha = 0.35f),
+                            topLeft = rect.topLeft,
+                            size = rect.size,
+                            cornerRadius = CornerRadius(14f),
+                            style = Stroke(width = if (isSelected) 2.6f else 1.4f, pathEffect = dashed),
+                        )
+                        if (isSelected) {
+                            val handleR = 5.5f
+                            listOf(rect.topLeft, rect.topRight, rect.bottomLeft, rect.bottomRight).forEach { corner ->
+                                drawCircle(Color(0xFF0A0F16), handleR + 1.5f, corner)
+                                drawCircle(profileAccent, handleR, corner)
+                            }
+                        }
+                        val pct = (clampedLayout.transformOf(id).scale * 100f).roundToInt()
+                        val badgeLabel = if (isSelected) "${id.label(state.device)} · ${pct}%" else id.label(state.device)
+                        val labelY = (rect.top - 10f).coerceAtLeast(viewport.designMinY + 12f)
+                        drawDesignText(
+                            textMeasurer, density,
+                            text = badgeLabel,
+                            center = Offset(rect.center.x, labelY),
+                            sizeUnits = if (isSelected) 11.5f else 9.5f,
+                            color = if (isSelected) profileAccent else Color.White.copy(alpha = 0.72f),
+                            weight = FontWeight.Bold,
+                        )
+                    }
+                } else {
+                    // Tactile comet ribbon across touchpad (zero-allocation ring buffer of 12 points / 240 ms)
+                    touchpadComet.draw(this, profileAccent, maxStrokeWidth = 9f, nowMs = nowMs)
+                    // Luminous shockwave rings + 90 ms white-tinted instant core flash
+                    shockwaves.draw(this, nowMs = nowMs)
+                }
+            }
+        }
+
+        // Le bouton « Personnaliser » est désormais intégré directement dans la barre d'état du bas.
+        if (editMode) {
+            // Barre d'édition dédiée : sélection, curseur taille 0.70x..1.50x, Reset visible, OK
+            val selectedScale = selectedControl?.let { clampedLayout.transformOf(it).scale } ?: 1f
+            val pillShape = RoundedCornerShape(16.dp)
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 6.dp, start = 16.dp, end = 16.dp)
+                    .clip(pillShape)
+                    .background(Color(0xF0101620))
+                    .border(1.2.dp, profileAccent.copy(alpha = 0.8f), pillShape)
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = selectedControl?.let {
+                        "${it.label(state.device)}  ${"%.2f".format(selectedScale)}x"
+                    } ?: "Touchez une touche à déplacer",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+                if (selectedControl != null) {
+                    val scaleStep = 0.05f
+                    EditScaleStepButton(
+                        label = "−",
+                        accent = profileAccent,
+                        contentDescription = "Réduire la taille de l'élément",
+                        onClick = {
+                            haptics.buttonPress()
+                            onUpdateLayout(
+                                latestLayout.value.adjustScale(selectedControl, -scaleStep, controlGeometries, viewport),
+                                true,
+                            )
+                        },
+                    )
+                    Slider(
+                        value = selectedScale,
+                        onValueChange = { nextScale ->
+                            val cur = latestLayout.value.transformOf(selectedControl)
+                            val updated = latestLayout.value
+                                .withTransform(selectedControl, cur.copy(scale = nextScale))
+                                .clampToViewport(controlGeometries, viewport)
+                            onUpdateLayout(updated, false)
+                        },
+                        onValueChangeFinished = {
+                            onUpdateLayout(latestLayout.value, true)
+                        },
+                        valueRange = ControlTransform.MIN_SCALE..ControlTransform.MAX_SCALE,
+                        modifier = Modifier
+                            .width(120.dp)
+                            .height(24.dp),
+                        colors = SliderDefaults.colors(
+                            thumbColor = profileAccent,
+                            activeTrackColor = profileAccent,
+                            inactiveTrackColor = Color(0xFF334155),
+                        ),
+                    )
+                    EditScaleStepButton(
+                        label = "+",
+                        accent = profileAccent,
+                        contentDescription = "Agrandir la taille de l'élément",
+                        onClick = {
+                            haptics.buttonPress()
+                            onUpdateLayout(
+                                latestLayout.value.adjustScale(selectedControl, scaleStep, controlGeometries, viewport),
+                                true,
+                            )
+                        },
+                    )
+                }
+                Spacer(Modifier.width(2.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xFF3A1A1F))
+                        .border(1.2.dp, Color(0xFFFF6B6B), RoundedCornerShape(50))
+                        .clickable {
+                            haptics.buttonPress()
+                            onResetLayout()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "Reset",
+                        color = Color(0xFFFF8A8A),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(profileAccent)
+                        .clickable {
+                            haptics.buttonPress()
+                            onToggleEditMode()
+                        }
+                        .padding(horizontal = 14.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "OK",
+                        color = Color(0xFF071018),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
             }
         }
 
@@ -890,18 +1407,48 @@ private fun GamepadSurface(
     }
 }
 
+/** Bouton − / + de la barre d'édition pour ajuster la taille de l'élément sélectionné. */
+@Composable
+private fun EditScaleStepButton(
+    label: String,
+    accent: Color,
+    contentDescription: String,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(24.dp)
+            .clip(RoundedCornerShape(50))
+            .background(Color(0xFF1C2838))
+            .border(1.2.dp, accent.copy(alpha = 0.85f), RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+            .semantics { this.contentDescription = contentDescription },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = Color.White,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1,
+        )
+    }
+}
+
 private sealed interface ActiveTouch {
     data class Btn(val button: GamepadButton, val isTouchpad: Boolean = false) : ActiveTouch
-    data class Trig(val isLeft: Boolean, val rect: Rect, var lastProgress: Float) : ActiveTouch
-    data class Dpad(val zone: HitZone.Dpad, var current: GamepadButton?) : ActiveTouch
+    data class Chord(val state: SlideChordState) : ActiveTouch
+    data object Rejected : ActiveTouch
     data class Stick(
         val zone: HitZone.Stick,
+        val anchor: Offset,
         var travel: Float,
         var lastPos: Offset,
         var deadzoneExited: Boolean,
         var edgeLatched: Boolean,
     ) : ActiveTouch
     data class DockKeyboard(val rect: Rect) : ActiveTouch
+    data class DockCustomize(val rect: Rect) : ActiveTouch
     data class DockDisconnect(val rect: Rect) : ActiveTouch
     data object AudioToggle : ActiveTouch
 }
@@ -948,57 +1495,10 @@ private fun buttonAccent(button: GamepadButton, device: Device, fallback: Color)
     }
 }
 
-private fun triggerProgress(p: Offset, rect: Rect): Float {
-    val norm = ((p.y - rect.top) / rect.height.coerceAtLeast(1f)).coerceIn(0f, 1f)
-    // Gentle minimum 0.35 on tap near top, reaches 1.0 seamlessly as finger slides down the trigger.
-    return (0.35f + 0.65f * norm).coerceIn(0f, 1f)
-}
-
-private fun findHitZone(zones: List<HitZone>, p: Offset): HitZone? {
-    return zones
-        .filter { zone ->
-            when (zone) {
-                is HitZone.Button -> hypot(p.x - zone.center.x, p.y - zone.center.y) <= zone.radius
-                is HitZone.RectButton -> zone.rect.contains(p)
-                is HitZone.Trigger -> zone.rect.contains(p)
-                is HitZone.Stick -> hypot(p.x - zone.center.x, p.y - zone.center.y) <= zone.radius
-                is HitZone.Dpad -> hypot(p.x - zone.center.x, p.y - zone.center.y) <= zone.outerRadius
-                is HitZone.OpenKeyboard -> zone.rect.contains(p)
-                is HitZone.Disconnect -> zone.rect.contains(p)
-                is HitZone.ToggleGameAudio -> hypot(p.x - zone.center.x, p.y - zone.center.y) <= zone.radius
-                is HitZone.ToggleGameAudioRect -> zone.rect.contains(p)
-                is HitZone.ToggleProfile -> zone.rect.contains(p)
-            }
-        }
-        .maxByOrNull { it.priority }
-}
-
-private fun dpadDirection(p: Offset, zone: HitZone.Dpad): GamepadButton? {
-    val dx = p.x - zone.center.x
-    val dy = p.y - zone.center.y
-    if (hypot(dx, dy) < zone.deadRadius) return null
-    return if (abs(dx) > abs(dy)) {
-        if (dx < 0f) GamepadButton.DPAD_LEFT else GamepadButton.DPAD_RIGHT
-    } else {
-        if (dy < 0f) GamepadButton.DPAD_UP else GamepadButton.DPAD_DOWN
-    }
-}
-
-private fun dpadKeyCenter(zone: HitZone.Dpad, dir: GamepadButton): Offset {
-    val dist = zone.outerRadius * 0.50f
-    return when (dir) {
-        GamepadButton.DPAD_UP -> Offset(zone.center.x, zone.center.y - dist)
-        GamepadButton.DPAD_DOWN -> Offset(zone.center.x, zone.center.y + dist)
-        GamepadButton.DPAD_LEFT -> Offset(zone.center.x - dist, zone.center.y)
-        GamepadButton.DPAD_RIGHT -> Offset(zone.center.x + dist, zone.center.y)
-        else -> zone.center
-    }
-}
-
-private fun stickVector(p: Offset, zone: HitZone.Stick): Pair<Float, Float> {
+private fun stickVector(p: Offset, zone: HitZone.Stick, anchor: Offset = zone.center): Pair<Float, Float> {
     val maxR = zone.radius * 0.62f
-    val dx = p.x - zone.center.x
-    val dy = p.y - zone.center.y
+    val dx = p.x - anchor.x
+    val dy = p.y - anchor.y
     val dist = hypot(dx, dy)
     val clamped = if (dist > maxR) maxR / dist else 1f
     val nx = (dx * clamped) / maxR

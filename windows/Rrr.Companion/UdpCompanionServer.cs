@@ -1262,6 +1262,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
             try
             {
                 Injector?.ReleaseAll();
+                (Injector as IDisposable)?.Dispose();
             }
             finally
             {

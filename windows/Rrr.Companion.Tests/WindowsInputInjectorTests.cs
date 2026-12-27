@@ -1,4 +1,5 @@
 using Rrr.Companion.Input;
+using Rrr.Companion.Protocol;
 using Xunit;
 
 namespace Rrr.Companion.Tests;
@@ -192,5 +193,146 @@ public sealed class WindowsInputInjectorTests
     public void UnsupportedUsageIsRejected()
     {
         Assert.Throws<RrrProtocolException>(() => WindowsInputInjector.MapUsage(0xff));
+    }
+
+    [Fact]
+    public void RfcommMouseSmootherCapsSpeedAndPreservesExactRemainder()
+    {
+        RfcommMouseSmoother smoother = new(maxPixelsPerMs: 7);
+        smoother.Enqueue(103, -47);
+
+        long totalX = 0;
+        long totalY = 0;
+        int steps = 0;
+        while (smoother.HasPending)
+        {
+            (int dx, int dy) = smoother.DrainStep(elapsedMs: 1);
+            Assert.InRange(Math.Abs(dx) + Math.Abs(dy), 1, 7);
+            totalX += dx;
+            totalY += dy;
+            steps++;
+        }
+
+        Assert.True(steps > 1);
+        Assert.Equal(103, totalX);
+        Assert.Equal(-47, totalY);
+    }
+
+    [Fact]
+    public void MouseInjectorResyncsOnFirstFrameAndOnResetToZero()
+    {
+        List<WindowsInputInjector.INPUT> emitted = [];
+        using WindowsInputInjector injector = new(
+            (buffer, count) =>
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    emitted.Add(buffer[i]);
+                }
+            },
+            enableRfcommWorkerThread: false);
+
+        // Première trame avec cumul non nul : établit la référence sans sauter le curseur.
+        injector.Apply(new RrrMouseState(0, 400, 300, 0, 0), smoothLargeMoves: true);
+        Assert.Empty(emitted);
+        Assert.Equal((0L, 0L), injector.PendingSmoothedMouseDelta);
+
+        // Mouvement relatif normal (+20, -10).
+        injector.Apply(new RrrMouseState(0, 420, 290, 0, 0), smoothLargeMoves: true);
+        Assert.Equal((20L, -10L), injector.PendingSmoothedMouseDelta);
+        injector.ReleaseAll();
+        Assert.Single(emitted);
+        Assert.Equal(20, emitted[0].Data.Mouse.X);
+        Assert.Equal(-10, emitted[0].Data.Mouse.Y);
+        emitted.Clear();
+
+        // Cumul qui repart à (0, 0) après reconnexion/reprise : resync immédiat (delta = 0).
+        injector.Apply(new RrrMouseState(0, 0, 0, 0, 0), smoothLargeMoves: true);
+        Assert.Empty(emitted);
+        Assert.Equal((0L, 0L), injector.PendingSmoothedMouseDelta);
+
+        // Mouvement suivant à partir de 0 : exact (+5, +7).
+        injector.Apply(new RrrMouseState(0, 5, 7, 0, 0), smoothLargeMoves: false);
+        Assert.Single(emitted);
+        Assert.Equal(5, emitted[0].Data.Mouse.X);
+        Assert.Equal(7, emitted[0].Data.Mouse.Y);
+    }
+
+    [Fact]
+    public void UdpCumulativeMouseStatesInjectExactSuccessiveDeltasOnceWithoutJump()
+    {
+        List<WindowsInputInjector.INPUT> emitted = [];
+        using WindowsInputInjector injector = new(
+            (buffer, count) =>
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    emitted.Add(buffer[i]);
+                }
+            },
+            enableRfcommWorkerThread: false);
+
+        // Première trame : simple référence de cumul, aucun saut de curseur.
+        injector.Apply(new RrrMouseState(0, 100, 50, 0, 0), smoothLargeMoves: false);
+        Assert.Empty(emitted);
+
+        // Delta exact = nouveau cumul - ancien cumul, injecté une seule fois.
+        injector.Apply(new RrrMouseState(0, 112, 47, 0, 0), smoothLargeMoves: false);
+        Assert.Single(emitted);
+        Assert.Equal(12, emitted[0].Data.Mouse.X);
+        Assert.Equal(-3, emitted[0].Data.Mouse.Y);
+        Assert.Equal(0x0001u, emitted[0].Data.Mouse.Flags); // MOUSEEVENTF_MOVE
+        emitted.Clear();
+
+        injector.Apply(new RrrMouseState(0, 130, 40, 0, 0), smoothLargeMoves: false);
+        Assert.Single(emitted);
+        Assert.Equal(18, emitted[0].Data.Mouse.X);
+        Assert.Equal(-7, emitted[0].Data.Mouse.Y);
+        emitted.Clear();
+
+        // Trame de keepalive (même cumul renvoyé toutes les 50 ms) : aucun mouvement rejoué.
+        injector.Apply(new RrrMouseState(0, 130, 40, 0, 0), smoothLargeMoves: false);
+        Assert.Empty(emitted);
+
+        // Retour brutal du cumul à (0, 0) : resynchronisation sans saut.
+        injector.Apply(new RrrMouseState(0, 0, 0, 0, 0), smoothLargeMoves: false);
+        Assert.Empty(emitted);
+        injector.Apply(new RrrMouseState(0, -4, 6, 0, 0), smoothLargeMoves: false);
+        Assert.Single(emitted);
+        Assert.Equal(-4, emitted[0].Data.Mouse.X);
+        Assert.Equal(6, emitted[0].Data.Mouse.Y);
+    }
+
+    [Fact]
+    public void RfcommClickFlushesPendingSmoothedMoveBeforeButtonEvent()
+    {
+        List<WindowsInputInjector.INPUT> emitted = [];
+        using WindowsInputInjector injector = new(
+            (buffer, count) =>
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    emitted.Add(buffer[i]);
+                }
+            },
+            enableRfcommWorkerThread: false);
+
+        injector.Apply(new RrrMouseState(0, 0, 0, 0, 0), smoothLargeMoves: true);
+        injector.Apply(new RrrMouseState(0, 30, 15, 0, 0), smoothLargeMoves: true);
+
+        // Un pas partiel de 1 ms (plafonné à 7 px/ms).
+        Assert.True(injector.DrainSmoothedMouseStep(elapsedMs: 1));
+        Assert.Single(emitted);
+        int firstX = emitted[0].Data.Mouse.X;
+        int firstY = emitted[0].Data.Mouse.Y;
+        Assert.InRange(Math.Abs(firstX) + Math.Abs(firstY), 1, 7);
+
+        // Clic gauche avant la fin du lissage : vidage immédiat du reste AVANT LeftDown.
+        injector.Apply(new RrrMouseState(0x01, 30, 15, 0, 0), smoothLargeMoves: true);
+        Assert.Equal(3, emitted.Count);
+        Assert.Equal(30, emitted[0].Data.Mouse.X + emitted[1].Data.Mouse.X);
+        Assert.Equal(15, emitted[0].Data.Mouse.Y + emitted[1].Data.Mouse.Y);
+        Assert.Equal(0x0002u, emitted[2].Data.Mouse.Flags); // MOUSEEVENTF_LEFTDOWN
+        Assert.Equal((0L, 0L), injector.PendingSmoothedMouseDelta);
     }
 }
