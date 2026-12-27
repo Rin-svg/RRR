@@ -102,10 +102,11 @@ data class RrrSessionPolicy(
 
 /**
  * Vrai si [input] impose au compagnon de retenir les entrées (appui maintenu, stick dévié,
- * molette de texte tenue) : c'est ce qui justifie l'état périodique STATE, lequel alimente
- * le veilleur de libération du compagnon (200 ms sans trame). Un état neutre n'a rien à
- * retenir — le compagnon relâche de toute façon — et permet au canal RFCOMM de devenir
- * silencieux, réduit alors au keepalive léger [RrrSessionPolicy.rfcommIdleKeepaliveMillis].
+ * molette de texte tenue). Sur UDP, cela justifie l'état périodique STATE qui alimente le
+ * veilleur de libération du compagnon (200 ms sans trame). Sur RFCOMM, les états ne sont
+ * jamais rejoués périodiquement : la liaison stream fiable livre chaque transition une seule
+ * fois, le compagnon garde l'appui jusqu'au STATE neutre ou à la fermeture du canal, et le
+ * keepalive léger [RrrSessionPolicy.rfcommIdleKeepaliveMillis] suffit au repos.
  */
 internal fun requiresHold(input: InputState): Boolean = when (input) {
     is GamepadState ->
@@ -601,15 +602,13 @@ class RrrSessionTransport(
             }
 
             if (afterInput >= nextStateAt) {
-                // En stream, l'état périodique ne sert qu'à maintenir les entrées tenues par le
-                // compagnon : au repos (rien à retenir) il s'arrête, et c'est le keepalive
-                // léger qui reprend la main sans rejouer d'anciens états.
-                if (!streamChannel || session.holdsInput()) {
-                    val snapshot = currentInput.get()
-                    sendState(session, snapshot)
-                    if (snapshot is MouseState) {
-                        lastSentMouse = snapshot
-                    }
+                // En stream (RFCOMM), aucun état périodique : rejouer l'appui toutes les 50 ms
+                // remplit le tampon Bluetooth, retarde le relâchement et fait réappliquer un
+                // vieux état tenu après coup. Chaque transition part une seule fois ; le
+                // compagnon garde l'appui jusqu'au STATE neutre ou à la fermeture du socket,
+                // et le keepalive PING entretient la liaison.
+                if (!streamChannel) {
+                    sendState(session, currentInput.get())
                 }
                 nextStateAt = afterInput + policy.stateIntervalMillis
             }
@@ -844,8 +843,8 @@ class RrrSessionTransport(
         private val signal = Channel<Unit>(Channel.CONFLATED)
         /** Canal stream (RFCOMM) : active la fusion des mouvements souris en attente. */
         private val streamChannel = !established.channel.supportsDatagramRetransmission
-        // Dernier état connu par type : tant qu'un appui est retenu, l'état périodique doit
-        // continuer d'alimenter le veilleur de libération du compagnon (200 ms sans trame).
+        // Dernier état connu par type : sur UDP, tant qu'un appui est retenu, l'état
+        // périodique alimente le veilleur de libération du compagnon (200 ms sans trame).
         private var gamepadHeld = false
         private var mouseHeld = false
         private var keyboardHeld = false

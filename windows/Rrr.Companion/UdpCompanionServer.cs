@@ -45,6 +45,10 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
     private const int AuthenticationFailureLimit = 3;
     // Reserve the 50 ms receive-loop poll interval within the 250 ms release limit.
     private static readonly TimeSpan WatchdogTimeout = TimeSpan.FromMilliseconds(200);
+    // RFCOMM est un flux fiable et ordonné : Android n'y rejoue plus l'état tenu toutes
+    // les 50 ms. Le veilleur garde une marge large (le PING de keepalive arrive toutes les
+    // 2 s) et ne relâche pas un appui entre deux trames pendant une gigue Bluetooth.
+    private static readonly TimeSpan BluetoothWatchdogTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan OpenHandshakeTimeout = TimeSpan.FromSeconds(10);
     private const long TransportModeCacheTtlMillis = 2000;
@@ -1160,7 +1164,8 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
             {
                 RemoveSession(session);
             }
-            else if (session.ApplicationActive && age >= WatchdogTimeout)
+            else if (session.ApplicationActive &&
+                age >= (session.Peer.TransportMode == "Bluetooth" ? BluetoothWatchdogTimeout : WatchdogTimeout))
             {
                 try
                 {
