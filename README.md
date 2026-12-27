@@ -586,32 +586,32 @@ flowchart LR
 
 ## 📦 Installation
 
-Cette section installe RRR à partir de la version officielle **[RRR v1.2.1](https://github.com/Rin-svg/RRR/releases/tag/APP-RRR-v1.2.1)**.
+Cette section installe RRR à partir de la version officielle **[RRR v1.2.2](https://github.com/Rin-svg/RRR/releases/tag/APP-RRR-v1.2.2)**.
 
-> **Assets de la version officielle RRR v1.2.1 (reconstruits le 27/12/2026)** : les deux fichiers reprennent RRR v1.2.0 et ajoutent sur la **manette arcade** la pastille d'état **CONNECTED / CONNECTING** dans le bandeau haut et le bouton **DISCONNECT** en bas à droite du panneau, comme sur les manettes Xbox et PlayStation. L'APK est reconstruit à partir de `main` (`56bb970`) : il inclut aussi le **correctif audio du jeu PC → téléphone** (plus de time-stretch, hauteur fixe, saut ou répétition d'une trame avec fondu aux seuils).
+> **Assets de la version officielle RRR v1.2.2 (27/12/2026)** : l'APK reprend RRR v1.2.1 (manette arcade avec pastille `CONNECTED / CONNECTING` et bouton `DISCONNECT`) et ajoute le **correctif audio du jeu PC → téléphone** (plus de time-stretch, hauteur fixe, saut ou répétition d'une trame avec fondu aux seuils). Le compagnon Windows est inchangé par rapport à v1.2.1.
 >
 > | Asset | Taille | Contenu |
 > |---|---:|---|
-> | [`APP-RRR-v1.2.1.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.1/APP-RRR-v1.2.1.apk) | 38 157 480 octets (≈ 36,4 Mio) | Application Android (debug) avec manette arcade (pastille CONNECTED / CONNECTING, bouton DISCONNECT) et correctif audio du jeu PC → téléphone |
-> | [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.1/RRR-Compagnon-win-x64.zip) | 114 183 668 octets (≈ 108,9 Mio) | Compagnon Windows portable (runtime .NET 10.0.15, VIIPER, VB-CABLE ; `LISEZ-MOI.txt` mis à jour pour v1.2.1) |
+> | [`APP-RRR-v1.2.2.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.2/APP-RRR-v1.2.2.apk) | 38 157 480 octets (≈ 36,4 Mio) | Application Android (debug) : manette arcade (pastille CONNECTED / CONNECTING, bouton DISCONNECT) et correctif audio du jeu PC → téléphone |
+> | [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.2/RRR-Compagnon-win-x64.zip) | 114 183 668 octets (≈ 108,9 Mio) | Compagnon Windows portable (runtime .NET 10.0.15, VIIPER, VB-CABLE ; `LISEZ-MOI.txt` v1.2.1), inchangé depuis v1.2.1 |
 >
-> **Empreintes SHA-256** : `APP-RRR-v1.2.1.apk` → `4d388f27…108a872c1`, `RRR-Compagnon-win-x64.zip` → `fcbefdf7…054a2845`.
+> **Empreintes SHA-256** : `APP-RRR-v1.2.2.apk` → `4d388f27…108a872c1`, `RRR-Compagnon-win-x64.zip` → `fcbefdf7…054a2845`.
 >
-> **Validation des assets publiés (27/12/2026)** : `APP-RRR-v1.2.1.apk` de la release installé sur le Pixel 6a et `RRR-Compagnon-win-x64.zip` extrait dans `C:\RRR-Compagnon`. En USB (partage NCM), la manette arcade affiche `● CONNECTED` et `DISCONNECT` ; un appui sur `DISCONNECT` ramène à l'écran d'accueil. Le test Bluetooth RFCOMM de la v1.2.0 reste valable (même code de transport, même compagnon).
+> **Validation (27/12/2026)** : `APP-RRR-v1.2.2.apk` est le même build que l'APK v1.2.1 reconstruit depuis `main` (`56bb970`) : `./gradlew :app:testDebugUnitTest` → 183/183 OK (dont saut, répétition, cooldown et trame incomplète du tampon audio) et `assembleDebug` OK. Le correctif audio n'a pas encore été écouté sur le Pixel 6a (téléphone non détecté par `adb` lors de la préparation). La validation matérielle v1.2.1 reste valable pour la manette arcade et le compagnon (même archive `RRR-Compagnon-win-x64.zip`).
 >
-> **Paquet GitHub** : la même version est publiée dans la section Paquets du dépôt : [paquet `rrr` — version 1.2.0](https://github.com/Rin-svg/RRR/pkgs/container/rrr?tag=1.2.0) (`ghcr.io/rin-svg/rrr:1.2.0`, artefact OCI avec `APP-RRR-v1.2.0.apk` et `RRR-Compagnon-win-x64.zip`). Pour télécharger les deux fichiers du paquet dans le dossier courant :
+> **Paquet GitHub** : la même version est publiée dans la section Paquets du dépôt : [paquet `rrr` — version 1.2.2](https://github.com/Rin-svg/RRR/pkgs/container/rrr?tag=1.2.2) (`ghcr.io/rin-svg/rrr:1.2.2`, artefact OCI avec `APP-RRR-v1.2.2.apk` et `RRR-Compagnon-win-x64.zip`). Pour télécharger les deux fichiers du paquet dans le dossier courant :
 >
 > ```bash
-> oras pull ghcr.io/rin-svg/rrr:1.2.0
+> oras pull ghcr.io/rin-svg/rrr:1.2.2
 > ```
 >
-> Le paquet est public : aucun jeton n'est nécessaire. La version en cours est publiée sous `ghcr.io/rin-svg/rrr:1.2.1` et `ghcr.io/rin-svg/rrr:latest`, avec `APP-RRR-v1.2.1.apk` et `RRR-Compagnon-win-x64.zip`. Chaque tag du paquet contient l'APK de la release correspondante renommé d'après son tag (`APP-RRR-v<version>.apk`). Le workflow `.github/workflows/publish-package.yml` republie le paquet `ghcr.io/rin-svg/rrr` (tag version et `latest`) à chaque release publiée, avec `GITHUB_TOKEN` ; il peut aussi être lancé à la main sur un tag existant.
+> Le paquet est public : aucun jeton n'est nécessaire. La version en cours est publiée sous `ghcr.io/rin-svg/rrr:1.2.2` et `ghcr.io/rin-svg/rrr:latest`, avec `APP-RRR-v1.2.2.apk` et `RRR-Compagnon-win-x64.zip`. Chaque tag du paquet contient l'APK de la release correspondante renommé d'après son tag (`APP-RRR-v<version>.apk`). Le workflow `.github/workflows/publish-package.yml` republie le paquet `ghcr.io/rin-svg/rrr` (tag version et `latest`) à chaque release publiée, avec `GITHUB_TOKEN` ; il peut aussi être lancé à la main sur un tag existant.
 
 ### 🖥️ Compagnon Windows (PC)
 
 **Prérequis :** Windows 10 ou 11 64 bits, un réseau Wi‑Fi ou un câble USB vers le téléphone, et le Bluetooth pour le mode RFCOMM.
 
-1. Télécharge [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.1/RRR-Compagnon-win-x64.zip) dans la release.
+1. Télécharge [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.2/RRR-Compagnon-win-x64.zip) dans la release.
 2. Extrais l'archive dans un dossier, par exemple `C:\RRR-Compagnon`. Elle contient `dotnet\` (runtime .NET 10 portable, rien à installer), `ThirdParty\VIIPER\`, `Lancer-RRR-Compagnon.bat` et `LISEZ-MOI.txt`.
 3. Lance `Lancer-RRR-Compagnon.bat`. Le compagnon écoute sur UDP `45800` et RFCOMM, et prépare le service de manettes virtuelles VIIPER.
 4. Autorise l'accès réseau privé quand le pare-feu Windows le demande (ou autorise le port UDP `45800` sur réseau privé seulement).
@@ -622,7 +622,7 @@ Cette section installe RRR à partir de la version officielle **[RRR v1.2.1](htt
 
 **Prérequis :** Android 9 ou plus et le compagnon lancé sur le PC.
 
-1. Télécharge [`APP-RRR-v1.2.1.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.1/APP-RRR-v1.2.1.apk) dans la release. Le build Gradle produit ce fichier sous le nom `RRR.apk`.
+1. Télécharge [`APP-RRR-v1.2.2.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.2/APP-RRR-v1.2.2.apk) dans la release. Le build Gradle produit ce fichier sous le nom `RRR.apk`.
 2. Sur le téléphone, autorise l'installation d'applications inconnues pour le navigateur ou le gestionnaire de fichiers, puis ouvre l'APK et installe-le.
 3. Ouvre RRR, choisis le périphérique (Clavier, Souris, Manette Xbox, Manette arcade, PS4 ou PS5), puis le mode :
    - **Wi‑Fi (UDP)** : le téléphone et le PC sur le même réseau (par exemple le point d'accès Wi‑Fi du téléphone).
