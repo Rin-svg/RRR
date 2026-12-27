@@ -487,6 +487,19 @@ gantt
 
 ---
 
+### 🕹️ MAME 0.226 sur le PC (`D:\mame32`, hors dépôt)
+
+MAME 0.226 ne mappe pas **Pièce** et **Start** sur un pad XInput : ses entrées par défaut attendent `JOYCODE_1_SELECT` / `JOYCODE_1_START`, absents de la manette virtuelle VIIPER. Sans mapping, impossible d'insérer une pièce ou de lancer une partie.
+
+- `D:\mame32\mame.ini` : `ctrlr rrr` charge le profil `ctrlr/rrr.cfg`.
+- `D:\mame32\ctrlr\rrr.cfg` : `COIN1` et `P1_SELECT` ← `KEYCODE_5 OR JOYCODE_1_BUTTON8` (Back) ; `START1` et `P1_START` ← `KEYCODE_1 OR JOYCODE_1_BUTTON7` (Start). Les boutons A/B/X/Y et le levier suivent les défauts MAME (XInput).
+- `D:\mame32\cfg\*.cfg` : retirer les entrées de jeu qui écrasent le profil (par exemple `P1_JOYSTICK_UP` = NONE dans `doubledr.cfg`). MAME réécrit ces fichiers au format « diff » par rapport au profil : ne pas refaire de mapping partiel dans Tab sans refaire le profil.
+- Nécessite le focus : MAME ignore le clavier et la manette quand sa fenêtre n'est pas active.
+
+**Vérifié le 27/12/2026** (MAME fenêtré, pad virtuel VIIPER, sonde Lua sur les ports) : `Coin 1` reçoit Back, `1 Player Start` reçoit Start, le levier et A arrivent. `doubledr` passe à l'écran de sélection des personnages, le curseur suit le levier et A valide. Les autres configs de jeu (`bnzabros`, `esckids`, `avengrgs`, `bssoccera`, `dbz`, `dbzvrvs`) n'ont pas d'override d'entrées : le profil `rrr` s'applique.
+
+---
+
 ## 🔀 Workflow
 
 ### Git
