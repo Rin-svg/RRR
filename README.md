@@ -500,6 +500,24 @@ MAME 0.226 ne mappe pas **Pièce** et **Start** sur un pad XInput : ses entrées
 
 ---
 
+### 🔊 Son du jeu PC → téléphone : fin des coupures et de l'effet radio (27/12/2026)
+
+Le retour du son du jeu (UDP 45802, bouton audio des manettes Xbox, PS4 et PS5) était haché, avec un effet de radio qui cherche la station. Deux causes dans `GameAudioReceiver.kt` :
+
+- la vitesse de lecture changeait par `PlaybackParams` (0,99 / 1,0 / 1,01) avec `pitch = 1,0` : Android passait par le time-stretch Sonic (son métallique, effet de radio) et quittait le chemin basse latence ; de plus le niveau mesuré ignorait l'audio déjà dans le tampon AudioTrack, donc la vitesse basculait sans arrêt ;
+- le pré-remplissage de 60 ms ne couvrait pas le tampon AudioTrack (40 ms au minimum) : le tampon de gigue restait sous 20 ms, sous son seuil bas, d'où des coupures et des fondus à répétition.
+
+**Correction**
+
+- Plus de `PlaybackParams` : lecture nominale 1,0. La dérive d'horloge est réglée par interpolation linéaire en PCM (0,99 sous 40 ms, 1,0 entre 40 et 80 ms, 1,01 au-dessus de 80 ms), sans time-stretch ni changement de hauteur audible.
+- Pré-remplissage = capacité réelle du tampon AudioTrack (`bufferSizeInFrames`) + marge de gigue de 80 ms.
+- `AdaptiveJitterBuffer.readFrame` retourne 0 quand une trame n'est pas complète (le fondu sortant est écrit à la place), et la reprise après une coupure se fait en fondu court.
+- Constantes : marge 80 ms, cible 60 ms, rattrapage au-delà de 160 ms, capacité 640 ms.
+
+**Tests** : `./gradlew :app:testDebugUnitTest` → **183/183** (dont `readCadenceRegulatesBufferByLinearResampling` et `readFrameReturnsZeroUntilFrameIsComplete`) ; `assembleDebug` OK (`RRR.apk`). Pas encore essayé sur le Pixel 6a (téléphone non branché au moment du correctif) : installer le nouvel APK et écouter le son du jeu.
+
+---
+
 ## 🔀 Workflow
 
 ### Git
