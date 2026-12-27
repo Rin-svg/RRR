@@ -84,7 +84,7 @@ Le Session ID alloué dans `HELLO_ACK` est repris dans les messages `PAIR`. Le t
 
 ### OPEN et READY
 
-- `OPEN` contient un octet identifiant le périphérique demandé : `0x01` clavier, `0x02` souris, `0x03` ordinateur (clavier et souris), `0x10` Xbox, `0x11` PS4 ou `0x12` PS5.
+- `OPEN` contient un octet identifiant le périphérique demandé : `0x01` clavier, `0x02` souris, `0x03` ordinateur (clavier et souris), `0x10` Xbox, `0x11` PS4, `0x12` PS5, `0x13` manette arcade (profil Xbox 360) ou `0x14` manette arcade (profil DualShock 4).
 - `READY` a une charge utile vide et confirme l'ouverture du périphérique demandé dans `OPEN`.
 - En cas d'échec, le PC envoie `ERROR` au lieu de `READY`.
 - La manette arcade du téléphone est exposée au PC comme une manette Xbox (`0x10`, profil XBOX par défaut) ou une DualShock 4 (`0x11`, profil PS4) : aucun identifiant supplémentaire n'est nécessaire.
@@ -97,7 +97,7 @@ Le Session ID alloué dans `HELLO_ACK` est repris dans les messages `PAIR`. Le t
 
 **Souris** — `buttons:u8`, `x:i32`, `y:i32`, `wheelVertical:i32`, `wheelHorizontal:i32`. Les bits 0 à 4 de `buttons` désignent gauche, droite, milieu, arrière et avant ; les bits 5 à 7 doivent être nuls. `x`, `y` et les molettes sont des positions cumulées depuis OPEN, initialisées à zéro ; elles ne sont pas des deltas. Le compagnon calcule le déplacement à partir de la dernière position acceptée. Le téléphone fait envelopper chaque cumul modulo 2^32 (`wrapToInt32`) et le compagnon reconstruit le delta sur 64 bits puis le ramène au delta signé 32 bits le plus proche : les sessions très longues restent exactes sans fermeture ni saut lors d'un passage par `Int32.MaxValue` / `Int32.MinValue`. Pour relâcher les boutons, le téléphone envoie `buttons=0` et conserve les compteurs cumulés des axes et molettes ; remettre ces compteurs à zéro pendant la session produirait un déplacement inverse.
 
-**Manette** (`OPEN=0x10` Xbox 360, `0x11` PS4 DualShock 4 ou `0x12` PS5 DualSense) — `buttons:u16`, `dpad:u8`, `leftX:i16`, `leftY:i16`, `rightX:i16`, `rightY:i16`, `leftTrigger:u8`, `rightTrigger:u8`. Chaque identifiant `OPEN` tente d'abord de créer son périphérique virtuel natif distinct côté PC :
+**Manette** (`OPEN=0x10` Xbox 360, `0x11` PS4 DualShock 4, `0x12` PS5 DualSense, `0x13` ou `0x14` manette arcade : même état `STATE` qu'une manette, le compagnon l'annonce comme « Manette arcade » et pilote le profil compatible Xbox 360 ou DualShock 4) — `buttons:u16`, `dpad:u8`, `leftX:i16`, `leftY:i16`, `rightX:i16`, `rightY:i16`, `leftTrigger:u8`, `rightTrigger:u8`. Chaque identifiant `OPEN` tente d'abord de créer son périphérique virtuel natif distinct côté PC :
 - `0x10` → Xbox 360 (XInput)
 - `0x11` → Sony DualShock 4 (`VID 0x054C`, `PID 0x09CC` v2 ou `0x05C4` v1)
 - `0x12` → Sony DualSense (`VID 0x054C`, `PID 0x0CE6`)

@@ -5,11 +5,12 @@ import java.net.InetAddress
 import java.net.NetworkInterface
 
 /**
- * Décrit les sous-réseaux IPv4 des interfaces USB (partage de connexion RNDIS : rndis0/usb0).
+ * Décrit les sous-réseaux IPv4 des interfaces USB (partage de connexion RNDIS ou NCM :
+ * rndis0/usb0 sur la plupart des téléphones, ncm0 sur le Pixel 6a).
  * Sert à vérifier qu'une adresse enregistrée appartient encore au réseau USB courant.
  */
 object AndroidLocalNetworks {
-    private val usbInterfaceNamePattern = Regex("^(rndis|usb)\\d*$")
+    private val usbInterfaceNamePattern = Regex("^(rndis|usb|ncm)\\d*$")
     private val ipv4Pattern = Regex("^(?:\\d{1,3}\\.){3}\\d{1,3}$")
 
     fun isUsbInterfaceName(name: String): Boolean =

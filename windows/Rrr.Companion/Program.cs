@@ -106,6 +106,26 @@ internal static class Program
 
             window.UpdateTransportAvailability(NetworkEnvironment.DetectTransports(bluetoothReady));
 
+            // Les interfaces réseau changent pendant la vie du compagnon (partage USB activé
+            // ou coupé, Wi-Fi). On rafraîchit les pastilles pour que l'USB apparaisse « Prêt »
+            // dès que le partage de connexion USB est actif, sans redémarrer le compagnon.
+            _ = Task.Run(async () =>
+            {
+                while (!cancellation.IsCancellationRequested)
+                {
+                    try
+                    {
+                        await Task.Delay(2000, cancellation.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+
+                    window.UpdateTransportAvailability(NetworkEnvironment.DetectTransports(bluetoothReady));
+                }
+            }, cancellation.Token);
+
             _ = Task.Run(() =>
             {
                 FirewallCheckResult firewall = NetworkEnvironment.CheckUdpFirewall(udpServer.LocalPort);
