@@ -509,12 +509,13 @@ Le retour du son du jeu (UDP 45802, bouton audio des manettes Xbox, PS4 et PS5) 
 
 **Correction**
 
-- Plus de `PlaybackParams` : lecture nominale 1,0. La dérive d'horloge est réglée par interpolation linéaire en PCM (0,99 sous 40 ms, 1,0 entre 40 et 80 ms, 1,01 au-dessus de 80 ms), sans time-stretch ni changement de hauteur audible.
-- Pré-remplissage = capacité réelle du tampon AudioTrack (`bufferSizeInFrames`) + marge de gigue de 80 ms.
+- Plus de `PlaybackParams` ni d'interpolation : lecture à vitesse fixe **1,0** (copie PCM exacte), la hauteur du son ne change jamais.
+- Dérive d'horloge corrigée par trame entière avec fondu enchaîné de 2,5 ms : au-dessus de 80 ms, saute une trame (10 ms) ; sous 40 ms, répète la trame lue (10 ms). Une seule correction par 250 ms au plus (`MIN_CORRECTION_INTERVAL_FRAMES = 25`).
+- Pré-remplissage = capacité réelle du tampon AudioTrack (`bufferSizeInFrames`) + marge de gigue de 60 ms.
 - `AdaptiveJitterBuffer.readFrame` retourne 0 quand une trame n'est pas complète (le fondu sortant est écrit à la place), et la reprise après une coupure se fait en fondu court.
-- Constantes : marge 80 ms, cible 60 ms, rattrapage au-delà de 160 ms, capacité 640 ms.
+- Constantes : marge et cible 60 ms, seuils bas/haut 40/80 ms, gros rattrapage au-delà de 160 ms, capacité 640 ms.
 
-**Tests** : `./gradlew :app:testDebugUnitTest` → **183/183** (dont `readCadenceRegulatesBufferByLinearResampling` et `readFrameReturnsZeroUntilFrameIsComplete`) ; `assembleDebug` OK (`RRR.apk`). Pas encore essayé sur le Pixel 6a (téléphone non branché au moment du correctif) : installer le nouvel APK et écouter le son du jeu.
+**Tests** : `./gradlew :app:testDebugUnitTest` → **183/183** (dont `skipsOneWholeFrameWithCrossfadeAboveHighWatermark`, `repeatsOneFrameWithCrossfadeBelowLowWatermarkAndHonoursCooldown` et `readFrameReturnsZeroUntilFrameIsComplete`) ; `assembleDebug` OK (`RRR.apk`). Pas encore essayé sur le Pixel 6a (téléphone non branché au moment du correctif) : installer le nouvel APK et écouter le son du jeu.
 
 ---
 
