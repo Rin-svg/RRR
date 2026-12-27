@@ -227,6 +227,195 @@ class GameAudioReceiverTest {
         assertEquals(0, buffer.availableBytes())
     }
 
+    private data class PlaybackSim(
+        val catchUp: Long,
+        val repeats: Long,
+        val underruns: Long,
+        val lostOrOutOfOrder: Long,
+        val maxJump: Int,
+        val rms: Double,
+        val maxSilentRun: Int,
+    )
+
+    private fun sinePacket(seq: Int): ByteArray {
+        val packet = ByteArray(GameAudioReceiver.PACKET_BYTES)
+        packet[0] = (seq and 0xff).toByte()
+        packet[1] = ((seq shr 8) and 0xff).toByte()
+        packet[2] = ((seq shr 16) and 0xff).toByte()
+        packet[3] = ((seq shr 24) and 0xff).toByte()
+        for (i in 0 until GameAudioReceiver.FRAME_SAMPLES) {
+            val index = seq.toLong() * GameAudioReceiver.FRAME_SAMPLES + i
+            val angle = 2.0 * Math.PI * 440.0 * index / GameAudioReceiver.SAMPLE_RATE_HZ
+            val value = (8000.0 * Math.sin(angle)).toInt()
+            val offset = GameAudioReceiver.PACKET_HEADER_BYTES + i * 2
+            packet[offset] = (value and 0xff).toByte()
+            packet[offset + 1] = ((value shr 8) and 0xff).toByte()
+        }
+        return packet
+    }
+
+    /**
+     * Simule 60 s de lecture (6000 trames de 10 ms) d'un sinus 440 Hz.
+     * - [drift] : écart d'horloge du PC par rapport au téléphone (0.005 = +0,5 %, le PC envoie plus vite).
+     * - [jitterMs] : gigue uniforme 0..jitterMs ; toutes les [spikeEvery] trames, 3 trames subissent
+     *   [spikeMs] de retard en plus. L'ordre des paquets est conservé (file FIFO).
+     * Modèle : tampon de gigue réel + AudioTrack simulé de TRACK_MIN_FRAMES trames, pré-rempli comme dans le code.
+     */
+    private fun simulate60s(
+        drift: Double,
+        jitterMs: Double,
+        spikeMs: Double = 0.0,
+        spikeEvery: Int = 0,
+        seed: Long = 7L,
+    ): PlaybackSim {
+        val frameBytes = GameAudioReceiver.FRAME_BYTES
+        val frameSamples = GameAudioReceiver.FRAME_SAMPLES
+        val ticks = 6000 // 60 s à 10 ms par trame
+        val buffer = GameAudioReceiver.AdaptiveJitterBuffer(
+            capacityBytes = GameAudioReceiver.JITTER_CAPACITY_BYTES,
+            targetBytes = GameAudioReceiver.JITTER_TARGET_BYTES,
+            maxBytes = GameAudioReceiver.JITTER_MAX_BYTES,
+        )
+        val rng = java.util.Random(seed)
+        val periodMs = GameAudioReceiver.FRAME_DURATION_MS.toDouble() / (1.0 + drift)
+        val packetCount = 6600
+        val arrivals = DoubleArray(packetCount)
+        var previousArrival = Double.NEGATIVE_INFINITY
+        for (seq in 0 until packetCount) {
+            var delay = rng.nextDouble() * jitterMs
+            if (spikeEvery > 0 && seq % spikeEvery in 1..3) delay += spikeMs
+            val arrival = maxOf(previousArrival, seq * periodMs + delay)
+            arrivals[seq] = arrival
+            previousArrival = arrival
+        }
+        var nextSeq = 0
+        fun deliverUntil(timeMs: Double) {
+            while (nextSeq < packetCount && arrivals[nextSeq] <= timeMs) {
+                buffer.writePacket(sinePacket(nextSeq), GameAudioReceiver.PACKET_BYTES)
+                nextSeq++
+            }
+        }
+
+        // Pré-remplissage du thread de lecture : capacité AudioTrack + cible de 60 ms.
+        val prefillBytes = frameBytes * GameAudioReceiver.TRACK_MIN_FRAMES + GameAudioReceiver.JITTER_TARGET_BYTES
+        while (buffer.availableBytes() < prefillBytes && nextSeq < packetCount) {
+            buffer.writePacket(sinePacket(nextSeq), GameAudioReceiver.PACKET_BYTES)
+            nextSeq++
+        }
+        val startTimeMs = arrivals[nextSeq - 1]
+
+        val trackCapacity = GameAudioReceiver.TRACK_MIN_FRAMES
+        val track = ArrayDeque<ByteArray>(trackCapacity + 1)
+        val out = ByteArray(frameBytes)
+        val lastOut = ByteArray(frameBytes)
+        var inUnderrun = false
+        var underruns = 0L
+        fun fillTrack() {
+            while (track.size < trackCapacity) {
+                if (buffer.readFrame(out, lastOut, resumeFade = inUnderrun)) {
+                    inUnderrun = false
+                } else {
+                    if (!inUnderrun) {
+                        buffer.recordUnderrun()
+                        underruns++
+                        inUnderrun = true
+                    }
+                    GameAudioReceiver.writeFadeOutFrame(
+                        out,
+                        GameAudioReceiver.lastSampleOf(lastOut),
+                        GameAudioReceiver.FADE_SAMPLES,
+                    )
+                }
+                track.addLast(out.copyOf())
+                System.arraycopy(out, 0, lastOut, 0, frameBytes)
+            }
+        }
+        fillTrack()
+
+        var previousSample = 0
+        var hasPrevious = false
+        var maxJump = 0
+        var sumSquares = 0.0
+        var sampleCount = 0L
+        var silentRun = 0
+        var maxSilentRun = 0
+        for (k in 0 until ticks) {
+            deliverUntil(startTimeMs + k * GameAudioReceiver.FRAME_DURATION_MS.toDouble())
+            val played = track.removeFirst()
+            for (i in 0 until frameSamples) {
+                val sample = readShort(played, i * 2).toInt()
+                if (hasPrevious) maxJump = maxOf(maxJump, Math.abs(sample - previousSample))
+                previousSample = sample
+                hasPrevious = true
+                sumSquares += sample.toDouble() * sample
+                sampleCount++
+                if (sample == 0) {
+                    silentRun++
+                    maxSilentRun = maxOf(maxSilentRun, silentRun)
+                } else {
+                    silentRun = 0
+                }
+            }
+            fillTrack()
+        }
+        return PlaybackSim(
+            catchUp = buffer.catchUpCount,
+            repeats = buffer.repeatCount,
+            underruns = underruns,
+            lostOrOutOfOrder = buffer.lostOrOutOfOrderPackets(),
+            maxJump = maxJump,
+            rms = Math.sqrt(sumSquares / sampleCount),
+            maxSilentRun = maxSilentRun,
+        )
+    }
+
+    private fun assertContinuous(label: String, r: PlaybackSim) {
+        val details = "$label : catchUp=${r.catchUp} repeats=${r.repeats} underruns=${r.underruns} " +
+            "loss=${r.lostOrOutOfOrder} maxJump=${r.maxJump} rms=${r.rms} silent=${r.maxSilentRun}"
+        println(details)
+        assertEquals("$details (underruns)", 0L, r.underruns)
+        assertEquals("$details (pertes)", 0L, r.lostOrOutOfOrder)
+        // Un zéro isolé = passage par zéro du sinus ; une vraie coupure dure au moins une trame (480 zéros).
+        assertTrue("$details (silence prolongé)", r.maxSilentRun < 10)
+        assertTrue("$details (saut d'échantillon)", r.maxJump < 1000)
+        assertTrue("$details (niveau RMS)", r.rms > 5000.0)
+    }
+
+    @Test
+    fun networkJitterOver60sCausesNoUnderrunAndKeepsSignalContinuous() {
+        // Gigue 0-20 ms + rafales de +25 ms toutes les 4 s, sans dérive d'horloge.
+        val r = simulate60s(drift = 0.0, jitterMs = 20.0, spikeMs = 25.0, spikeEvery = 400)
+        assertContinuous("gigue seule", r)
+        assertTrue("gigue seule : corrections=${r.catchUp + r.repeats}", r.catchUp + r.repeats <= 30)
+    }
+
+    @Test
+    fun fastSenderClockSkipsFramesAndKeepsSignalContinuous() {
+        // Le PC envoie 0,5 % plus vite : ~30 trames d'excédent sur 60 s.
+        val r = simulate60s(drift = 0.005, jitterMs = 10.0)
+        assertContinuous("PC rapide +0,5 %", r)
+        val net = r.catchUp - r.repeats
+        assertTrue("PC rapide : sauts net=$net (sauts=${r.catchUp}, répétitions=${r.repeats})", net in 18..45)
+    }
+
+    @Test
+    fun slowSenderClockRepeatsFramesAndKeepsSignalContinuous() {
+        // Le PC envoie 0,5 % moins vite : ~30 trames manquantes sur 60 s.
+        val r = simulate60s(drift = -0.005, jitterMs = 10.0)
+        assertContinuous("PC lent -0,5 %", r)
+        val net = r.repeats - r.catchUp
+        assertTrue("PC lent : répétitions nettes=$net (sauts=${r.catchUp}, répétitions=${r.repeats})", net in 12..45)
+    }
+
+    @Test
+    fun jitterAndClockDriftTogetherKeepSignalContinuous() {
+        // Gigue 0-15 ms + rafales de +20 ms toutes les 4 s et PC 0,4 % plus vite.
+        val r = simulate60s(drift = 0.004, jitterMs = 15.0, spikeMs = 20.0, spikeEvery = 400)
+        assertContinuous("gigue + dérive +0,4 %", r)
+        val net = r.catchUp - r.repeats
+        assertTrue("gigue + dérive : sauts net=$net (sauts=${r.catchUp}, répétitions=${r.repeats})", net in 10..40)
+    }
+
     @Test
     fun fadeOutFrameDecaysToZeroWithinFadeWindow() {
         val frame = ByteArray(GameAudioReceiver.FRAME_BYTES)
