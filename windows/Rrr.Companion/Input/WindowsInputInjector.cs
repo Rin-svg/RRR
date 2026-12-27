@@ -34,7 +34,7 @@ internal interface IRrrGamepadInjector : IDisposable
 /// </summary>
 internal readonly record struct VirtualKey(ushort Code, ushort Scan, bool Extended);
 
-internal sealed class WindowsInputInjector : IRrrInputInjector
+internal sealed class WindowsInputInjector : IRrrInputInjector, IDisposable
 {
     private const uint InputMouse = 0;
     private const uint InputKeyboard = 1;
@@ -59,16 +59,36 @@ internal sealed class WindowsInputInjector : IRrrInputInjector
     private static readonly int InputStructSize = Marshal.SizeOf<INPUT>();
 
     private static readonly ushort[] ModifierUsages = [0xe0, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7];
+    private readonly Action<INPUT[], int>? _customSender;
+    private readonly object _mouseSync = new();
+    private readonly RfcommMouseSmoother _rfcommSmoother = new(RrrMouseSmoothing.MaxPixelsPerMs);
+    private readonly bool _enableRfcommWorkerThread;
+    private Thread? _rfcommWorker;
+    private bool _workerStop;
+    private bool _disposed;
+
     private readonly HashSet<VirtualKey> _heldKeys = [];
     private readonly INPUT[] _inputBuffer = new INPUT[MaxBufferedInputs];
     private int _inputCount;
     private byte _mouseButtons;
+    private bool _hasMouseReference;
     // Cumuls 32 bits signés : conservés en 64 bits pour calculer un delta exact
     // même au passage de Int32.MaxValue à Int32.MinValue.
     private long _mouseX;
     private long _mouseY;
     private long _wheelVertical;
     private long _wheelHorizontal;
+
+    public WindowsInputInjector()
+        : this(customSender: null, enableRfcommWorkerThread: true)
+    {
+    }
+
+    internal WindowsInputInjector(Action<INPUT[], int>? customSender, bool enableRfcommWorkerThread = false)
+    {
+        _customSender = customSender;
+        _enableRfcommWorkerThread = enableRfcommWorkerThread;
+    }
 
     public void Apply(RrrKeyboardState state)
     {
@@ -129,51 +149,223 @@ internal sealed class WindowsInputInjector : IRrrInputInjector
 
     public void Apply(RrrMouseState state, bool smoothLargeMoves)
     {
-        _inputCount = 0;
-        AppendMouseButtonChanges(_mouseButtons, state.Buttons);
-        int dx = UnwrapDelta(state.X - _mouseX);
-        int dy = UnwrapDelta(state.Y - _mouseY);
-        if (smoothLargeMoves && RrrMouseSmoothing.RequiresSplit(dx, dy))
+        lock (_mouseSync)
         {
-            // Rafale RFCOMM : le bond accumulé est découpé en 2 à 4 sous-pas égaux, envoyés
-            // comme autant d'événements MOUSEEVENTF_MOVE distincts. La somme des sous-pas est
-            // exactement (dx, dy) (télescopage entier) : aucun pixel perdu ni compté deux
-            // fois, et aucun facteur de sensibilité supplémentaire — même échelle qu'en UDP.
-            foreach ((int stepX, int stepY) in RrrMouseSmoothing.SplitDelta(dx, dy))
+            if (_disposed)
             {
+                return;
+            }
+
+            bool resync = RrrMouseSmoothing.ShouldResyncReference(
+                _hasMouseReference,
+                _mouseX,
+                _mouseY,
+                state.X,
+                state.Y);
+
+            int dx = resync ? 0 : UnwrapDelta(state.X - _mouseX);
+            int dy = resync ? 0 : UnwrapDelta(state.Y - _mouseY);
+            int wheelV = _hasMouseReference ? UnwrapDelta(state.WheelVertical - _wheelVertical) : 0;
+            int wheelH = _hasMouseReference ? UnwrapDelta(state.WheelHorizontal - _wheelHorizontal) : 0;
+            bool buttonsChanged = _mouseButtons != state.Buttons;
+            bool wheelChanged = wheelV != 0 || wheelH != 0;
+
+            // Toujours mettre à jour la référence (y compris sur keepalive / clic seul).
+            byte previousButtons = _mouseButtons;
+            _hasMouseReference = true;
+            _mouseButtons = state.Buttons;
+            _mouseX = state.X;
+            _mouseY = state.Y;
+            _wheelVertical = state.WheelVertical;
+            _wheelHorizontal = state.WheelHorizontal;
+
+            if (resync && !buttonsChanged && !wheelChanged)
+            {
+                _rfcommSmoother.Clear();
+                return;
+            }
+
+            if (smoothLargeMoves && !buttonsChanged && !wheelChanged)
+            {
+                // Mouvement RFCOMM pur : lissé par le worker dédié à 7 px/ms avec reste entier exact.
+                if (dx != 0 || dy != 0)
+                {
+                    _rfcommSmoother.Enqueue(dx, dy);
+                    EnsureRfcommWorkerLocked();
+                    Monitor.Pulse(_mouseSync);
+                }
+                return;
+            }
+
+            // Chemin immédiat (Wi-Fi/USB inchangé, ou clic / molette / resync) :
+            // vider immédiatement tout reste en attente avant chaque clic / événement discret.
+            _inputCount = 0;
+            while (_rfcommSmoother.HasPending)
+            {
+                (int pendingX, int pendingY) = _rfcommSmoother.FlushAll();
+                if (pendingX != 0 || pendingY != 0)
+                {
+                    EnqueueInput(MouseInput(pendingX, pendingY, 0, MouseMove));
+                }
+            }
+
+            if (dx != 0 || dy != 0)
+            {
+                EnqueueInput(MouseInput(dx, dy, 0, MouseMove));
+            }
+
+            AppendMouseButtonChanges(previousButtons, state.Buttons);
+            AppendWheelDelta(wheelV, vertical: true);
+            AppendWheelDelta(wheelH, vertical: false);
+            FlushInputs();
+        }
+    }
+
+    /// <summary>Vidage manuel déterministe d'un pas du worker RFCOMM (utilisé par le worker et les tests).</summary>
+    internal bool DrainSmoothedMouseStep(int elapsedMs)
+    {
+        lock (_mouseSync)
+        {
+            if (!_rfcommSmoother.HasPending)
+            {
+                return false;
+            }
+
+            (int stepX, int stepY) = _rfcommSmoother.DrainStep(elapsedMs);
+            if (stepX != 0 || stepY != 0)
+            {
+                _inputCount = 0;
                 EnqueueInput(MouseInput(stepX, stepY, 0, MouseMove));
+                FlushInputs();
+            }
+
+            return _rfcommSmoother.HasPending;
+        }
+    }
+
+    internal (long PendingX, long PendingY) PendingSmoothedMouseDelta
+    {
+        get
+        {
+            lock (_mouseSync)
+            {
+                return (_rfcommSmoother.PendingX, _rfcommSmoother.PendingY);
             }
         }
-        else if (dx != 0 || dy != 0)
-        {
-            // Un seul événement MOUSEEVENTF_MOVE combiné (dx, dy) pour une latence minimale.
-            EnqueueInput(MouseInput(dx, dy, 0, MouseMove));
-        }
-
-        AppendWheelDelta(UnwrapDelta(state.WheelVertical - _wheelVertical), vertical: true);
-        AppendWheelDelta(UnwrapDelta(state.WheelHorizontal - _wheelHorizontal), vertical: false);
-        FlushInputs();
-
-        _mouseButtons = state.Buttons;
-        _mouseX = state.X;
-        _mouseY = state.Y;
-        _wheelVertical = state.WheelVertical;
-        _wheelHorizontal = state.WheelHorizontal;
     }
 
     public void ReleaseAll()
     {
-        _inputCount = 0;
-        foreach (VirtualKey key in _heldKeys)
+        lock (_mouseSync)
         {
-            EnqueueInput(KeyboardInput(key, KeyUp));
+            _inputCount = 0;
+            // Vidage immédiat de tout reste souris avant relâchement des boutons.
+            while (_rfcommSmoother.HasPending)
+            {
+                (int pendingX, int pendingY) = _rfcommSmoother.FlushAll();
+                if (pendingX != 0 || pendingY != 0)
+                {
+                    EnqueueInput(MouseInput(pendingX, pendingY, 0, MouseMove));
+                }
+            }
+
+            foreach (VirtualKey key in _heldKeys)
+            {
+                EnqueueInput(KeyboardInput(key, KeyUp));
+            }
+
+            AppendMouseButtonChanges(_mouseButtons, 0);
+            FlushInputs();
+            _heldKeys.Clear();
+            _mouseButtons = 0;
+            // Les cumuls de référence sont conservés pour ne pas rejouer d'anciens deltas.
+        }
+    }
+
+    public void Dispose()
+    {
+        Thread? workerToJoin;
+        lock (_mouseSync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            _workerStop = true;
+            _rfcommSmoother.Clear();
+            workerToJoin = _rfcommWorker;
+            _rfcommWorker = null;
+            Monitor.PulseAll(_mouseSync);
         }
 
-        AppendMouseButtonChanges(_mouseButtons, 0);
-        FlushInputs();
-        _heldKeys.Clear();
-        _mouseButtons = 0;
-        // Les cumuls de référence sont conservés pour ne pas rejouer d'anciens deltas.
+        workerToJoin?.Join(millisecondsTimeout: 100);
+    }
+
+    private void EnsureRfcommWorkerLocked()
+    {
+        if (!_enableRfcommWorkerThread || _rfcommWorker is not null || _disposed)
+        {
+            return;
+        }
+
+        _workerStop = false;
+        _rfcommWorker = new Thread(RfcommMouseWorkerLoop)
+        {
+            IsBackground = true,
+            Name = "RrrRfcommMouseWorker",
+            Priority = ThreadPriority.AboveNormal,
+        };
+        _rfcommWorker.Start();
+    }
+
+    private void RfcommMouseWorkerLoop()
+    {
+        long lastTick = System.Diagnostics.Stopwatch.GetTimestamp();
+        while (true)
+        {
+            int stepX = 0;
+            int stepY = 0;
+            lock (_mouseSync)
+            {
+                while (!_workerStop && !_rfcommSmoother.HasPending)
+                {
+                    Monitor.Wait(_mouseSync);
+                    lastTick = System.Diagnostics.Stopwatch.GetTimestamp();
+                }
+
+                if (_workerStop)
+                {
+                    return;
+                }
+
+                long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                int elapsedMs = (int)Math.Clamp(
+                    System.Diagnostics.Stopwatch.GetElapsedTime(lastTick, now).TotalMilliseconds,
+                    1,
+                    16);
+                lastTick = now;
+
+                (stepX, stepY) = _rfcommSmoother.DrainStep(elapsedMs);
+                if (stepX != 0 || stepY != 0)
+                {
+                    _inputCount = 0;
+                    EnqueueInput(MouseInput(stepX, stepY, 0, MouseMove));
+                    try
+                    {
+                        FlushInputs();
+                    }
+                    catch (Win32Exception)
+                    {
+                        _rfcommSmoother.Clear();
+                    }
+                }
+            }
+
+            // Cadence fine (~1 ms) tant que du reste entier est en file.
+            Thread.Sleep(1);
+        }
     }
 
     /// <summary>
@@ -293,6 +485,12 @@ internal sealed class WindowsInputInjector : IRrrInputInjector
         }
 
         _inputCount = 0;
+        if (_customSender is not null)
+        {
+            _customSender(_inputBuffer, count);
+            return;
+        }
+
         uint sent = SendInput((uint)count, _inputBuffer, InputStructSize);
         if (sent != count)
         {

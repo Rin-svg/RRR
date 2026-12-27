@@ -20,7 +20,6 @@ internal static class NetworkEnvironment
     public static TransportAvailability DetectTransports(bool bluetoothServerReady)
     {
         bool wifi = false;
-        bool usb = false;
 
         try
         {
@@ -35,10 +34,6 @@ internal static class NetworkEnvironment
                 {
                     wifi = true;
                 }
-                else if (IsUsbInterface(nic))
-                {
-                    usb = true;
-                }
             }
         }
         catch
@@ -46,9 +41,10 @@ internal static class NetworkEnvironment
             wifi = true;
         }
 
-        // Loopback/RNDIS peuvent ne pas être signalés de manière uniforme :
-        // UDP 45800 écoute sur toutes les interfaces (0.0.0.0:45800).
-        return new TransportAvailability(wifi, usb, bluetoothServerReady);
+        // UDP 45800 écoute sur toutes les interfaces (0.0.0.0:45800) : le partage de connexion
+        // USB est immédiatement accepté dès le branchement du câble, même si l'interface RNDIS/NCM
+        // n'est pas encore montée au démarrage.
+        return new TransportAvailability(wifi, UsbAvailable: true, bluetoothServerReady);
     }
 
     public static string DetectUdpTransportMode(System.Net.IPAddress remoteAddress)

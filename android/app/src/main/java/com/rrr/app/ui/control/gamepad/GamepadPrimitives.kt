@@ -276,12 +276,13 @@ fun DrawScope.drawShoulderButton(
             val fillH = bounds.height * p
             val fillTop = bounds.bottom - fillH
             val chargeWarm = lerpColor(glowColor, Color(0xFFFFB74D), (p * 0.85f).coerceIn(0f, 1f))
-            val fullPulse = if (p >= 0.98f) 0.12f * ((System.nanoTime() / 45_000_000L) % 2L).toFloat() else 0f
+            // État plein (1.0f) figé de façon stable et continue : aucun clignotement ni scintillement.
+            val fullBoost = if (p >= 0.98f) 0.10f else 0f
             drawRect(
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        lerpColor(chargeWarm, Color.White, 0.35f).copy(alpha = (0.58f * p + fullPulse).coerceAtMost(0.85f)),
-                        chargeWarm.copy(alpha = (0.36f * p).coerceAtMost(0.65f)),
+                        lerpColor(chargeWarm, Color.White, 0.35f).copy(alpha = (0.58f * p + fullBoost).coerceAtMost(0.85f)),
+                        chargeWarm.copy(alpha = (0.36f * p + fullBoost * 0.5f).coerceAtMost(0.65f)),
                         glowColor.copy(alpha = 0.14f),
                     ),
                     startY = fillTop,
@@ -292,7 +293,7 @@ fun DrawScope.drawShoulderButton(
             )
             // Bright leading charge line inside trigger
             drawLine(
-                color = lerpColor(chargeWarm, Color.White, 0.6f).copy(alpha = (0.85f + fullPulse).coerceAtMost(1f)),
+                color = lerpColor(chargeWarm, Color.White, 0.6f).copy(alpha = (0.85f + fullBoost).coerceAtMost(1f)),
                 start = Offset(bounds.left + 8f, fillTop),
                 end = Offset(bounds.right - 8f, fillTop),
                 strokeWidth = 2.6f,
@@ -643,7 +644,6 @@ fun DrawScope.drawNeonFaceButton(
     radius: Float,
     color: Color,
     pressed: Boolean,
-    tactileMark: Boolean = false,
     drawSymbol: DrawScope.(Offset, Float, Color) -> Unit,
 ) {
     val boost = if (pressed) 1.45f else 1.0f
@@ -738,26 +738,6 @@ fun DrawScope.drawNeonFaceButton(
 
     // Glowing symbol inside sinks with the cap
     drawSymbol(capCenter, r * 0.48f, if (pressed) Color.White else lerpColor(color, Color.White, 0.32f))
-
-    // Repère tactile style F/J (barre sous le symbole) — repère central sur A / Croix
-    // pour localiser le bouton action principal sans regarder l'écran.
-    if (tactileMark) {
-        val barW = r * 0.44f
-        val barH = (r * 0.085f).coerceAtLeast(2.6f)
-        val barTop = capCenter.y + r * 0.40f - barH * 0.5f
-        drawRoundRect(
-            color = color.copy(alpha = 0.55f),
-            topLeft = Offset(capCenter.x - barW * 0.5f - 1.6f, barTop - 1.6f),
-            size = Size(barW + 3.2f, barH + 3.2f),
-            cornerRadius = CornerRadius((barH + 3.2f) * 0.5f),
-        )
-        drawRoundRect(
-            color = if (pressed) Color.White else Color.White.copy(alpha = 0.92f),
-            topLeft = Offset(capCenter.x - barW * 0.5f, barTop),
-            size = Size(barW, barH),
-            cornerRadius = CornerRadius(barH * 0.5f),
-        )
-    }
 }
 
 fun DrawScope.drawPsFaceSymbol(index: Int, center: Offset, halfSize: Float, color: Color, glowColor: Color) {

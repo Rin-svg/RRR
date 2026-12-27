@@ -81,6 +81,7 @@ internal sealed class CompanionWindow : Form
     private bool _detailsExpanded;
     private bool _wifiAvailable = true;
     private bool _usbAvailable;
+    private bool _udpServerListening;
     private bool _bluetoothAvailable;
     private bool _firewallBlocked;
     private string? _noticeMessage;
@@ -198,9 +199,9 @@ internal sealed class CompanionWindow : Form
         pillsRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33F));
         pillsRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-        _wifiPill.Margin = new Padding(0, 0, 6, 0);
-        _usbPill.Margin = new Padding(6, 0, 6, 0);
-        _bluetoothPill.Margin = new Padding(6, 0, 0, 0);
+        _wifiPill.Margin = new Padding(0, 0, 4, 0);
+        _usbPill.Margin = new Padding(4, 0, 4, 0);
+        _bluetoothPill.Margin = new Padding(4, 0, 0, 0);
 
         pillsRow.Controls.Add(_wifiPill, 0, 0);
         pillsRow.Controls.Add(_usbPill, 1, 0);
@@ -348,6 +349,8 @@ internal sealed class CompanionWindow : Form
         {
             _wifiAvailable = availability.WifiAvailable;
             _usbAvailable = availability.UsbAvailable;
+            // Le serveur UDP 45800 écoute déjà sur 0.0.0.0 : le partage USB est prêt immédiatement.
+            _udpServerListening = true;
             _bluetoothAvailable = availability.BluetoothAvailable;
             RefreshTransportPills();
         });
@@ -899,7 +902,7 @@ internal sealed class CompanionWindow : Form
 
         (string usbText, Color usbColor) = activeMode == "USB"
             ? ("Actif", AccentGreen)
-            : _usbAvailable
+            : (_usbAvailable || _udpServerListening)
                 ? ("Prêt", AccentCyan)
                 : ("Indisponible", PillMuted);
 
@@ -1160,8 +1163,14 @@ internal sealed class CompanionWindow : Form
             DoubleBuffered = true;
             Dock = DockStyle.Fill;
             Height = 46;
-            MinimumSize = new Size(140, 46);
+            MinimumSize = new Size(120, 46);
             BackColor = BgDark;
+        }
+
+        protected override void OnResize(EventArgs eventargs)
+        {
+            base.OnResize(eventargs);
+            Invalidate();
         }
 
         public void SetState(string status, Color dotColor)
@@ -1192,27 +1201,60 @@ internal sealed class CompanionWindow : Form
             e.Graphics.DrawPath(border, path);
 
             using SolidBrush dotBrush = new(_dotColor);
-            e.Graphics.FillEllipse(dotBrush, 14, (Height - 9) / 2, 9, 9);
+            e.Graphics.FillEllipse(dotBrush, 10, (Height - 8) / 2, 8, 8);
 
-            using Font nameFont = new("Segoe UI", 10F, FontStyle.Bold);
-            using Font statusFont = new("Segoe UI", 9.5F);
-            Rectangle nameRect = new(30, 0, Width / 2, Height);
-            Rectangle statusRect = new(Width / 2 - 4, 0, Width / 2 - 10, Height);
+            // Largeur utile entre le voyant (x=23) et la marge droite.
+            const int nameLeft = 23;
+            int right = Math.Max(nameLeft + 16, Width - 10);
+            int available = right - nameLeft;
+            const TextFormatFlags measureFlags =
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine;
 
-            TextRenderer.DrawText(
-                e.Graphics,
-                _channelName,
-                nameFont,
-                nameRect,
-                TextPrimary,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
-            TextRenderer.DrawText(
-                e.Graphics,
-                _status,
-                statusFont,
-                statusRect,
-                _dotColor,
-                TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+            // Ajuste la taille des deux polices pour que nom + état tiennent toujours en entier,
+            // sans jamais tronquer avec « ... » ni rogner un libellé (« Indisponible » compris).
+            float scale = 1f;
+            Size nameSize;
+            Size statusSize;
+            Font nameFont;
+            Font statusFont;
+            while (true)
+            {
+                nameFont = new Font("Segoe UI", Math.Max(6.0F, 9.0F * scale), FontStyle.Bold);
+                statusFont = new Font("Segoe UI", Math.Max(5.8F, 8.5F * scale));
+                nameSize = TextRenderer.MeasureText(e.Graphics, _channelName, nameFont, Size.Empty, measureFlags);
+                statusSize = TextRenderer.MeasureText(e.Graphics, _status, statusFont, Size.Empty, measureFlags);
+                if (nameSize.Width + statusSize.Width + 8 <= available || scale <= 0.62F)
+                {
+                    break;
+                }
+                nameFont.Dispose();
+                statusFont.Dispose();
+                scale -= 0.06F;
+            }
+
+            using (nameFont)
+            using (statusFont)
+            {
+                int gap = Math.Max(4, Math.Min(10, available - nameSize.Width - statusSize.Width));
+                Rectangle nameRect = new(nameLeft, 0, Math.Min(nameSize.Width + 2, available), Height);
+                int statusLeft = Math.Max(nameLeft + nameRect.Width + gap, right - statusSize.Width - 2);
+                Rectangle statusRect = new(statusLeft, 0, Math.Max(0, right - statusLeft), Height);
+
+                TextRenderer.DrawText(
+                    e.Graphics,
+                    _channelName,
+                    nameFont,
+                    nameRect,
+                    TextPrimary,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | measureFlags);
+                TextRenderer.DrawText(
+                    e.Graphics,
+                    _status,
+                    statusFont,
+                    statusRect,
+                    _dotColor,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | measureFlags);
+            }
         }
     }
 

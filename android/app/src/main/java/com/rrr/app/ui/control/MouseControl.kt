@@ -97,6 +97,7 @@ fun MouseControl(
     connected: Boolean = true,
     onSelectTab: (ControlTab) -> Unit = {},
     onDisconnect: () -> Unit = {},
+    onToggleOrientation: (currentlyPortrait: Boolean) -> Unit = {},
 ) {
     val mouse = mouseEmulator ?: remember { MouseEmulator() }
     val context = LocalContext.current
@@ -134,6 +135,8 @@ fun MouseControl(
     val cutout = WindowInsets.displayCutout.asPaddingValues()
     val padL = cutout.calculateLeftPadding(layoutDir).coerceAtLeast(14.dp)
     val padR = cutout.calculateRightPadding(layoutDir).coerceAtLeast(14.dp)
+    val padTop = cutout.calculateTopPadding().coerceAtLeast(8.dp)
+    val padBottom = cutout.calculateBottomPadding()
 
     val cleanName = targetName.substringBefore(" (").trim().ifEmpty { targetName }.take(14)
     val modeLabel = when (mode) {
@@ -153,10 +156,254 @@ fun MouseControl(
         modifier = modifier
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(Color(0xFF0E131B), Color(0xFF0A0E14), Color(0xFF07090D))))
-            .padding(start = padL, end = padR, top = 8.dp),
+            .padding(start = padL, end = padR, top = padTop, bottom = padBottom),
     ) {
+        val isPortrait = maxHeight > maxWidth
         val compact = maxHeight < 375.dp
-        val btnRowH = if (compact) 76.dp else 94.dp
+        val btnRowH = when {
+            isPortrait -> 108.dp
+            compact -> 76.dp
+            else -> 94.dp
+        }
+
+        val toggleOrientationButton: @Composable () -> Unit = {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xFF132635))
+                    .border(1.dp, MsCyan.copy(alpha = 0.7f), RoundedCornerShape(50))
+                    .clickable {
+                        haptics.buttonPress()
+                        onToggleOrientation(isPortrait)
+                    }
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = if (isPortrait) "Paysage" else "Portrait",
+                    color = MsCyan,
+                    fontSize = if (compact) 7.5.sp else 8.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        if (isPortrait) {
+            // ── Mise en page Portrait : grand pavé tactile au pouce + boutons en bas ──
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // Top compact header (2 rows)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Brush.verticalGradient(listOf(Color(0xFF1A202C), Color(0xFF11161F))))
+                        .border(1.1.dp, Color(0xFF39485C), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(cleanName, color = MsTextMain, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                val dotCol = when {
+                                    sender.isDemoMode -> Color(0xFFF5B84B)
+                                    txPulse -> Color.White
+                                    connected -> MsGreen
+                                    else -> Color(0xFFF5B84B)
+                                }
+                                Box(Modifier.size(if (txPulse) 8.dp else 6.dp).clip(CircleShape).background(dotCol))
+                                Text(
+                                    "$modeLabel · $latencyText",
+                                    color = if (sender.isDemoMode) Color(0xFFF5B84B) else MsGreen,
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            toggleOrientationButton()
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color(0xFF2B1418))
+                                    .border(1.dp, MsRed.copy(alpha = 0.7f), RoundedCornerShape(50))
+                                    .clickable { onDisconnect() }
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Box(Modifier.size(5.dp).clip(CircleShape).background(MsRed))
+                                Text("OFF", color = MsRed, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0xFF0E131B))
+                                .border(1.dp, Color(0xFF2D3A4D), RoundedCornerShape(50))
+                                .padding(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            listOf(ControlTab.MOUSE, ControlTab.KEYBOARD, ControlTab.GAMEPAD).forEach { tab ->
+                                val selected = tab == ControlTab.MOUSE
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (selected) Color(0xFF1A5272) else Color.Transparent)
+                                        .border(if (selected) 1.dp else 0.dp, if (selected) MsCyan else Color.Transparent, RoundedCornerShape(50))
+                                        .clickable {
+                                            if (!selected) {
+                                                haptics.buttonPress()
+                                                onSelectTab(tab)
+                                            }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                                ) {
+                                    Text(
+                                        tab.label,
+                                        color = if (selected) Color.White else MsTextDim,
+                                        fontSize = 8.5.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    )
+                                }
+                            }
+                        }
+                        Text("DPI 1200 · $batteryText", color = MsTextDim, fontSize = 8.sp)
+                    }
+                }
+
+                // Compact side buttons bar (PRÉC. / SUIV.) so trackpad keeps full width
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(40.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    SideMouseButton(
+                        arrow = "←",
+                        label = "PRÉC.",
+                        pressed = MouseButton.BACK in buttons,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        onPress = { send(MouseEvent.ButtonDown(MouseButton.BACK)) },
+                        onRelease = { send(MouseEvent.ButtonUp(MouseButton.BACK)) },
+                    )
+                    SideMouseButton(
+                        arrow = "→",
+                        label = "SUIV.",
+                        pressed = MouseButton.FORWARD in buttons,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        onPress = { send(MouseEvent.ButtonDown(MouseButton.FORWARD)) },
+                        onRelease = { send(MouseEvent.ButtonUp(MouseButton.FORWARD)) },
+                    )
+                }
+
+                // Grand pavé tactile au pouce (sens relatif dx, dy et scroll 2 doigts inchangés)
+                TouchpadSurface(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    showDots = true,
+                    showCrosshair = true,
+                    showScrollRail = true,
+                    scrollRailWidth = 34.dp,
+                    scrollModeHeld = wheelScrolling,
+                    cornerRadius = 20.dp,
+                    glowBorder = true,
+                    onMove = { dx, dy -> send(MouseEvent.Move(dx, dy)) },
+                    onLeftClick = {
+                        send(MouseEvent.ButtonDown(MouseButton.LEFT))
+                        send(MouseEvent.ButtonUp(MouseButton.LEFT))
+                    },
+                    onRightClick = {
+                        send(MouseEvent.ButtonDown(MouseButton.RIGHT))
+                        send(MouseEvent.ButtonUp(MouseButton.RIGHT))
+                    },
+                    onScroll = { steps -> send(MouseEvent.Scroll(steps)) },
+                    onScrollHV = { v, h -> send(MouseEvent.Scroll(v, h)) },
+                ) {
+                    Text(
+                        text = if (wheelScrolling) "MODE SCROLL ACTIF — glissez sur le pavé"
+                        else "PAVÉ TACTILE · MULTITOUCH & GESTES",
+                        color = if (wheelScrolling) MsCyan else MsTextDim.copy(alpha = 0.65f),
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.6.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 10.dp),
+                    )
+                }
+
+                // Rangée Clic gauche / Molette / Clic droit en bas
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(btnRowH),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BigMouseButton(
+                        label = "CLIC GAUCHE",
+                        pressed = MouseButton.LEFT in buttons,
+                        cyanGlow = true,
+                        isLeft = true,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        onPress = { send(MouseEvent.ButtonDown(MouseButton.LEFT)) },
+                        onRelease = { send(MouseEvent.ButtonUp(MouseButton.LEFT)) },
+                    )
+                    ScrollWheelWidget(
+                        active = wheelScrolling || MouseButton.MIDDLE in buttons,
+                        modifier = Modifier.width(68.dp).fillMaxHeight(),
+                        onScrollSteps = { steps -> send(MouseEvent.Scroll(steps)) },
+                        onMiddleClick = {
+                            send(MouseEvent.ButtonDown(MouseButton.MIDDLE))
+                            send(MouseEvent.ButtonUp(MouseButton.MIDDLE))
+                        },
+                        onActiveChange = { wheelScrolling = it },
+                    )
+                    BigMouseButton(
+                        label = "CLIC DROIT",
+                        pressed = MouseButton.RIGHT in buttons,
+                        cyanGlow = false,
+                        isLeft = false,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        onPress = { send(MouseEvent.ButtonDown(MouseButton.RIGHT)) },
+                        onRelease = { send(MouseEvent.ButtonUp(MouseButton.RIGHT)) },
+                    )
+                }
+
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                            .background(Color(0xFF141A24))
+                            .border(1.dp, Color(0xFF2D394A), RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp))
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = "1000 Hz · Latence: $latencyText · Portrait",
+                            color = MsTextDim,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        } else {
 
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp)) {
             // ── Wide Top Status & Tab Switcher Pill ──────────────────────────
@@ -239,6 +486,7 @@ fun MouseControl(
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            toggleOrientationButton()
                             Text("DPI 1200", color = MsTextDim, fontSize = 7.5.sp)
                             Text("Battery $batteryText", color = MsTextDim, fontSize = 7.5.sp)
                             Row(
@@ -394,6 +642,7 @@ fun MouseControl(
                     )
                 }
             }
+        }
         }
     }
 }

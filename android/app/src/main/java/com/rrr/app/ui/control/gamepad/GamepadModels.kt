@@ -96,6 +96,7 @@ data class GamepadVisualState(
     val isDemoMode: Boolean = false,
     val txPulse: Boolean = false,
     val keyboardZonePressed: Boolean = false,
+    val customizeZonePressed: Boolean = false,
     val disconnectZonePressed: Boolean = false,
     val micActive: Boolean = false,
     val gameAudioActive: Boolean = false,
@@ -147,6 +148,11 @@ sealed interface HitZone {
         override val priority: Int = 20,
     ) : HitZone
 
+    data class Customize(
+        val rect: Rect,
+        override val priority: Int = 20,
+    ) : HitZone
+
     data class Disconnect(
         val rect: Rect,
         override val priority: Int = 20,
@@ -164,11 +170,25 @@ sealed interface HitZone {
         override val priority: Int = 22,
     ) : HitZone
 
-    /** Capsule XBOX / PS4 du stick arcade : change le profil exposé au PC. */
+    /** Ancienne capsule XBOX / PS4 (conservée pour compatibilité). */
     data class ToggleProfile(
         val rect: Rect,
         override val priority: Int = 22,
     ) : HitZone
+
+    /** Bouton de redirection directe du bandeau arcade (PS4, PS5, Clavier / Souris). */
+    data class RedirectArcade(
+        val target: ArcadeRedirectTarget,
+        val rect: Rect,
+        override val priority: Int = 22,
+    ) : HitZone
+}
+
+/** Écrans accessibles directement depuis le bandeau du stick arcade. */
+enum class ArcadeRedirectTarget {
+    PS4,
+    PS5,
+    DESKTOP,
 }
 
 /**

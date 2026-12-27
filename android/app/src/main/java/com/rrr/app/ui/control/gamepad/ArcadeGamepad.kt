@@ -29,7 +29,7 @@ import kotlin.math.sin
  * Toutes les coordonnées sont dans l'espace design 1000 x 540, comme les autres manettes.
  */
 private object ArcadeLayout {
-    val Panel = Rect(28f, 84f, 971f, 520f)
+    val Panel = Rect(28f, 84f, 971f, 486f)
 
     val LeverCenter = Offset(238f, 297f)
     const val LeverRadius = 116f
@@ -41,14 +41,17 @@ private object ArcadeLayout {
     const val LabelRadius = 152f
     const val OuterRingRadius = 158f
 
-    val SelectPill = Rect(156f, 24f, 315f, 54f)
-    val StartPill = Rect(331f, 24f, 504f, 54f)
-    val ConnectionPill = Rect(516f, 24f, 623f, 54f)
-    val AudioPill = Rect(635f, 24f, 735f, 54f)
-    val ProfilePill = Rect(747f, 24f, 873f, 54f)
-    val StatusPill = Rect(888f, 24f, 982f, 54f)
+    val SelectPill = Rect(140f, 24f, 268f, 54f)
+    val StartPill = Rect(276f, 24f, 404f, 54f)
+    val AudioPill = Rect(412f, 24f, 504f, 54f)
+    val Ps4Pill = Rect(512f, 24f, 576f, 54f)
+    val Ps5Pill = Rect(584f, 24f, 648f, 54f)
+    val DesktopPill = Rect(656f, 24f, 818f, 54f)
+    val StatusPill = Rect(866f, 24f, 976f, 54f)
 
-    val DisconnectPill = Rect(792f, 458f, 956f, 498f)
+    val OpenKeyboardPill = Rect(130f, 490f, 466f, 538f)
+    val CustomizePill = Rect(470f, 490f, 700f, 538f)
+    val DisconnectPill = Rect(704f, 490f, 870f, 538f)
 
     const val ButtonRadius = 50f
 
@@ -79,8 +82,9 @@ fun buildArcadeHitZones(): List<HitZone> = buildList {
     add(HitZone.RectButton(GamepadButton.BACK, ArcadeLayout.SelectPill))
     add(HitZone.RectButton(GamepadButton.START, ArcadeLayout.StartPill))
     add(HitZone.ToggleGameAudioRect(ArcadeLayout.AudioPill))
-    add(HitZone.ToggleProfile(ArcadeLayout.ProfilePill))
-    add(HitZone.Disconnect(ArcadeLayout.DisconnectPill))
+    add(HitZone.RedirectArcade(ArcadeRedirectTarget.PS4, ArcadeLayout.Ps4Pill))
+    add(HitZone.RedirectArcade(ArcadeRedirectTarget.PS5, ArcadeLayout.Ps5Pill))
+    add(HitZone.RedirectArcade(ArcadeRedirectTarget.DESKTOP, ArcadeLayout.DesktopPill))
     add(
         HitZone.Stick(
             isLeft = true,
@@ -91,6 +95,38 @@ fun buildArcadeHitZones(): List<HitZone> = buildList {
     ArcadeLayout.buttons.forEach { spec ->
         add(HitZone.Button(button = spec.button, center = spec.center, radius = ArcadeLayout.ButtonRadius))
     }
+    add(HitZone.OpenKeyboard(ArcadeLayout.OpenKeyboardPill, priority = 25))
+    add(HitZone.Customize(ArcadeLayout.CustomizePill, priority = 25))
+    add(HitZone.Disconnect(ArcadeLayout.DisconnectPill, priority = 25))
+}
+
+/** Emprises visuelles exactes des 9 éléments éditables du stick arcade. */
+internal fun buildArcadeControlGeometries(): Map<GamepadControlId, GamepadControlGeometry> {
+    val result = LinkedHashMap<GamepadControlId, GamepadControlGeometry>()
+    fun circleBounds(center: Offset, radius: Float) =
+        Rect(center.x - radius, center.y - radius, center.x + radius, center.y + radius)
+    val leverBounds = circleBounds(ArcadeLayout.LeverCenter, ArcadeLayout.OuterRingRadius)
+    result[GamepadControlId.LEFT_STICK] = GamepadControlGeometry(
+        id = GamepadControlId.LEFT_STICK,
+        pivot = leverBounds.center,
+        baseBounds = leverBounds,
+    )
+    ArcadeLayout.buttons.forEach { spec ->
+        val id = when (spec.button) {
+            GamepadButton.X -> GamepadControlId.ARCADE_X
+            GamepadButton.Y -> GamepadControlId.ARCADE_Y
+            GamepadButton.RB -> GamepadControlId.ARCADE_RB
+            GamepadButton.LB -> GamepadControlId.ARCADE_LB
+            GamepadButton.A -> GamepadControlId.ARCADE_A
+            GamepadButton.B -> GamepadControlId.ARCADE_B
+            GamepadButton.RT -> GamepadControlId.ARCADE_RT
+            GamepadButton.LT -> GamepadControlId.ARCADE_LT
+            else -> null
+        } ?: return@forEach
+        val bounds = circleBounds(spec.center, ArcadeLayout.ButtonRadius)
+        result[id] = GamepadControlGeometry(id = id, pivot = bounds.center, baseBounds = bounds)
+    }
+    return result
 }
 
 fun DrawScope.drawArcadeGamepad(
@@ -98,6 +134,8 @@ fun DrawScope.drawArcadeGamepad(
     state: GamepadVisualState,
     textMeasurer: TextMeasurer,
     density: Density,
+    layout: GamepadLayoutConfig = GamepadLayoutConfig.EMPTY,
+    geometries: Map<GamepadControlId, GamepadControlGeometry> = emptyMap(),
 ) {
     drawRect(
         color = Color(0xFF05080C),
@@ -106,16 +144,35 @@ fun DrawScope.drawArcadeGamepad(
     )
     drawArcadePanel()
     drawArcadeTopBar(state, textMeasurer, density)
-    drawArcadeLever(state, textMeasurer, density)
+    drawEditableControl(GamepadControlId.LEFT_STICK, geometries, layout) {
+        drawArcadeLever(state, textMeasurer, density)
+    }
     ArcadeLayout.buttons.forEach { spec ->
         val pressed = when (spec.button) {
             GamepadButton.LT -> state.leftTrigger >= 0.5f
             GamepadButton.RT -> state.rightTrigger >= 0.5f
             else -> spec.button in state.heldButtons
         }
-        drawArcadeButton(spec, pressed, textMeasurer, density)
+        val id = when (spec.button) {
+            GamepadButton.X -> GamepadControlId.ARCADE_X
+            GamepadButton.Y -> GamepadControlId.ARCADE_Y
+            GamepadButton.RB -> GamepadControlId.ARCADE_RB
+            GamepadButton.LB -> GamepadControlId.ARCADE_LB
+            GamepadButton.A -> GamepadControlId.ARCADE_A
+            GamepadButton.B -> GamepadControlId.ARCADE_B
+            GamepadButton.RT -> GamepadControlId.ARCADE_RT
+            GamepadButton.LT -> GamepadControlId.ARCADE_LT
+            else -> null
+        }
+        if (id != null) {
+            drawEditableControl(id, geometries, layout) {
+                drawArcadeButton(spec, pressed, textMeasurer, density)
+            }
+        } else {
+            drawArcadeButton(spec, pressed, textMeasurer, density)
+        }
     }
-    drawArcadeDisconnectButton(state, textMeasurer, density)
+    drawArcadeBottomDock(state, textMeasurer, density)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -171,96 +228,143 @@ private fun DrawScope.drawArcadeTopBar(
     )
     drawGlowCircle(Offset(120f, 40f), 5.5f, GamepadPalette.ArcadeTeal, coreWidth = 2.4f, intensity = 1.0f, brightCore = true)
 
-    // SELECT / SHARE -> BACK
+    // SELECT -> BACK (libellé compact)
     val selectPressed = GamepadButton.BACK in state.heldButtons
     drawArcadePill(ArcadeLayout.SelectPill, selectPressed, GamepadPalette.ArcadeTeal)
-    drawSelectIcon(Offset(174f, 39f), if (selectPressed) Color.White else iconColor)
+    drawSelectIcon(Offset(158f, 39f), if (selectPressed) Color.White else iconColor)
     drawDesignText(
-        textMeasurer, density, "SELECT / SHARE", Offset(186f, 39f), 12.5f, textColor,
-        letterSpacingUnits = 0.3f, anchorStart = true,
+        textMeasurer, density, "SELECT", Offset(170f, 39f), 11.5f, textColor,
+        weight = FontWeight.SemiBold, letterSpacingUnits = 0.3f, anchorStart = true,
     )
 
-    // START / OPTIONS -> START
+    // START -> START
     val startPressed = GamepadButton.START in state.heldButtons
     drawArcadePill(ArcadeLayout.StartPill, startPressed, GamepadPalette.ArcadeTeal)
-    drawPlayIcon(Offset(351f, 39f), if (startPressed) Color.White else iconColor)
+    drawPlayIcon(Offset(294f, 39f), if (startPressed) Color.White else iconColor)
     drawDesignText(
-        textMeasurer, density, "START / OPTIONS", Offset(366f, 39f), 12.5f, textColor,
-        letterSpacingUnits = 0.3f, anchorStart = true,
+        textMeasurer, density, "START", Offset(306f, 39f), 11.5f, textColor,
+        weight = FontWeight.SemiBold, letterSpacingUnits = 0.3f, anchorStart = true,
     )
 
     // AUDIO (retour audio du PC, comme le bouton MUTE des manettes)
     drawArcadePill(ArcadeLayout.AudioPill, state.gameAudioActive, GamepadPalette.ArcadeTeal)
-    drawSpeakerIcon(Offset(652f, 39f), if (state.gameAudioActive) GamepadPalette.ArcadeTeal else iconColor)
-    // État de la liaison au PC : CONNECTED / CONNECTING, comme sur les autres manettes
-    val statusColor = when {
-        state.isDemoMode -> GamepadPalette.StatusConnecting
-        state.txPulse -> Color.White
-        state.connected -> GamepadPalette.StatusConnected
-        else -> GamepadPalette.StatusConnecting
-    }
-    val statusText = when {
-        state.isDemoMode -> "APERÇU"
-        state.connected -> "CONNECTED"
-        else -> "CONNECTING"
-    }
-    drawArcadePill(ArcadeLayout.ConnectionPill, false, GamepadPalette.ArcadeTeal)
-    val connY = ArcadeLayout.ConnectionPill.center.y
-    drawCircle(statusColor.copy(alpha = if (state.txPulse) 0.55f else 0.35f), if (state.txPulse) 9f else 7f, Offset(533f, connY))
-    drawCircle(statusColor, 3.8f, Offset(533f, connY))
+    drawSpeakerIcon(Offset(430f, 39f), if (state.gameAudioActive) GamepadPalette.ArcadeTeal else iconColor)
     drawDesignText(
-        textMeasurer, density, statusText, Offset(545f, connY), 10.5f,
-        if (state.isDemoMode) GamepadPalette.StatusConnecting
-        else if (state.connected) GamepadPalette.StatusConnected else GamepadPalette.StatusConnecting,
-        weight = FontWeight.SemiBold, letterSpacingUnits = 0.2f, anchorStart = true,
-    )
-
-    drawDesignText(
-        textMeasurer, density, "AUDIO", Offset(667f, 39f), 12.5f,
+        textMeasurer, density, "AUDIO", Offset(443f, 39f), 11.5f,
         if (state.gameAudioActive) GamepadPalette.ArcadeTeal else textColor,
-        weight = FontWeight.SemiBold, letterSpacingUnits = 0.4f, anchorStart = true,
+        weight = FontWeight.SemiBold, letterSpacingUnits = 0.3f, anchorStart = true,
     )
 
-    // Sélecteur de profil XBOX / PS4 : le mot actif est en surbrillance
-    drawArcadePill(ArcadeLayout.ProfilePill, false, GamepadPalette.ArcadeTeal)
-    drawPersonIcon(Offset(766f, 39f), iconColor)
-    drawProfileLabel(state.arcadeProfile, Offset(780f, 39f), textMeasurer, density)
+    // Boutons compacts de redirection directe : PS4, PS5, Clavier / Souris.
+    drawArcadeRedirectPill(ArcadeLayout.Ps4Pill, "PS4", textMeasurer, density)
+    drawArcadeRedirectPill(ArcadeLayout.Ps5Pill, "PS5", textMeasurer, density)
+    drawArcadeRedirectPill(ArcadeLayout.DesktopPill, "CLAVIER / SOURIS", textMeasurer, density, sizeUnits = 10.5f)
 
     // État de la liaison : batterie du téléphone + icône du transport
     drawArcadePill(ArcadeLayout.StatusPill, false, GamepadPalette.ArcadeTeal)
-    drawBatteryIcon(Offset(914f, 39f), state.batteryPercent, state.isCharging)
+    drawBatteryIcon(Offset(892f, 39f), state.batteryPercent, state.isCharging)
     when (state.linkLabel) {
-        "RFCOMM" -> drawBluetoothIcon(Offset(954f, 39f), 15f, iconColor)
-        "USB" -> drawUsbIcon(Offset(954f, 39f), 15f, iconColor)
-        else -> drawWifiIcon(Offset(954f, 39f), 15f, iconColor)
+        "RFCOMM" -> drawBluetoothIcon(Offset(942f, 39f), 15f, iconColor)
+        "USB" -> drawUsbIcon(Offset(942f, 39f), 15f, iconColor)
+        else -> drawWifiIcon(Offset(942f, 39f), 15f, iconColor)
     }
 }
 
-private fun DrawScope.drawProfileLabel(
-    profile: ArcadeProfile,
-    start: Offset,
+private fun DrawScope.drawArcadeRedirectPill(
+    rect: Rect,
+    label: String,
+    textMeasurer: TextMeasurer,
+    density: Density,
+    sizeUnits: Float = 11.5f,
+) {
+    drawArcadePill(rect, false, GamepadPalette.ArcadeTeal)
+    drawDesignText(
+        textMeasurer, density, label, rect.center, sizeUnits, Color(0xFFD6E4F0),
+        weight = FontWeight.SemiBold, letterSpacingUnits = 0.2f,
+    )
+}
+
+private fun DrawScope.drawArcadeBottomDock(
+    state: GamepadVisualState,
     textMeasurer: TextMeasurer,
     density: Density,
 ) {
-    val size = 12.5f
-    val spacing = 0.3f
-    val active = GamepadPalette.ArcadeTeal
-    val dim = Color(0xFF8296A8)
-    val xboxWidth = measureDesignTextWidth(textMeasurer, density, "XBOX", size, FontWeight.SemiBold, spacing)
-    val sepWidth = measureDesignTextWidth(textMeasurer, density, " / ", size, FontWeight.SemiBold, spacing)
-    drawDesignText(
-        textMeasurer, density, "XBOX", start, size,
-        if (profile == ArcadeProfile.XBOX) active else dim,
-        letterSpacingUnits = spacing, anchorStart = true,
+    val dock = Rect(28f, 486f, 971f, 540f)
+    drawRoundRect(
+        brush = Brush.verticalGradient(listOf(Color(0xFF141C22), Color(0xFF0A0E12)), startY = dock.top, endY = dock.bottom),
+        topLeft = dock.topLeft,
+        size = dock.size,
+        cornerRadius = CornerRadius(18f),
+    )
+    drawRoundRect(
+        color = Color(0xFF27313C),
+        topLeft = dock.topLeft,
+        size = dock.size,
+        cornerRadius = CornerRadius(18f),
+        style = Stroke(1.2f),
+    )
+
+    // Clavier / Souris (raccourci dock, comme les manettes natives)
+    val kbRect = ArcadeLayout.OpenKeyboardPill
+    drawRoundRect(
+        color = if (state.keyboardZonePressed) Color(0xFF1A433B) else Color(0xFF102421),
+        topLeft = kbRect.topLeft,
+        size = kbRect.size,
+        cornerRadius = CornerRadius(20f),
+    )
+    drawRoundRect(
+        color = if (state.keyboardZonePressed) Color.White else GamepadPalette.ArcadeTeal.copy(alpha = 0.72f),
+        topLeft = kbRect.topLeft,
+        size = kbRect.size,
+        cornerRadius = CornerRadius(20f),
+        style = Stroke(1.1f),
     )
     drawDesignText(
-        textMeasurer, density, " / ", Offset(start.x + xboxWidth, start.y), size, dim,
-        letterSpacingUnits = spacing, anchorStart = true,
+        textMeasurer, density, "CLAVIER / SOURIS", kbRect.center, 11.2f,
+        if (state.keyboardZonePressed) Color.White else GamepadPalette.ArcadeTeal,
+        weight = FontWeight.SemiBold, letterSpacingUnits = 0.2f,
+    )
+
+    // Personnaliser
+    val custRect = ArcadeLayout.CustomizePill
+    drawRoundRect(
+        color = if (state.customizeZonePressed) Color(0xFF1A433B) else Color(0xFF102421),
+        topLeft = custRect.topLeft,
+        size = custRect.size,
+        cornerRadius = CornerRadius(20f),
+    )
+    drawRoundRect(
+        color = if (state.customizeZonePressed) Color.White else GamepadPalette.ArcadeTeal.copy(alpha = 0.72f),
+        topLeft = custRect.topLeft,
+        size = custRect.size,
+        cornerRadius = CornerRadius(20f),
+        style = Stroke(1.1f),
     )
     drawDesignText(
-        textMeasurer, density, "PS4", Offset(start.x + xboxWidth + sepWidth, start.y), size,
-        if (profile == ArcadeProfile.PS4) active else dim,
-        letterSpacingUnits = spacing, anchorStart = true,
+        textMeasurer, density, "Personnaliser", custRect.center, 11.4f,
+        if (state.customizeZonePressed) Color.White else GamepadPalette.ArcadeTeal,
+        weight = FontWeight.SemiBold,
+    )
+
+    // Déconnexion
+    val discRect = ArcadeLayout.DisconnectPill
+    drawRoundRect(
+        color = if (state.disconnectZonePressed) Color(0xFF3A1A1F) else Color(0xFF231317),
+        topLeft = discRect.topLeft,
+        size = discRect.size,
+        cornerRadius = CornerRadius(20f),
+    )
+    drawRoundRect(
+        color = if (state.disconnectZonePressed) Color(0xFFFF8282) else Color(0xFF7D2E33),
+        topLeft = discRect.topLeft,
+        size = discRect.size,
+        cornerRadius = CornerRadius(20f),
+        style = Stroke(1.1f),
+    )
+    drawDesignText(
+        textMeasurer, density, "DISCONNECT", discRect.center, 11.2f,
+        if (state.disconnectZonePressed) Color(0xFFFF8282) else GamepadPalette.DisconnectRed,
+        weight = FontWeight.SemiBold,
     )
 }
 
