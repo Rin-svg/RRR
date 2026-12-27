@@ -39,7 +39,7 @@
 **Périphériques :** Xbox, manette arcade (stick), PS4, PS5, clavier, souris.
 **Hors périmètre :** la PS3 (retirée de l'application, remplacée par la manette arcade).
 
-> **Manette arcade :** stick de combat à levier 8 directions sur porte octogonale et 8 boutons (X, Y, RB, LB, A, B, RT, LT), avec SELECT / SHARE (Back), START / OPTIONS (Start) et AUDIO. Le levier est numérique : il alimente à la fois la croix directionnelle et le stick gauche ; LT et RT sont des gâchettes numériques (0 ou 255). Le sélecteur **XBOX / PS4** du bandeau choisit le profil exposé au PC : manette Xbox 360 (XInput, profil par défaut) ou DualShock 4. Le PC reçoit donc exactement les mêmes commandes que pour les manettes Xbox ou PS4, sans nouveau périphérique côté compagnon.
+> **Manette arcade :** stick de combat à levier 8 directions sur porte octogonale et 8 boutons (X, Y, RB, LB, A, B, RT, LT), avec SELECT / SHARE (Back), START / OPTIONS (Start) et AUDIO. Le levier est numérique : il alimente à la fois la croix directionnelle et le stick gauche ; LT et RT sont des gâchettes numériques (0 ou 255). Le sélecteur **XBOX / PS4** du bandeau choisit le profil exposé au PC : manette Xbox 360 (XInput, profil par défaut) ou DualShock 4. L'application envoie un identifiant propre à la manette arcade (`0x13` profil Xbox 360, `0x14` profil PS4) : le compagnon l'annonce toujours comme « Manette arcade », jamais comme une Xbox ou une PS4. Côté Windows, le pilote virtuel reste le profil compatible choisi (Xbox 360 XInput ou DualShock 4), car VIIPER ne propose pas de profil « stick arcade » ; c'est aussi ce que fait un vrai stick arcade sur PC.
 
 ---
 
@@ -61,7 +61,7 @@
 - **Bluetooth RFCOMM, Wi-Fi, USB** : session RRR sécurisée ; le compagnon est obligatoire.
 - **Cible** : PC Windows uniquement.
 
-> **Essais manette arcade (Pixel 6a ↔ PC Windows, Wi‑Fi, 26/12/2026) :** la session « Xbox via Wi‑Fi » s'ouvre. Levier Sud : croix bas (`0x0002`) et stick gauche `(0, -32767)` en XInput ; diagonale Nord-Ouest : croix haut+gauche (`0x0005`) et stick `(-23169, +23169)` ; relâchement : tout revient à 0. Bouton A : `0x1000` ; RT : `255` puis `0` ; SELECT : `0x0020`. Le sélecteur XBOX / PS4 rouvre la session en « Ps4 via Wi‑Fi », puis en « Xbox via Wi‑Fi » au retour.
+> **Essais manette arcade (Pixel 6a ↔ PC Windows, Wi‑Fi et USB, 26/12/2026) :** la session « Xbox via Wi‑Fi » s'ouvre. Levier Sud : croix bas (`0x0002`) et stick gauche `(0, -32767)` en XInput ; diagonale Nord-Ouest : croix haut+gauche (`0x0005`) et stick `(-23169, +23169)` ; relâchement : tout revient à 0. Bouton A : `0x1000` ; RT : `255` puis `0` ; SELECT : `0x0020`. Le sélecteur XBOX / PS4 rouvre la session en « Ps4 via Wi‑Fi », puis en « Xbox via Wi‑Fi » au retour.
 
 L'écran de sélection propose **Scanner le réseau** pour détecter les compagnons RRR sur les réseaux IPv4 locaux et **Enregistrés** pour retrouver les PC déjà connectés. La découverte ne détecte pas les périphériques d'entrée eux-mêmes ; elle annonce des métadonnées de compagnon sur le réseau local. Sur Android 17 (API 37), l'accès au réseau local est demandé au lancement du scan.
 
@@ -461,16 +461,19 @@ gantt
 - Au repos, aucun bouton ni stick n'est envoyé ; le watchdog PC relâche tout en 250 ms maximum.
 - Implémentation : `emulation/ArcadeStick.kt`, `ui/ArcadeProfile.kt`, `ui/control/gamepad/ArcadeGamepad.kt`, `ui/control/GamepadControl.kt`, `ui/TransportProvider.kt`, `ui/RrrApp.kt`.
 
-**Correction du 26/12/2026**
+**Corrections du 26/12/2026**
 
 - `SlideChord.zoneHits` ne gérait pas les zones `ToggleGameAudioRect` et `ToggleProfile` : l'application ne compilait pas. Les deux branches sont ajoutées.
+- La manette n'est plus vue comme une Xbox : nouveaux identifiants de protocole `0x13` (arcade, profil Xbox 360) et `0x14` (arcade, profil DualShock 4), côté Android et compagnon. Le compagnon affiche « Périphérique ouvert : Manette arcade via … ».
+- Partage USB sur Pixel 6a : le téléphone expose l'interface `ncm0` (NCM), mais l'application ne reconnaissait que `rndis*` et `usb*`. `AndroidLocalNetworks` accepte maintenant `ncm0`, et le message d'aide cite `rndis0/usb0/ncm0`.
+- Pastille USB du compagnon : la disponibilité des transports n'était calculée qu'au démarrage. Elle est maintenant rafraîchie toutes les 2 s : la pastille passe à « Prêt » dès que le partage USB est actif, sans redémarrer le compagnon ; la détection reconnaît aussi les interfaces NCM.
 
 **Tests — tout est vert**
 
 | Commande | Résultat |
 |---|---|
-| `dotnet test` | **110/110** |
-| `./gradlew :app:testDebugUnitTest` | **179/179** (dont `ArcadeStickTest`, `GamepadEmulatorTest`, `SlideChordTest`) |
+| `dotnet test` | **114/114** |
+| `./gradlew :app:testDebugUnitTest` | **181/181** (dont `ArcadeStickTest`, `GamepadEmulatorTest`, `SlideChordTest`) |
 | `./gradlew assembleDebug` | **BUILD SUCCESSFUL**, APK installé sur le Pixel 6a |
 
 **Essai réel (Pixel 6a ↔ PC Windows, Wi‑Fi, 26/12/2026)**
@@ -479,6 +482,7 @@ gantt
 - Diagonale Nord-Ouest → `0x0005` (haut+gauche), `lx=-23169, ly=+23169` ; relâchement → `0`.
 - A → `0x1000` ; RT → `rt=255` puis `0` ; SELECT → `0x0020` ; relâchement propre.
 - Sélecteur XBOX / PS4 : PS4 surligné, le compagnon rouvre « Ps4 via Wi‑Fi » ; retour XBOX rouvre « Xbox via Wi‑Fi ».
+- USB (partage NCM `ncm0`, 26/12/2026) : session « Manette arcade via USB » ouverte ; levier Sud → `0x0002`, `lx=0, ly=-32767` ; A → `0x1000` ; relâchement propre à 0.
 - Bluetooth RFCOMM : session « Xbox via Bluetooth » ouverte ; levier Nord-Ouest (`0x0005`, `lx=-23169, ly=+23169`) et A (`0x1000`) atteignent le PC, mais un état maintenu est rejoué après le relâchement (latence RFCOMM par rafales) — à stabiliser, hors périmètre de cette modification.
 
 ---
