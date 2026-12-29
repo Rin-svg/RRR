@@ -1,4 +1,8 @@
 /.idea/
+**/.idea/
 bin/
 obj/
-
+android/keystore/
+android/keystore.properties
+*.jks
+*.keystore
