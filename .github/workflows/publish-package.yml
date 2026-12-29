@@ -1,12 +1,9 @@
 name: Publier le paquet
 
-# Publie l'artefact OCI ghcr.io/rin-svg/rrr pour chaque release publiée.
-# Depuis le 29/12/2026 : le workflow tourne aussi toutes les 30 minutes et
-# quand une release est modifiée (release edited), puis compare les empreintes
-# SHA-256 des assets de la release avec le manifeste du paquet. Il ne republie
-# que si elles diffèrent (par exemple après le remplacement d'un asset).
-# Le jeton GITHUB_TOKEN lie le paquet au dépôt ; la visibilité du paquet suit
-# les réglages GitHub (public pour un dépôt public sous réserve du réglage du compte).
+# Publie l'artefact OCI ghcr.io/rin-svg/rrr (tags version et latest).
+# Tourne à chaque release publiée ou modifiée, toutes les 30 minutes, et à la
+# main. Il ne republie que si les empreintes SHA-256 du paquet diffèrent de
+# celles des assets de la release.
 
 on:
   release:
@@ -67,7 +64,6 @@ jobs:
           if [ "$apk" != "dist/${TAG}.apk" ]; then
             mv "$apk" "dist/${TAG}.apk"
           fi
-          ls -l dist
           test -f "dist/${TAG}.apk"
           test -f dist/RRR-Compagnon-win-x64.zip
 
@@ -82,23 +78,21 @@ jobs:
       - name: Vérifier les empreintes du paquet
         id: check
         run: |
-          owner="$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
-          image="ghcr.io/${owner}/rrr"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/rrr"
           needed=false
           for pkg_tag in "$VERSION" latest; do
-            if ! manifest="$(oras manifest fetch "${image}:${pkg_tag}" 2>/dev/null)"; then
-              echo "Tag ${pkg_tag} introuvable dans le paquet : publication nécessaire."
+            manifest="$(oras manifest fetch "${image}:${pkg_tag}" 2>/dev/null)" || manifest=""
+            if [ -z "$manifest" ]; then
+              echo "Tag ${pkg_tag} absent du paquet."
               needed=true
               continue
             fi
             for file in "${TAG}.apk" RRR-Compagnon-win-x64.zip; do
-              local_digest="sha256:$(sha256sum "dist/${file}" | awk '{print $1}')"
-              remote_digest="$(echo "$manifest" | jq -r --arg f "$file" '.layers[] | select(.annotations["org.opencontainers.image.title"] == $f) | .digest' | head -n 1)"
+              local_digest="sha256:$(sha256sum "dist/${file}" | cut -d' ' -f1)"
+              remote_digest="$(jq -r --arg f "$file" '.layers[] | select(.annotations["org.opencontainers.image.title"] == $f) | .digest' <<<"$manifest" | head -n 1)"
               if [ "$remote_digest" != "$local_digest" ]; then
-                echo "Tag ${pkg_tag}, fichier ${file} : paquet ${remote_digest:-absent}, release ${local_digest}."
+                echo "Tag ${pkg_tag}, ${file} : paquet ${remote_digest:-absent}, release ${local_digest}."
                 needed=true
-              else
-                echo "Tag ${pkg_tag}, fichier ${file} : identique (${local_digest})."
               fi
             done
           done
@@ -108,8 +102,7 @@ jobs:
       - name: Publier le paquet
         if: steps.check.outputs.needed == 'true'
         run: |
-          owner="$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
-          image="ghcr.io/${owner}/rrr"
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/rrr"
           cd dist
           for tag in "$VERSION" latest; do
             oras push "${image}:${tag}" \
