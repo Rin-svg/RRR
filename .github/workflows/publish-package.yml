@@ -1,12 +1,18 @@
 name: Publier le paquet
 
 # Publie l'artefact OCI ghcr.io/rin-svg/rrr pour chaque release publiée.
+# Depuis le 29/12/2026 : le workflow tourne aussi toutes les 30 minutes et
+# quand une release est modifiée (release edited), puis compare les empreintes
+# SHA-256 des assets de la release avec le manifeste du paquet. Il ne republie
+# que si elles diffèrent (par exemple après le remplacement d'un asset).
 # Le jeton GITHUB_TOKEN lie le paquet au dépôt ; la visibilité du paquet suit
 # les réglages GitHub (public pour un dépôt public sous réserve du réglage du compte).
 
 on:
   release:
-    types: [published]
+    types: [published, edited]
+  schedule:
+    - cron: "*/30 * * * *"
   workflow_dispatch:
     inputs:
       tag:
@@ -19,7 +25,7 @@ permissions:
   packages: write
 
 concurrency:
-  group: package-${{ github.event.release.tag_name || inputs.tag }}
+  group: package-${{ github.event.release.tag_name || inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -28,10 +34,14 @@ jobs:
     steps:
       - name: Définir la release et la version
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           if [ -z "$TAG" ]; then
-            echo "Tag de release manquant."
+            TAG="$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)"
+          fi
+          if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+            echo "Aucune release publiée trouvée."
             exit 1
           fi
           version="${TAG#APP-RRR-v}"
@@ -69,7 +79,34 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
+      - name: Vérifier les empreintes du paquet
+        id: check
+        run: |
+          owner="$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+          image="ghcr.io/${owner}/rrr"
+          needed=false
+          for pkg_tag in "$VERSION" latest; do
+            if ! manifest="$(oras manifest fetch "${image}:${pkg_tag}" 2>/dev/null)"; then
+              echo "Tag ${pkg_tag} introuvable dans le paquet : publication nécessaire."
+              needed=true
+              continue
+            fi
+            for file in "${TAG}.apk" RRR-Compagnon-win-x64.zip; do
+              local_digest="sha256:$(sha256sum "dist/${file}" | awk '{print $1}')"
+              remote_digest="$(echo "$manifest" | jq -r --arg f "$file" '.layers[] | select(.annotations["org.opencontainers.image.title"] == $f) | .digest' | head -n 1)"
+              if [ "$remote_digest" != "$local_digest" ]; then
+                echo "Tag ${pkg_tag}, fichier ${file} : paquet ${remote_digest:-absent}, release ${local_digest}."
+                needed=true
+              else
+                echo "Tag ${pkg_tag}, fichier ${file} : identique (${local_digest})."
+              fi
+            done
+          done
+          echo "Publication nécessaire : ${needed}"
+          echo "needed=${needed}" >> "$GITHUB_OUTPUT"
+
       - name: Publier le paquet
+        if: steps.check.outputs.needed == 'true'
         run: |
           owner="$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
           image="ghcr.io/${owner}/rrr"
