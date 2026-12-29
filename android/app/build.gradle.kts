@@ -1,9 +1,23 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.io.FileInputStream
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
 }
+
+// Clé de signature stable du projet, hors dépôt Git : android/keystore.properties
+// (ou variables d'environnement RRR_KEYSTORE_FILE, RRR_KEYSTORE_PASSWORD,
+// RRR_KEY_ALIAS, RRR_KEY_PASSWORD). Sans clé, l'APK release n'est pas signé.
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+if (keystorePropertiesFile.exists()) {
+    FileInputStream(keystorePropertiesFile).use { keystoreProperties.load(it) }
+}
+
+fun signingValue(key: String, env: String): String? =
+    keystoreProperties.getProperty(key) ?: System.getenv(env)
 
 android {
     namespace = "com.rrr.app"
@@ -15,8 +29,8 @@ android {
         applicationId = "com.rrr.app"
         minSdk = 28
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.2.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -25,8 +39,21 @@ android {
         getByName("test").resources.srcDir("../../docs/test-vectors")
     }
 
+    signingConfigs {
+        create("release") {
+            val storePath = signingValue("storeFile", "RRR_KEYSTORE_FILE")
+            if (storePath != null) {
+                storeFile = rootProject.file(storePath)
+                storePassword = signingValue("storePassword", "RRR_KEYSTORE_PASSWORD")
+                keyAlias = signingValue("keyAlias", "RRR_KEY_ALIAS")
+                keyPassword = signingValue("keyPassword", "RRR_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("release")
             optimization {
                 enable = true
                 packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
