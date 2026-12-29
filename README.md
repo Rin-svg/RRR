@@ -43,6 +43,10 @@
 
 > **Clavier mode jeu / texte :** par défaut, le clavier est en **mode JEU** (toutes les touches, y compris les lettres et Alt Gr, sont envoyées en HID maintenable pour jouer avec ZQSD/WASD). Le bouton **JEU / TEXTE** du bandeau bascule vers la saisie Unicode et mémorise la disposition (AZERTY/QWERTY).
 >
+> **Manettes — boutons dédiés et confort :** les clics **L3 / R3** (PS4, PS5) et **LS / RS** (Xbox) sont déclenchés uniquement par leurs boutons dédiés ; toucher ou relâcher un stick n'envoie plus de clic. Le bouton **Confort** (dans le mode Personnaliser) règle la zone morte, la courbe, la course des sticks, la taille des boutons et le seuil de glissé ; ces réglages sont mémorisés sur le téléphone.
+>
+> **Modes PC PS4 / PS5 :** les écrans PS4 et PS5 affichent un sélecteur **Mode PC : PlayStation** ↔ **Mode PC : Xbox**. En mode PlayStation, le PC expose un DualShock 4 (PS4) ou un DualSense (PS5) ; en mode Xbox, une manette Xbox 360 compatible avec la plupart des jeux PC. Le choix est mémorisé par PC. Si le pilote natif PlayStation manque, le compagnon n'expose plus une Xbox à la place : l'application propose **Jouer en profil Xbox**.
+>
 > **Reconnexion et limites connues :** en cas de coupure, la manette virtuelle reste branchée au neutre pendant 30 s, un bandeau discret **Reconnexion…** s'affiche sans quitter l'écran de contrôle, et un bouton **Reconnecter** apparaît si les trois tentatives automatiques échouent. Si une fenêtre Windows est lancée en administrateur, le compagnon le signale et propose de se relancer en administrateur (jamais automatiquement). Les jeux dont l'anti-triche refuse les manettes virtuelles ne sont pas contournés.
 
 ---
@@ -465,6 +469,39 @@ gantt
 - **Souris sans saut** : delta calculé uniquement depuis `change.position - change.previousPosition` du même `pointerId`, première frame de contact ignorée (delta 0), réinitialisation propre au passage 2 doigts (scroll) → 1 doigt ; cumuls 32 bits sans double addition ni inversion de signe sur toute la chaîne (`RrrStateCodec`, `RrrSessionTransport`, `RrrInputConflation`, `RrrStateCoalescer`, `RrrMouseSmoothing`, `WindowsInputInjector`).
 - **Audio bidirectionnel 48 kHz** : micro du téléphone vers le PC (UDP 45801) et retour audio du PC vers le téléphone (UDP 45802), avec **VB-CABLE embarqué** (installation et démarrage automatiques côté compagnon ; indisponible en Bluetooth affiché honnêtement).
 - **Tests** : `dotnet test` **118/118** (dont `UdpCumulativeMouseStatesInjectExactSuccessiveDeltasOnceWithoutJump`) ; `./gradlew :app:testDebugUnitTest` **208/208** (dont flèches HID, suivi souris 1:1 sans saut, redirection PS4/PS5/Clavier-Souris, personnalisation et slide-chord Arcade).
+
+---
+
+### ✅ Commandes de jeu : précision, confort et modes PC (29/12/2026)
+
+**Manettes (Android)**
+
+- **Boutons dédiés** : L3/R3 (PS4, PS5) et LS/RS (Xbox) répondent seuls ; le contact ou le relâchement d'un stick n'envoie plus de clic L3/R3/LS/RS (seuls les boutons dédiés déclenchent ces clics). La manette arcade reste sans clic sur le levier.
+- **Sticks sans perte** : chaque échantillon de stick part immédiatement (plus de tampon qui écrase les positions intermédiaires) et le relâchement est immédiat ; un mouvement bref n'est plus remplacé par le centre.
+- **D-pad sans diagonale parasite** : un glissement d'un secteur à l'autre relâche l'ancien bouton avant d'appuyer le nouveau.
+- **Marge anti-palme** : elle ne rejette que les contacts dans le vide près du bord, jamais un bouton action, une gâchette ou la barre inférieure.
+- **Bouton Confort** (dans Personnaliser) : zone morte 0–35 %, courbe 0,5–3,0, course des sticks 70–130 %, taille des boutons 80–125 %, seuil de glissé 60–140 %. Les valeurs sont mémorisées (`ComfortSettingsStore`) et remises à zéro par **Reset**.
+- **Modes PC PlayStation / Xbox** : sur PS4 et PS5, le sélecteur **Mode PC : PlayStation** ↔ **Mode PC : Xbox** choisit la manette virtuelle demandée au compagnon (`0x11` DualShock 4, `0x12` DualSense ou `0x10` Xbox 360), mémorisé par PC (`XboxFallbackStore`). Si le pilote natif manque, le compagnon renvoie `DRIVER_MISSING` et l'application propose **Jouer en profil Xbox** (choix mémorisé) au lieu d'un repli silencieux.
+
+**Envoi et injection (Android + Windows)**
+
+- **Durée minimale d'appui** : `MinPressDurationFilter` retient seulement un relâchement trop rapide (40 ms côté Android, 34 ms côté Windows) ; sticks, gâchettes et souris passent sans délai, le D-pad retarde seulement le retour au neutre, et un relâchement de sécurité contourne le filtre.
+- **Renvois ciblés** : nouvel appui renvoyé à 10 et 20 ms en UDP (texte Unicode : 0, 5 et 15 ms), maintien RFCOMM toutes les 250 ms, et état neutre si l'interface Android ne donne plus signe de vie depuis 500 ms.
+- **Diagnostic de latence** : p50/p95 toucher → envoi côté Android (`LatencyStats`) et p50/p95 d'injection affichés dans le compagnon (« Injection p50/p95 : … ms »).
+- **Fenêtres administrateur** : le compagnon détecte une fenêtre élevée qui bloque `SendInput` (clavier, souris) et affiche un bandeau avec **Relancer en administrateur**, jamais automatique.
+- **Reconnexion** : la manette virtuelle reste branchée au neutre pendant 30 s ; bandeau **Reconnexion…** et bouton **Reconnecter** ; erreur dédiée « PC déjà utilisé par un autre téléphone » (`ERROR 0x0008`).
+
+**Protocole et documentation**
+
+- `docs/protocole.md` §17 : `OPEN=0x13/0x14`, `inputType=0x03` (texte Unicode), reprise sans saut souris, maintien manette 30 s, Bluetooth 250 ms / 1 s, repli manette explicite et `ERROR 0x0008`.
+- Nouveau document : `docs/rapport-audit-commandes.md` (audit précision et fluidité des commandes).
+
+**Tests (29/12/2026)**
+
+| Commande | Résultat |
+|---|---|
+| `dotnet test` | **132/132** |
+| `./gradlew :app:testDebugUnitTest` | **254/254** |
 
 ---
 
