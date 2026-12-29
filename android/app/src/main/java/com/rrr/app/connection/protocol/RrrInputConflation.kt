@@ -5,13 +5,13 @@ import com.rrr.app.connection.InputState
 import com.rrr.app.connection.MouseState
 
 /**
- * Règles de fusion (conflation) des états d'entrée en attente d'écriture sur le canal.
+ * Règles de fusion (conflation) des états d'entrée en attente d'écriture sur le canal (§3.3).
  *
- * Sur un canal stream (RFCOMM Bluetooth), les états analogiques en attente sont fusionnés
- * pour n'écrire que le plus récent : les sticks et la souris ne rejouent jamais un retard
- * cumulé accumulé pendant une micro-coupure radio. Les transitions discrètes — appuis et
- * relâchements de boutons, touches clavier — sont toujours conservées dans leur ordre
- * exact : deux états ne fusionnent que s'ils portent les mêmes valeurs discrètes.
+ * - Manette : fusion autorisée si les boutons et le D-pad sont identiques (sticks/gâchettes
+ *   absolus : le plus récent remplace l'ancien en attente).
+ * - Souris (RFCOMM uniquement) : fusion autorisée si les boutons sont identiques (positions
+ *   et molettes cumulées).
+ * - Clavier et texte Unicode : jamais fusionnés.
  */
 internal object RrrInputConflation {
     /**
@@ -30,7 +30,7 @@ internal object RrrInputConflation {
             // de boutons n'est jamais fusionné pour préserver l'appui ou le relâchement.
             streamChannel && pending is MouseState && incoming is MouseState ->
                 pending.buttons == incoming.buttons
-            // Clavier et texte : intégralement discrèts, jamais fusionnés.
+            // Clavier et texte : intégralement discrets, jamais fusionnés.
             else -> false
         }
 

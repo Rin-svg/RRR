@@ -42,6 +42,7 @@ sealed interface ConnectionState {
 
 enum class RrrErrorCode {
     DEVICE_MODE_UNSUPPORTED,
+    PC_BUSY,
     BT_HID_UNAVAILABLE,
     BLUETOOTH_UNAVAILABLE,
     WIFI_UNAVAILABLE,

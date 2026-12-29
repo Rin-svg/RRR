@@ -132,6 +132,32 @@ internal static class Program
                 window.UpdateFirewallStatus(firewall);
             }, cancellation.Token);
 
+            // §10.5 : détecter toutes les secondes une fenêtre administrateur active pendant
+            // une session clavier ou souris, sans jamais s'élever automatiquement.
+            bool companionElevated = Input.ElevationGuard.IsCurrentProcessElevated();
+            _ = Task.Run(async () =>
+            {
+                while (!cancellation.IsCancellationRequested)
+                {
+                    try
+                    {
+                        await Task.Delay(Input.ElevationGuard.CheckIntervalMs, cancellation.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+
+                    bool isKbMouse = udpServer.HasActiveKeyboardOrMouseSession;
+                    bool foregroundElevated = isKbMouse && Input.ElevationGuard.IsForegroundWindowElevated();
+                    bool warn = Input.ElevationGuard.ShouldShowElevationBanner(
+                        isKbMouse,
+                        companionElevated,
+                        foregroundElevated);
+                    window.SetElevationWarning(warn);
+                }
+            }, cancellation.Token);
+
             // Séquence unique : préparer VB-CABLE d'abord, puis VIIPER, pour ne pas mélanger les bandeaux.
             _ = Task.Run(async () =>
             {

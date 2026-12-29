@@ -1,5 +1,25 @@
 package com.rrr.app.emulation
 
+/** Mode d'envoi du clavier virtuel (§4.6). */
+enum class KeyboardInputMode(val label: String) {
+    /** Mode jeu (par défaut) : toutes les touches passent en HID et peuvent être maintenues. */
+    GAME("JEU"),
+    /** Mode texte : les caractères imprimables sans modificateur raccourci partent en Unicode. */
+    TEXT("TEXTE"),
+}
+
+/**
+ * Décision pure et testable : doit-on envoyer la touche via HID ([KeyboardStateMachine.press]/release)
+ * plutôt qu'en texte Unicode ?
+ *
+ * En mode jeu, toute touche (y compris les lettres, chiffres et Alt Gr) passe par HID.
+ */
+fun shouldSendAsHid(
+    mode: KeyboardInputMode,
+    printable: Boolean,
+    hasShortcutModifier: Boolean,
+): Boolean = mode == KeyboardInputMode.GAME || !printable || hasShortcutModifier
+
 /**
  * Machine à états du clavier RRR, indépendante de l'UI pour être testable.
  *

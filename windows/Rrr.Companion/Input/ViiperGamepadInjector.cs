@@ -89,14 +89,22 @@ internal sealed class ViiperGamepadInjector : IRrrGamepadInjector
     private readonly byte[] _stateBuffer;
     private readonly TcpClient _client;
     private readonly NetworkStream _stream;
+    private readonly object _filterLock = new();
+    private readonly MinPressDurationFilter _minPressFilter;
+    private readonly System.Threading.Timer _flushTimer;
     private long _sentReportCount;
     private bool _disposed;
 
-    public ViiperGamepadInjector(RrrDeviceType deviceType = RrrDeviceType.Xbox, int apiPort = DefaultApiPort)
+    public ViiperGamepadInjector(
+        RrrDeviceType deviceType = RrrDeviceType.Xbox,
+        int apiPort = DefaultApiPort,
+        Func<long>? clockMs = null)
     {
         _profile = ResolveProfile(deviceType);
         _neutralState = EncodeState(_profile.DeviceType, NeutralInput);
         _stateBuffer = new byte[_profile.PacketSize];
+        _minPressFilter = new MinPressDurationFilter(MinPressDurationFilter.MinPressDurationMs, clockMs);
+        _flushTimer = new System.Threading.Timer(_ => FlushPendingDue(), null, Timeout.Infinite, Timeout.Infinite);
         string busId = GetBusId(apiPort);
         string deviceId = GetDeviceId(apiPort, busId, _profile);
         ViiperTarget = $"bus/{busId}/{deviceId}";
@@ -130,27 +138,17 @@ internal sealed class ViiperGamepadInjector : IRrrGamepadInjector
     public long SentReportCount => Interlocked.Read(ref _sentReportCount);
 
     /// <summary>
-    /// Tente d'abord le profil natif demandé (DualShock 4 pour PS4, DualSense pour PS5).
-    /// Si ce profil est absent ou rejeté par VIIPER, bascule automatiquement sur Xbox 360
-    /// afin que l'utilisateur puisse jouer immédiatement.
+    /// Tente uniquement le profil natif demandé (§6.7) : aucun repli silencieux vers Xbox 360.
+    /// Si ce profil est absent ou rejeté par VIIPER, lève <see cref="GamepadBackendUnavailableException"/>
+    /// (traduite en ERROR 0x0006 pour que l'application Android propose le repli Xbox).
     /// </summary>
     internal static ViiperGamepadInjector CreateWithFallback(
         RrrDeviceType requested,
         int apiPort = DefaultApiPort,
         Action<string>? onFallbackMessage = null)
     {
-        try
-        {
-            return new ViiperGamepadInjector(requested, apiPort);
-        }
-        catch (GamepadBackendUnavailableException) when (requested is RrrDeviceType.Ps4 or RrrDeviceType.Ps5 or RrrDeviceType.ArcadePs4)
-        {
-            string label = requested == RrrDeviceType.Ps5 ? "PS5" : "PS4";
-            ViiperGamepadInjector fallback = new(RrrDeviceType.Xbox, apiPort);
-            onFallbackMessage?.Invoke(
-                $"Manette {label} non disponible sur ce PC : mode Xbox 360 activé automatiquement pour que vous puissiez jouer tout de suite.");
-            return fallback;
-        }
+        _ = onFallbackMessage;
+        return new ViiperGamepadInjector(requested, apiPort);
     }
 
     internal static ViiperDeviceProfile ResolveProfile(RrrDeviceType deviceType) => deviceType switch
@@ -192,25 +190,78 @@ internal sealed class ViiperGamepadInjector : IRrrGamepadInjector
     public void Apply(RrrGamepadState state)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        int written = EncodeStateInto(_profile.DeviceType, state, _stateBuffer);
-        WriteState(_stateBuffer, written);
-        Interlocked.Increment(ref _sentReportCount);
+        lock (_filterLock)
+        {
+            List<RrrGamepadState> toEmit = _minPressFilter.FilterGamepad(state);
+            foreach (RrrGamepadState item in toEmit)
+            {
+                int written = EncodeStateInto(_profile.DeviceType, item, _stateBuffer);
+                WriteState(_stateBuffer, written);
+                Interlocked.Increment(ref _sentReportCount);
+            }
+
+            ScheduleFlushLocked();
+        }
     }
 
     public void ReleaseAll()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        WriteState(_neutralState, _neutralState.Length);
+        lock (_filterLock)
+        {
+            _minPressFilter.ClearAll();
+            _flushTimer.Change(Timeout.Infinite, Timeout.Infinite);
+            WriteState(_neutralState, _neutralState.Length);
+        }
+    }
+
+    private void FlushPendingDue()
+    {
+        lock (_filterLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            RrrGamepadState? due = _minPressFilter.FlushGamepadDue();
+            if (due is not null)
+            {
+                try
+                {
+                    int written = EncodeStateInto(_profile.DeviceType, due, _stateBuffer);
+                    WriteState(_stateBuffer, written);
+                    Interlocked.Increment(ref _sentReportCount);
+                }
+                catch (GamepadBackendUnavailableException)
+                {
+                }
+            }
+
+            ScheduleFlushLocked();
+        }
+    }
+
+    private void ScheduleFlushLocked()
+    {
+        int? delayMs = _minPressFilter.NextDueDelayMs();
+        _flushTimer.Change(delayMs ?? Timeout.Infinite, Timeout.Infinite);
     }
 
     public void Dispose()
     {
-        if (_disposed)
+        lock (_filterLock)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            _minPressFilter.ClearAll();
         }
 
-        _disposed = true;
+        _flushTimer.Dispose();
         try
         {
             WriteState(_neutralState, _neutralState.Length);

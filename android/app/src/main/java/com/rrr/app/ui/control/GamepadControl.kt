@@ -85,6 +85,7 @@ import com.rrr.app.emulation.GamepadEvent
 import com.rrr.app.emulation.Stick
 import com.rrr.app.ui.ArcadeProfile
 import com.rrr.app.ui.ControlSender
+import com.rrr.app.ui.PlayStationPcMode
 import com.rrr.app.ui.control.gamepad.ArcadeRedirectTarget
 import com.rrr.app.ui.control.gamepad.CometTrail
 import com.rrr.app.ui.control.gamepad.ControlTransform
@@ -100,6 +101,7 @@ import com.rrr.app.ui.control.gamepad.ShockwavePool
 import com.rrr.app.ui.control.gamepad.SlideChord
 import com.rrr.app.ui.control.gamepad.SlideChordState
 import com.rrr.app.ui.control.gamepad.SlideGroup
+import com.rrr.app.ui.control.gamepad.effectiveSlideThreshold
 import com.rrr.app.ui.control.gamepad.applyLayoutToHitZones
 import com.rrr.app.ui.control.gamepad.buildArcadeHitZones
 import com.rrr.app.ui.control.gamepad.buildPlayStationHitZones
@@ -144,16 +146,24 @@ fun GamepadControl(
     onOpenKeyboard: () -> Unit,
     onDisconnect: () -> Unit,
     modifier: Modifier = Modifier,
+    reconnecting: Boolean = false,
     targetAddress: String? = null,
     rumbleEventId: Int = 0,
     rumbleStrength: Float = 0f,
     arcadeProfile: ArcadeProfile = ArcadeProfile.XBOX,
     onArcadeProfileChange: (ArcadeProfile) -> Unit = {},
     onArcadeRedirect: (ArcadeRedirectTarget) -> Unit = {},
+    playstationPcMode: PlayStationPcMode = PlayStationPcMode.PLAYSTATION,
+    onPlaystationPcModeToggle: () -> Boolean = { false },
 ) {
-    // La manette arcade est toujours émulée comme une manette Xbox 360 ou une DualShock 4.
-    val emulator = remember(device, arcadeProfile) {
-        GamepadEmulator(device, if (device == Device.ARCADE) arcadeProfile.toGamepadDevice() else device)
+    // La manette arcade est émulée selon son profil ; PS4/PS5 suivent le mode PC actif.
+    val effectiveEmulatorProfile = when {
+        device == Device.ARCADE -> arcadeProfile.toGamepadDevice()
+        (device == Device.PS4 || device == Device.PS5) && playstationPcMode == PlayStationPcMode.XBOX -> Device.XBOX
+        else -> device
+    }
+    val emulator = remember(device, arcadeProfile, playstationPcMode) {
+        GamepadEmulator(device, effectiveEmulatorProfile)
     }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -169,17 +179,20 @@ fun GamepadControl(
     var batteryPercent by remember { mutableIntStateOf(-1) }
     var isCharging by remember { mutableStateOf(false) }
     var keyboardPressed by remember { mutableStateOf(false) }
+    var pcModePressed by remember { mutableStateOf(false) }
     var customizePressed by remember { mutableStateOf(false) }
     var disconnectPressed by remember { mutableStateOf(false) }
     var micActive by remember { mutableStateOf(false) }
     var gameAudioActive by remember { mutableStateOf(false) }
-    var guidePressedAtMs by remember(device) { mutableLongStateOf(0L) }
     // Croix virtuelle pilotée par le levier 8 directions du stick arcade.
     var arcadeDpadHeld by remember(device) { mutableStateOf(emptySet<GamepadButton>()) }
 
     val layoutStore = remember(context) { SharedPrefsGamepadLayoutStore(context) }
     var layoutConfig by remember(device) { mutableStateOf(layoutStore.load(device)) }
+    val comfortStore = remember(context) { ComfortSettingsStore(context) }
+    var comfortSettings by remember { mutableStateOf(comfortStore.load()) }
     var editMode by remember(device) { mutableStateOf(false) }
+    var showComfortPanel by remember(device) { mutableStateOf(false) }
     var selectedControl by remember(device) { mutableStateOf<GamepadControlId?>(null) }
 
     // En Bluetooth, aucune route IP n'atteint le PC : les sockets UDP 45801/45802 ne sont
@@ -292,10 +305,6 @@ fun GamepadControl(
         }
     }
 
-    // Tampon analogique fusionné vidé toutes les 8 ms (~120 Hz) pendant qu'un stick bouge.
-    val pendingStick = remember(device) { FloatArray(4) }
-    val pendingStickDirty = remember(device) { BooleanArray(2) }
-
     val leftStickAnim = remember(device) { Animatable(Offset.Zero, Offset.VectorConverter) }
     val rightStickAnim = remember(device) { Animatable(Offset.Zero, Offset.VectorConverter) }
 
@@ -353,8 +362,6 @@ fun GamepadControl(
             heldButtons = heldButtons + button
             if (button == GamepadButton.MUTE) {
                 toggleMic()
-            } else if (button == GamepadButton.GUIDE) {
-                guidePressedAtMs = SystemClock.uptimeMillis()
             }
             send(GamepadEvent.ButtonDown(button))
         }
@@ -371,31 +378,11 @@ fun GamepadControl(
         val current = buttonCounts[button] ?: 0
         if (current <= 1) {
             buttonCounts.remove(button)
-            if (button == GamepadButton.GUIDE) {
-                // Maintien minimal de 60 ms pour un front montant/descendant fiable sur Windows (Xbox Game Bar).
-                val elapsed = SystemClock.uptimeMillis() - guidePressedAtMs
-                val remaining = 60L - elapsed
-                if (remaining > 0L) {
-                    scope.launch {
-                        delay(remaining)
-                        if (!buttonCounts.containsKey(GamepadButton.GUIDE)) {
-                            releaseButtonNow(GamepadButton.GUIDE)
-                        }
-                    }
-                    return
-                }
-            }
+            // Relâchement immédiat, identique aux autres boutons : aucune durée minimale
+            // arbitraire et aucun événement retardé hors de l'ordre de la file.
             releaseButtonNow(button)
         } else {
             buttonCounts[button] = current - 1
-        }
-    }
-
-    fun pulseClick(button: GamepadButton) {
-        scope.launch {
-            pressButton(button)
-            delay(90)
-            releaseButton(button)
         }
     }
 
@@ -407,24 +394,9 @@ fun GamepadControl(
         arcadeDpadHeld = target
     }
 
-    // Boucle temps réel ~120 Hz (8 ms) active uniquement tant qu'un joystick est déplacé.
-    LaunchedEffect(device, leftStickActive, rightStickActive) {
-        while (leftStickActive || rightStickActive) {
-            if (pendingStickDirty[0]) {
-                pendingStickDirty[0] = false
-                send(GamepadEvent.LeftStick(pendingStick[0], pendingStick[1]))
-            }
-            if (pendingStickDirty[1]) {
-                pendingStickDirty[1] = false
-                send(GamepadEvent.RightStick(pendingStick[2], pendingStick[3]))
-            }
-            delay(8L)
-        }
-    }
-
     DisposableEffect(device) {
         onDispose {
-            sender.submit(emulator.releaseAll())
+            sender.submitSafetyRelease(emulator.releaseAll())
         }
     }
 
@@ -463,16 +435,19 @@ fun GamepadControl(
         linkLabel = linkLabel,
         latencyText = latencyText,
         connected = connected,
+        reconnecting = reconnecting,
         batteryPercent = batteryPercent,
         isCharging = isCharging,
         isDemoMode = sender.isDemoMode,
         txPulse = txPulse,
         keyboardZonePressed = keyboardPressed,
+        pcModeZonePressed = pcModePressed,
         customizeZonePressed = customizePressed,
         disconnectZonePressed = disconnectPressed,
         micActive = micActive,
         gameAudioActive = gameAudioActive,
         arcadeProfile = arcadeProfile,
+        playstationPcMode = playstationPcMode,
     )
 
     GamepadSurface(
@@ -483,6 +458,8 @@ fun GamepadControl(
         chassisTiltX = tiltX.value,
         chassisTiltY = tiltY.value,
         layout = layoutConfig,
+        comfortSettings = comfortSettings,
+        showComfortPanel = showComfortPanel,
         editMode = editMode,
         selectedControl = selectedControl,
         modifier = modifier,
@@ -492,12 +469,6 @@ fun GamepadControl(
             if (next) {
                 buttonCounts.clear()
                 heldButtons = emptySet()
-                pendingStickDirty[0] = false
-                pendingStickDirty[1] = false
-                pendingStick[0] = 0f
-                pendingStick[1] = 0f
-                pendingStick[2] = 0f
-                pendingStick[3] = 0f
                 leftStickActive = false
                 rightStickActive = false
                 leftStickDrag = Offset.Zero
@@ -510,9 +481,19 @@ fun GamepadControl(
                 sender.submit(emulator.releaseAll())
             } else {
                 selectedControl = null
+                showComfortPanel = false
                 layoutStore.save(device, layoutConfig)
+                comfortStore.save(comfortSettings)
             }
             editMode = next
+        },
+        onToggleComfortPanel = { showComfortPanel = !showComfortPanel },
+        onUpdateComfortSettings = { updated ->
+            comfortSettings = updated.normalized()
+            comfortStore.save(comfortSettings)
+        },
+        onResetComfortSettings = {
+            comfortSettings = comfortStore.reset()
         },
         onSelectControl = { selectedControl = it },
         onUpdateLayout = { updated, persist ->
@@ -529,28 +510,19 @@ fun GamepadControl(
         onButtonDown = ::pressButton,
         onButtonUp = ::releaseButton,
         onStickChange = { isLeft, x, y, active ->
+            // Chaque échantillon du stick part immédiatement, sans tampon qui écrase les
+            // positions intermédiaires : un mouvement bref n'est jamais remplacé par le
+            // centre ni par la position suivante.
             if (isLeft) {
                 if (device == Device.ARCADE) {
                     updateArcadeDpad(if (active) Stick.of(x, y) else Stick.CENTER)
                 }
                 if (active) {
-                    val wasInactive = !leftStickActive
                     leftStickActive = true
                     leftStickDrag = Offset(x, y)
-                    pendingStick[0] = x
-                    pendingStick[1] = y
-                    if (wasInactive) {
-                        // Premier contact : envoi immédiat sans attendre le tick 8 ms.
-                        pendingStickDirty[0] = false
-                        send(GamepadEvent.LeftStick(x, y))
-                    } else {
-                        pendingStickDirty[0] = true
-                    }
+                    send(GamepadEvent.LeftStick(x, y))
                 } else {
                     val last = leftStickDrag
-                    pendingStickDirty[0] = false
-                    pendingStick[0] = 0f
-                    pendingStick[1] = 0f
                     leftStickActive = false
                     leftStickDrag = Offset.Zero
                     send(GamepadEvent.LeftStick(0f, 0f))
@@ -561,22 +533,11 @@ fun GamepadControl(
                 }
             } else {
                 if (active) {
-                    val wasInactive = !rightStickActive
                     rightStickActive = true
                     rightStickDrag = Offset(x, y)
-                    pendingStick[2] = x
-                    pendingStick[3] = y
-                    if (wasInactive) {
-                        pendingStickDirty[1] = false
-                        send(GamepadEvent.RightStick(x, y))
-                    } else {
-                        pendingStickDirty[1] = true
-                    }
+                    send(GamepadEvent.RightStick(x, y))
                 } else {
                     val last = rightStickDrag
-                    pendingStickDirty[1] = false
-                    pendingStick[2] = 0f
-                    pendingStick[3] = 0f
                     rightStickActive = false
                     rightStickDrag = Offset.Zero
                     send(GamepadEvent.RightStick(0f, 0f))
@@ -586,10 +547,6 @@ fun GamepadControl(
                     }
                 }
             }
-        },
-        onStickClick = { isLeft ->
-            // Le levier arcade n'a pas de clic L3 : un appui bref ne fait rien.
-            if (device != Device.ARCADE) pulseClick(if (isLeft) GamepadButton.LS else GamepadButton.RS)
         },
         onTriggerChange = { isLeft, value ->
             if (isLeft) {
@@ -605,9 +562,16 @@ fun GamepadControl(
             }
         },
         onKeyboardPressedChange = { keyboardPressed = it },
+        onPcModePressedChange = { pcModePressed = it },
         onCustomizePressedChange = { customizePressed = it },
         onDisconnectPressedChange = { disconnectPressed = it },
         onOpenKeyboard = onOpenKeyboard,
+        onTogglePcMode = {
+            val next = playstationPcMode.toggled()
+            if (onPlaystationPcModeToggle()) {
+                showAudioNotice(next.noticeMessage)
+            }
+        },
         onDisconnect = onDisconnect,
         onToggleGameAudio = ::toggleGameAudio,
         onArcadeProfileToggle = { onArcadeProfileChange(arcadeProfile.toggled()) },
@@ -624,6 +588,8 @@ private fun GamepadSurface(
     chassisTiltX: Float = 0f,
     chassisTiltY: Float = 0f,
     layout: GamepadLayoutConfig = GamepadLayoutConfig.EMPTY,
+    comfortSettings: ComfortSettings = ComfortSettings(),
+    showComfortPanel: Boolean = false,
     editMode: Boolean = false,
     selectedControl: GamepadControlId? = null,
     modifier: Modifier = Modifier,
@@ -631,15 +597,19 @@ private fun GamepadSurface(
     onButtonDown: (GamepadButton) -> Unit = {},
     onButtonUp: (GamepadButton) -> Unit = {},
     onStickChange: (isLeft: Boolean, x: Float, y: Float, active: Boolean) -> Unit = { _, _, _, _ -> },
-    onStickClick: (isLeft: Boolean) -> Unit = {},
     onTriggerChange: (isLeft: Boolean, value: Float) -> Unit = { _, _ -> },
     onKeyboardPressedChange: (Boolean) -> Unit = {},
+    onPcModePressedChange: (Boolean) -> Unit = {},
     onCustomizePressedChange: (Boolean) -> Unit = {},
     onDisconnectPressedChange: (Boolean) -> Unit = {},
     onOpenKeyboard: () -> Unit = {},
+    onTogglePcMode: () -> Unit = {},
     onDisconnect: () -> Unit = {},
     onToggleGameAudio: () -> Unit = {},
     onToggleEditMode: () -> Unit = {},
+    onToggleComfortPanel: () -> Unit = {},
+    onUpdateComfortSettings: (ComfortSettings) -> Unit = {},
+    onResetComfortSettings: () -> Unit = {},
     onSelectControl: (GamepadControlId?) -> Unit = {},
     onUpdateLayout: (GamepadLayoutConfig, persist: Boolean) -> Unit = { _, _ -> },
     onResetLayout: () -> Unit = {},
@@ -677,13 +647,14 @@ private fun GamepadSurface(
     val latestButtonDown = rememberUpdatedState(onButtonDown)
     val latestButtonUp = rememberUpdatedState(onButtonUp)
     val latestStickChange = rememberUpdatedState(onStickChange)
-    val latestStickClick = rememberUpdatedState(onStickClick)
     val latestTrigger = rememberUpdatedState(onTriggerChange)
     val latestImpact = rememberUpdatedState(onImpact)
     val latestKbPressed = rememberUpdatedState(onKeyboardPressedChange)
+    val latestPcModePressed = rememberUpdatedState(onPcModePressedChange)
     val latestCustPressed = rememberUpdatedState(onCustomizePressedChange)
     val latestDiscPressed = rememberUpdatedState(onDisconnectPressedChange)
     val latestOpenKb = rememberUpdatedState(onOpenKeyboard)
+    val latestTogglePcMode = rememberUpdatedState(onTogglePcMode)
     val latestDisconnect = rememberUpdatedState(onDisconnect)
     val latestToggleGameAudio = rememberUpdatedState(onToggleGameAudio)
     val latestToggleEditMode = rememberUpdatedState(onToggleEditMode)
@@ -692,6 +663,7 @@ private fun GamepadSurface(
     val latestSelectedControl = rememberUpdatedState(selectedControl)
     val latestProfileToggle = rememberUpdatedState(onArcadeProfileToggle)
     val latestArcadeRedirect = rememberUpdatedState(onArcadeRedirect)
+    val latestComfort = rememberUpdatedState(comfortSettings)
 
     // État de geste du mode Personnaliser, conservé entre les recompositions pour que
     // la sélection et le glissé à 1 doigt ne soient jamais interrompus.
@@ -817,16 +789,17 @@ private fun GamepadSurface(
                                 val designPos = viewport.toDesign(change.position)
                                 if (change.pressed && change.id !in active) {
                                     val zone = SlideChord.claimZone(hitZonesNow, designPos, groupMargin)
-                                    // Marge anti-paume : uniquement au contact initial (jamais au glissé).
+                                    // Marge anti-paume : ne rejette que les contacts dans le vide
+                                    // près du bord, jamais un appui réel sur Rond, Croix, Carré,
+                                    // Triangle, une gâchette ou la barre inférieure.
                                     val firstContact = !change.previousPressed
                                     val inPalmMargin = firstContact && (
                                         designPos.x <= viewport.designMinX + palmMargin ||
                                             designPos.x >= viewport.designMaxX - palmMargin ||
                                             designPos.y >= viewport.designMaxY - palmMargin
                                         )
-                                    val dockZone = zone is HitZone.OpenKeyboard || zone is HitZone.Customize || zone is HitZone.Disconnect
                                     when {
-                                        inPalmMargin && !dockZone -> {
+                                        inPalmMargin && zone == null -> {
                                             change.consume()
                                             active[change.id] = ActiveTouch.Rejected
                                         }
@@ -980,7 +953,7 @@ private fun GamepadSurface(
                                                     is HitZone.Stick -> {
                                                         val anchor = if (state.device == Device.ARCADE) zone.center
                                                         else SlideChord.softStickAnchor(designPos, zone.center, stickMaxOffset)
-                                                        val (rawX, rawY) = stickVector(designPos, zone, anchor)
+                                                        val (rawX, rawY) = stickVector(designPos, zone, anchor, latestComfort.value)
                                                         val (sx, sy) = arcadeStick(state.device, rawX, rawY)
                                                         val mag = hypot(sx, sy)
                                                         shockwaves.spawn(zone.center, zone.radius * 0.60f, profileAccent, now)
@@ -1004,6 +977,11 @@ private fun GamepadSurface(
                                                         haptics.buttonPress()
                                                         latestKbPressed.value(true)
                                                         active[change.id] = ActiveTouch.DockKeyboard(zone.rect)
+                                                    }
+                                                    is HitZone.TogglePcMode -> {
+                                                        haptics.buttonPress()
+                                                        latestPcModePressed.value(true)
+                                                        active[change.id] = ActiveTouch.DockPcMode(zone.rect)
                                                     }
                                                     is HitZone.Customize -> {
                                                         haptics.buttonPress()
@@ -1052,7 +1030,29 @@ private fun GamepadSurface(
                                         }
                                         is ActiveTouch.Chord -> {
                                             val chord = t.state
-                                            chord.move(designPos, hitZonesNow)
+                                            chord.move(
+                                                designPos,
+                                                hitZonesNow,
+                                                effectiveSlideThreshold(latestComfort.value.slideThresholdScale),
+                                            )
+                                            // Retraits traités avant les ajouts : un glissement direct d'un
+                                            // secteur du D-pad à un autre relâche l'ancien bouton avant
+                                            // d'appuyer le nouveau, sans diagonale passagère.
+                                            val removed = chord.removedMask
+                                            if (removed != 0) {
+                                                var m = removed
+                                                while (m != 0) {
+                                                    val bit = m and -m
+                                                    val btn = GamepadButton.entries[Integer.numberOfTrailingZeros(bit)]
+                                                    if (state.device == Device.ARCADE && isArcadeTrigger(btn)) {
+                                                        latestTrigger.value(btn == GamepadButton.LT, 0f)
+                                                    } else {
+                                                        latestButtonUp.value(btn)
+                                                    }
+                                                    m = m xor bit
+                                                }
+                                                haptics.buttonRelease()
+                                            }
                                             val added = chord.addedMask
                                             if (added != 0) {
                                                 val firstBtn = GamepadButton.entries[Integer.numberOfTrailingZeros(added and -added)]
@@ -1090,21 +1090,6 @@ private fun GamepadSurface(
                                                     m = m xor bit
                                                 }
                                             }
-                                            val removed = chord.removedMask
-                                            if (removed != 0) {
-                                                var m = removed
-                                                while (m != 0) {
-                                                    val bit = m and -m
-                                                    val btn = GamepadButton.entries[Integer.numberOfTrailingZeros(bit)]
-                                                    if (state.device == Device.ARCADE && isArcadeTrigger(btn)) {
-                                                        latestTrigger.value(btn == GamepadButton.LT, 0f)
-                                                    } else {
-                                                        latestButtonUp.value(btn)
-                                                    }
-                                                    m = m xor bit
-                                                }
-                                                haptics.buttonRelease()
-                                            }
                                             if (chord.triggerChanged) {
                                                 val isLeft = chord.group == SlideGroup.SHOULDER_LEFT
                                                 val value = chord.triggerValue
@@ -1123,7 +1108,7 @@ private fun GamepadSurface(
                                         }
                                         is ActiveTouch.Rejected -> Unit
                                         is ActiveTouch.Stick -> {
-                                            val (rawX, rawY) = stickVector(designPos, t.zone, t.anchor)
+                                            val (rawX, rawY) = stickVector(designPos, t.zone, t.anchor, latestComfort.value)
                                             val (sx, sy) = arcadeStick(state.device, rawX, rawY)
                                             t.travel += (designPos - t.lastPos).getDistance()
                                             t.lastPos = designPos
@@ -1146,6 +1131,9 @@ private fun GamepadSurface(
                                         }
                                         is ActiveTouch.DockKeyboard -> {
                                             latestKbPressed.value(t.rect.contains(designPos))
+                                        }
+                                        is ActiveTouch.DockPcMode -> {
+                                            latestPcModePressed.value(t.rect.contains(designPos))
                                         }
                                         is ActiveTouch.DockCustomize -> {
                                             latestCustPressed.value(t.rect.contains(designPos))
@@ -1190,15 +1178,17 @@ private fun GamepadSurface(
                                         }
                                         ActiveTouch.Rejected -> Unit
                                         is ActiveTouch.Stick -> {
+                                            // Aucun clic L3/R3/LS/RS au toucher des analogues :
+                                            // seuls les boutons dédiés déclenchent ces clics.
                                             latestStickChange.value(t.zone.isLeft, 0f, 0f, false)
-                                            if (t.travel < 12f && state.device != Device.ARCADE) {
-                                                haptics.buttonPress()
-                                                latestStickClick.value(t.zone.isLeft)
-                                            }
                                         }
                                         is ActiveTouch.DockKeyboard -> {
                                             latestKbPressed.value(false)
                                             if (t.rect.contains(designPos)) latestOpenKb.value()
+                                        }
+                                        is ActiveTouch.DockPcMode -> {
+                                            latestPcModePressed.value(false)
+                                            if (t.rect.contains(designPos)) latestTogglePcMode.value()
                                         }
                                         is ActiveTouch.DockCustomize -> {
                                             latestCustPressed.value(false)
@@ -1353,6 +1343,25 @@ private fun GamepadSurface(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
+                        .background(if (showComfortPanel) Color(0xFF103042) else Color(0xFF16202C))
+                        .border(1.2.dp, if (showComfortPanel) profileAccent else Color(0xFF475569), RoundedCornerShape(50))
+                        .clickable {
+                            haptics.buttonPress()
+                            onToggleComfortPanel()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "Confort",
+                        color = if (showComfortPanel) profileAccent else Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
                         .background(Color(0xFF3A1A1F))
                         .border(1.2.dp, Color(0xFFFF6B6B), RoundedCornerShape(50))
                         .clickable {
@@ -1387,6 +1396,18 @@ private fun GamepadSurface(
                         maxLines = 1,
                     )
                 }
+            }
+
+            if (showComfortPanel) {
+                ComfortSettingsOverlay(
+                    settings = comfortSettings,
+                    accent = profileAccent,
+                    onChange = onUpdateComfortSettings,
+                    onReset = onResetComfortSettings,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 14.dp, start = 16.dp, end = 16.dp),
+                )
             }
         }
 
@@ -1448,6 +1469,7 @@ private sealed interface ActiveTouch {
         var edgeLatched: Boolean,
     ) : ActiveTouch
     data class DockKeyboard(val rect: Rect) : ActiveTouch
+    data class DockPcMode(val rect: Rect) : ActiveTouch
     data class DockCustomize(val rect: Rect) : ActiveTouch
     data class DockDisconnect(val rect: Rect) : ActiveTouch
     data object AudioToggle : ActiveTouch
@@ -1495,15 +1517,100 @@ private fun buttonAccent(button: GamepadButton, device: Device, fallback: Color)
     }
 }
 
-private fun stickVector(p: Offset, zone: HitZone.Stick, anchor: Offset = zone.center): Pair<Float, Float> {
-    val maxR = zone.radius * 0.62f
+private fun stickVector(
+    p: Offset,
+    zone: HitZone.Stick,
+    anchor: Offset = zone.center,
+    comfort: ComfortSettings = ComfortSettings(),
+): Pair<Float, Float> {
+    val maxR = (zone.radius * 0.62f * comfort.stickTravelScale).coerceAtLeast(1f)
     val dx = p.x - anchor.x
     val dy = p.y - anchor.y
     val dist = hypot(dx, dy)
     val clamped = if (dist > maxR) maxR / dist else 1f
-    val nx = (dx * clamped) / maxR
-    val ny = (dy * clamped) / maxR // +y is DOWN in InputState & RRR protocol
-    return nx.coerceIn(-1f, 1f) to ny.coerceIn(-1f, 1f)
+    val rawX = ((dx * clamped) / maxR).coerceIn(-1f, 1f)
+    val rawY = ((dy * clamped) / maxR).coerceIn(-1f, 1f) // +y is DOWN in InputState & RRR protocol
+    val rawMag = hypot(rawX, rawY).coerceIn(0f, 1f)
+    val curvedMag = applyStickResponseCurve(rawMag, comfort.deadzone, comfort.curveExponent)
+    val scale = if (rawMag > 0f) curvedMag / rawMag else 0f
+    return (rawX * scale).coerceIn(-1f, 1f) to (rawY * scale).coerceIn(-1f, 1f)
+}
+
+@Composable
+private fun ComfortSettingsOverlay(
+    settings: ComfortSettings,
+    accent: Color,
+    onChange: (ComfortSettings) -> Unit,
+    onReset: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(Color(0xF0101620))
+            .border(1.1.dp, accent.copy(alpha = 0.7f), shape)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        ComfortSliderItem("Zone morte", "${(settings.deadzone * 100).roundToInt()}%", settings.deadzone, 0f..ComfortSettings.MAX_DEADZONE, accent) {
+            onChange(settings.copy(deadzone = it))
+        }
+        ComfortSliderItem("Courbe", "${"%.1f".format(settings.curveExponent)}", settings.curveExponent, ComfortSettings.MIN_CURVE_EXPONENT..ComfortSettings.MAX_CURVE_EXPONENT, accent) {
+            onChange(settings.copy(curveExponent = it))
+        }
+        ComfortSliderItem("Course", "${(settings.stickTravelScale * 100).roundToInt()}%", settings.stickTravelScale, ComfortSettings.MIN_STICK_TRAVEL_SCALE..ComfortSettings.MAX_STICK_TRAVEL_SCALE, accent) {
+            onChange(settings.copy(stickTravelScale = it))
+        }
+        ComfortSliderItem("Boutons", "${(settings.buttonSizeScale * 100).roundToInt()}%", settings.buttonSizeScale, ComfortSettings.MIN_BUTTON_SIZE_SCALE..ComfortSettings.MAX_BUTTON_SIZE_SCALE, accent) {
+            onChange(settings.copy(buttonSizeScale = it))
+        }
+        ComfortSliderItem(
+            "Glissé",
+            "${(effectiveSlideThreshold(settings.slideThresholdScale) * 100).roundToInt()}%",
+            settings.slideThresholdScale,
+            ComfortSettings.MIN_SLIDE_THRESHOLD_SCALE..ComfortSettings.MAX_SLIDE_THRESHOLD_SCALE,
+            accent,
+        ) {
+            onChange(settings.copy(slideThresholdScale = it))
+        }
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(Color(0xFF1F2937))
+                .border(1.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(50))
+                .clickable(onClick = onReset)
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+        ) {
+            Text("Défaut", color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun ComfortSliderItem(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    accent: Color,
+    onValueChange: (Float) -> Unit,
+) {
+    androidx.compose.foundation.layout.Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("$label $valueText", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = range,
+            modifier = Modifier.width(84.dp).height(20.dp),
+            colors = SliderDefaults.colors(
+                thumbColor = accent,
+                activeTrackColor = accent,
+                inactiveTrackColor = Color(0xFF334155),
+            ),
+        )
+    }
 }
 
 private fun sampleState(device: Device) = GamepadVisualState(

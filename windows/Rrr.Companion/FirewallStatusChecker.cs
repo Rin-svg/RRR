@@ -307,14 +307,14 @@ internal static class NetworkEnvironment
             {
                 return new FirewallCheckResult(
                     true,
-                    $"Pare-feu Windows : {detail} pour l'entrée UDP {port}.{networks} Autorisez Rrr.Companion.exe ou UDP {port} sur ce profil.");
+                    $"Pare-feu Windows : {detail} pour l'entrée UDP {port}.{networks} Commande : {BuildUdpAllowCommand(port)}");
             }
 
             if (status.Equals("UNKNOWN", StringComparison.OrdinalIgnoreCase))
             {
                 return new FirewallCheckResult(
                     true,
-                    $"Pare-feu Windows : {detail}.{networks} Autorisez Rrr.Companion.exe pour UDP {port} sur ce profil.");
+                    $"Pare-feu Windows : {detail}.{networks} Commande : {BuildUdpAllowCommand(port)}");
             }
 
             if (status.Equals("OK", StringComparison.OrdinalIgnoreCase))
@@ -329,4 +329,8 @@ internal static class NetworkEnvironment
             return new FirewallCheckResult(false, $"Port UDP {port} : écoute sur 0.0.0.0:{port} (pare-feu non vérifié).");
         }
     }
+
+    /// <summary>Commande netsh prête à copier pour autoriser UDP 45800 sur réseau privé (étape Q).</summary>
+    internal static string BuildUdpAllowCommand(int port = NetworkEnvironment.UdpPort) =>
+        $"netsh advfirewall firewall add rule name=\"RRR Companion UDP {port}\" dir=in action=allow protocol=UDP localport={port} profile=private";
 }

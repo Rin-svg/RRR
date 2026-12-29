@@ -246,7 +246,9 @@ public sealed class WindowsInputInjectorTests
         Assert.Equal(-10, emitted[0].Data.Mouse.Y);
         emitted.Clear();
 
-        // Cumul qui repart à (0, 0) après reconnexion/reprise : resync immédiat (delta = 0).
+        // §10.3 : la resynchronisation passe désormais par ResetMouseReference (et non par
+        // une détection heuristique de retour à (0, 0) qui pourrait avaler un vrai mouvement).
+        injector.ResetMouseReference();
         injector.Apply(new RrrMouseState(0, 0, 0, 0, 0), smoothLargeMoves: true);
         Assert.Empty(emitted);
         Assert.Equal((0L, 0L), injector.PendingSmoothedMouseDelta);
@@ -294,7 +296,9 @@ public sealed class WindowsInputInjectorTests
         injector.Apply(new RrrMouseState(0, 130, 40, 0, 0), smoothLargeMoves: false);
         Assert.Empty(emitted);
 
-        // Retour brutal du cumul à (0, 0) : resynchronisation sans saut.
+        // §10.3 : un vrai mouvement vers (0, 0) n'est pas avalé ; seule une réinitialisation
+        // explicite de référence (veilleur / nouvelle session) resynchronise sans saut.
+        injector.ResetMouseReference();
         injector.Apply(new RrrMouseState(0, 0, 0, 0, 0), smoothLargeMoves: false);
         Assert.Empty(emitted);
         injector.Apply(new RrrMouseState(0, -4, 6, 0, 0), smoothLargeMoves: false);

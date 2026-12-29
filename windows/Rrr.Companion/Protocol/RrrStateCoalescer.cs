@@ -1,10 +1,10 @@
 namespace Rrr.Companion.Protocol;
 
 /// <summary>
-/// Réduction des rafales d'états analogiques reçues sur le canal RFCOMM : quand plusieurs
-/// trames STATE s'accumulent pendant une micro-coupure radio, les états consécutifs de même
-/// type dont les parties discrètes sont identiques fusionnent en leur état le plus récent —
-/// l'injecteur applique directement le plus récent au lieu de rejouer un vieux retard.
+/// Réduction des rafales d'états reçues sur le canal RFCOMM (§3.3) :
+/// - Manette : fusion autorisée si les boutons et le D-Pad sont identiques.
+/// - Souris : fusion autorisée si les boutons sont identiques (cumuls).
+/// - Clavier et texte Unicode : jamais fusionnés.
 /// </summary>
 public static class RrrStateCoalescer
 {
@@ -33,10 +33,8 @@ public static class RrrStateCoalescer
     }
 
     /// <summary>
-    /// Deux états ne fusionnent que s'ils portent les mêmes valeurs discrètes : boutons et
-    /// D-Pad pour la manette, boutons pour la souris (axes et molettes sont des cumuls, le
-    /// plus récent encode déjà le total). Le clavier et l'Unicode sont intégralement discrèts :
-    /// jamais fusionnés.
+    /// Règle §3.3 : manette fusionnable si boutons et D-Pad égaux ; souris si boutons égaux ;
+    /// clavier et Unicode jamais fusionnés.
     /// </summary>
     private static bool Coalescible(RrrInputState pending, RrrInputState incoming) =>
         (pending, incoming) switch

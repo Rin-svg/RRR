@@ -18,6 +18,12 @@ internal interface IRrrInputInjector
     /// </summary>
     void Apply(RrrMouseState state, bool smoothLargeMoves);
 
+    /// <summary>
+    /// §10.3 : oublie la référence de position cumulée souris après un relâchement du veilleur,
+    /// pour que la première trame reçue à la reprise ne provoque aucun saut du curseur.
+    /// </summary>
+    void ResetMouseReference();
+
     void ReleaseAll();
 }
 
@@ -63,6 +69,9 @@ internal sealed class WindowsInputInjector : IRrrInputInjector, IDisposable
     private readonly object _mouseSync = new();
     private readonly RfcommMouseSmoother _rfcommSmoother = new(RrrMouseSmoothing.MaxPixelsPerMs);
     private readonly bool _enableRfcommWorkerThread;
+    private readonly bool _enableMinPressFilter;
+    private readonly MinPressDurationFilter _minPressFilter;
+    private readonly System.Threading.Timer? _flushTimer;
     private Thread? _rfcommWorker;
     private bool _workerStop;
     private bool _disposed;
@@ -80,17 +89,46 @@ internal sealed class WindowsInputInjector : IRrrInputInjector, IDisposable
     private long _wheelHorizontal;
 
     public WindowsInputInjector()
-        : this(customSender: null, enableRfcommWorkerThread: true)
+        : this(customSender: null, enableRfcommWorkerThread: true, enableMinPressFilter: true)
     {
     }
 
-    internal WindowsInputInjector(Action<INPUT[], int>? customSender, bool enableRfcommWorkerThread = false)
+    internal WindowsInputInjector(
+        Action<INPUT[], int>? customSender,
+        bool enableRfcommWorkerThread = false,
+        bool enableMinPressFilter = false,
+        Func<long>? clockMs = null)
     {
         _customSender = customSender;
         _enableRfcommWorkerThread = enableRfcommWorkerThread;
+        _enableMinPressFilter = enableMinPressFilter;
+        _minPressFilter = new MinPressDurationFilter(MinPressDurationFilter.MinPressDurationMs, clockMs);
+        if (enableMinPressFilter)
+        {
+            _flushTimer = new System.Threading.Timer(_ => FlushPendingDue(), null, Timeout.Infinite, Timeout.Infinite);
+        }
     }
 
     public void Apply(RrrKeyboardState state)
+    {
+        lock (_mouseSync)
+        {
+            if (!_enableMinPressFilter)
+            {
+                ApplyKeyboardRaw(state);
+                return;
+            }
+
+            foreach (RrrKeyboardState filtered in _minPressFilter.FilterKeyboard(state))
+            {
+                ApplyKeyboardRaw(filtered);
+            }
+
+            ScheduleFlushLocked();
+        }
+    }
+
+    private void ApplyKeyboardRaw(RrrKeyboardState state)
     {
         HashSet<VirtualKey> desired = [];
         for (int bit = 0; bit < ModifierUsages.Length; bit++)
@@ -167,6 +205,12 @@ internal sealed class WindowsInputInjector : IRrrInputInjector, IDisposable
             int dy = resync ? 0 : UnwrapDelta(state.Y - _mouseY);
             int wheelV = _hasMouseReference ? UnwrapDelta(state.WheelVertical - _wheelVertical) : 0;
             int wheelH = _hasMouseReference ? UnwrapDelta(state.WheelHorizontal - _wheelHorizontal) : 0;
+            if (_enableMinPressFilter)
+            {
+                state = _minPressFilter.FilterMouse(state);
+                ScheduleFlushLocked();
+            }
+
             bool buttonsChanged = _mouseButtons != state.Buttons;
             bool wheelChanged = wheelV != 0 || wheelH != 0;
 
@@ -188,9 +232,18 @@ internal sealed class WindowsInputInjector : IRrrInputInjector, IDisposable
             if (smoothLargeMoves && !buttonsChanged && !wheelChanged)
             {
                 // Mouvement RFCOMM pur : lissé par le worker dédié à 7 px/ms avec reste entier exact.
+                // §5.6 : en cas de demi-tour (signe opposé au reliquat), injecter le reliquat avant
+                // d'accumuler le nouveau mouvement afin que l'aller et le retour restent visibles.
                 if (dx != 0 || dy != 0)
                 {
-                    _rfcommSmoother.Enqueue(dx, dy);
+                    (int flushedX, int flushedY) = _rfcommSmoother.EnqueueWithReversalFlush(dx, dy);
+                    if (flushedX != 0 || flushedY != 0)
+                    {
+                        _inputCount = 0;
+                        EnqueueInput(MouseInput(flushedX, flushedY, 0, MouseMove));
+                        FlushInputs();
+                    }
+
                     EnsureRfcommWorkerLocked();
                     Monitor.Pulse(_mouseSync);
                 }
@@ -254,10 +307,60 @@ internal sealed class WindowsInputInjector : IRrrInputInjector, IDisposable
         }
     }
 
+    public void ResetMouseReference()
+    {
+        lock (_mouseSync)
+        {
+            _hasMouseReference = false;
+            _rfcommSmoother.Clear();
+        }
+    }
+
+    private void FlushPendingDue()
+    {
+        lock (_mouseSync)
+        {
+            if (_disposed || !_enableMinPressFilter)
+            {
+                return;
+            }
+
+            RrrKeyboardState? kbDue = _minPressFilter.FlushKeyboardDue();
+            if (kbDue is not null)
+            {
+                ApplyKeyboardRaw(kbDue);
+            }
+
+            RrrMouseState? mouseDue = _minPressFilter.FlushMouseDue();
+            if (mouseDue is not null)
+            {
+                _inputCount = 0;
+                AppendMouseButtonChanges(_mouseButtons, mouseDue.Buttons);
+                _mouseButtons = mouseDue.Buttons;
+                FlushInputs();
+            }
+
+            ScheduleFlushLocked();
+        }
+    }
+
+    private void ScheduleFlushLocked()
+    {
+        if (_flushTimer is null)
+        {
+            return;
+        }
+
+        int? delayMs = _minPressFilter.NextDueDelayMs();
+        _flushTimer.Change(delayMs ?? Timeout.Infinite, Timeout.Infinite);
+    }
+
     public void ReleaseAll()
     {
         lock (_mouseSync)
         {
+            _minPressFilter.ClearAll();
+            _flushTimer?.Change(Timeout.Infinite, Timeout.Infinite);
             _inputCount = 0;
             // Vidage immédiat de tout reste souris avant relâchement des boutons.
             while (_rfcommSmoother.HasPending)
@@ -285,6 +388,7 @@ internal sealed class WindowsInputInjector : IRrrInputInjector, IDisposable
     public void Dispose()
     {
         Thread? workerToJoin;
+        System.Threading.Timer? timerToDispose;
         lock (_mouseSync)
         {
             if (_disposed)
@@ -294,12 +398,15 @@ internal sealed class WindowsInputInjector : IRrrInputInjector, IDisposable
 
             _disposed = true;
             _workerStop = true;
+            _minPressFilter.ClearAll();
             _rfcommSmoother.Clear();
             workerToJoin = _rfcommWorker;
             _rfcommWorker = null;
+            timerToDispose = _flushTimer;
             Monitor.PulseAll(_mouseSync);
         }
 
+        timerToDispose?.Dispose();
         workerToJoin?.Join(millisecondsTimeout: 100);
     }
 

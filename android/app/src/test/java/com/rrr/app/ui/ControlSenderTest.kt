@@ -241,6 +241,7 @@ class ControlSenderTest {
             assertTrue(uncaught.isEmpty())
 
             transport.state.value = ConnectionState.Connected
+            sender.submit(InputState.Keyboard(pressedKeys = setOf(KeyboardKey.B)))
             delay(100)
             assertTrue(transport.sendCount.get() > sendsWhileDisconnected)
             assertTrue(uncaught.isEmpty())
@@ -250,16 +251,84 @@ class ControlSenderTest {
         }
     }
 
+    @Test
+    fun rapide_appui_relachement_sequence_et_mouvement_analogique_bref_sont_conserves_dans_l_ordre() = runBlocking {
+        val transport = RecordingTransport()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val sender = ControlSender(transport, scope, minPressDurationMs = 0L)
+        try {
+            // Séquence rapide A -> relâche -> B -> relâche -> X -> relâche -> Y -> relâche.
+            sender.submit(InputState.Gamepad())
+            for (button in listOf(GamepadButton.A, GamepadButton.B, GamepadButton.X, GamepadButton.Y)) {
+                sender.submit(InputState.Gamepad(buttons = setOf(button)))
+                sender.submit(InputState.Gamepad())
+            }
+            // Les transitions discrètes arrivent toutes dans l'ordre exact.
+            awaitSent(transport, 9)
+
+            val sent = transport.sentGamepads()
+            assertEquals(0, sent[0].buttons)
+            assertEquals(1, sent[1].buttons)
+            assertEquals(0, sent[2].buttons)
+            assertEquals(2, sent[3].buttons)
+            assertEquals(0, sent[4].buttons)
+            assertEquals(4, sent[5].buttons)
+            assertEquals(0, sent[6].buttons)
+            assertEquals(8, sent[7].buttons)
+            assertEquals(0, sent[8].buttons)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun diagnostics_comptent_appuis_relachements_et_etats_envoyes() = runBlocking {
+        val transport = RecordingTransport()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val sender = ControlSender(transport, scope, minPressDurationMs = 0L)
+        try {
+            sender.submit(InputState.Gamepad())
+            sender.submit(InputState.Gamepad(buttons = setOf(GamepadButton.A)))
+            sender.submit(InputState.Gamepad())
+            sender.submit(InputState.Gamepad(buttons = setOf(GamepadButton.A, GamepadButton.B)))
+            sender.submit(InputState.Gamepad())
+            sender.submitUnicode("é")
+
+            awaitSent(transport, 6)
+            delay(50)
+
+            val diag = sender.diagnostics.value
+            assertEquals(6L, diag.submittedStates)
+            assertEquals(6L, diag.sentStates)
+            assertEquals(3L, diag.gamepadButtonDowns)
+            assertEquals(3L, diag.gamepadButtonUps)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    private suspend fun awaitSent(transport: RecordingTransport, expected: Int) {
+        repeat(200) {
+            if (transport.sendCount.get() >= expected) return
+            delay(10)
+        }
+        assertEquals(expected, transport.sendCount.get())
+    }
+
     private class RecordingTransport : Transport {
         override val state = MutableStateFlow<ConnectionState>(ConnectionState.Connected)
         val sendCount = AtomicInteger()
+        private val sent = ConcurrentLinkedQueue<com.rrr.app.connection.InputState>()
 
         override suspend fun connect(target: Target) = Unit
 
         override suspend fun send(input: com.rrr.app.connection.InputState) {
             check(state.value == ConnectionState.Connected) { "transport is disconnected" }
+            sent.add(input)
             sendCount.incrementAndGet()
         }
+
+        fun sentGamepads(): List<GamepadState> = sent.filterIsInstance<GamepadState>()
 
         override suspend fun disconnect() {
             state.value = ConnectionState.Disconnected

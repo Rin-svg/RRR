@@ -53,35 +53,31 @@ class RrrRfcommKeepaliveTest {
     }
 
     @Test
-    fun rfcommNeverReplaysHeldStatesAndSendsReleaseOnce() = runBlocking {
+    fun rfcommReplaysHeldStatesEvery250MsAndStopsOnRelease() = runBlocking {
         val channel = KeepaliveChannel()
         val transport = transport(channel)
 
         try {
             transport.connect(Target("loopback RFCOMM", ""))
-            // Une entrée tenue : sur RFCOMM, un seul STATE (la transition) part ; le canal
-            // ne rejoue jamais l'appui toutes les 50 ms.
+            // §7.2 : tant qu'une entrée est maintenue, RFCOMM renvoie le dernier état toutes les 250 ms.
             transport.send(KeyboardState(0, listOf(0x04)))
             withTimeout(1_000) { channel.firstState.await() }
-            delay(600) // bien au-delà de stateIntervalMillis (25 ms) et du keepalive (400 ms)
+            delay(600)
 
-            assertEquals(
-                "aucun état tenu rejoué périodiquement sur RFCOMM",
-                1,
-                channel.stateCount.get(),
-            )
+            val countWhileHeld = channel.stateCount.get()
             assertTrue(
-                "le keepalive PING entretient la liaison pendant l'appui",
-                channel.pingCount.get() >= 1,
+                "l'état maintenu doit être renvoyé toutes les 250 ms en RFCOMM (reçu=$countWhileHeld)",
+                countWhileHeld >= 2,
             )
 
-            // Relâchement : un seul STATE neutre, puis plus aucun état tenu.
+            // Relâchement : un STATE neutre part, puis plus aucun renvoi périodique au repos.
             transport.send(KeyboardState(0, emptyList()))
             withTimeout(1_000) {
-                while (channel.stateCount.get() < 2) delay(10)
+                while (channel.stateCount.get() <= countWhileHeld) delay(10)
             }
-            delay(300)
-            assertEquals(2, channel.stateCount.get())
+            val countAfterRelease = channel.stateCount.get()
+            delay(400)
+            assertEquals(countAfterRelease, channel.stateCount.get())
             assertEquals(ConnectionState.Connected, transport.state.value)
 
             transport.disconnect()

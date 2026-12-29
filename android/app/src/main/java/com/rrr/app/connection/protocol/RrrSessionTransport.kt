@@ -85,6 +85,26 @@ data class RrrSessionPolicy(
      * 8 ms (~120 Hz) avec flush immédiat des clics/molettes. Wi-Fi et USB inchangés.
      */
     val rfcommMouseMoveIntervalMillis: Long = 8,
+    /**
+     * §4.5 : en UDP, après un nouvel appui, renvoi du dernier état envoyé à +10 et +20 ms
+     * (avec un nouveau numéro de séquence) seulement si la file est vide.
+     */
+    val udpPressResendDelaysMillis: List<Long> = listOf(10L, 20L),
+    /**
+     * §4.4 : en UDP, un texte Unicode est scellé une seule fois puis envoyé à l'identique
+     * à 0, 5 et 15 ms, sans rien intercaler.
+     */
+    val unicodeResendDelaysMillis: List<Long> = listOf(0L, 5L, 15L),
+    /**
+     * §7.2 : en RFCOMM, tant qu'une entrée est maintenue, renvoi du dernier état toutes les
+     * 250 ms (le veilleur compagnon relâche après 1 s si maintenu, 5 s au repos).
+     */
+    val rfcommHeldResendIntervalMillis: Long = 250L,
+    /**
+     * §7.3 : au-delà de 500 ms sans battement de l'interface (UI figée), le transport envoie
+     * l'état neutre et cesse les renvois.
+     */
+    val uiHeartbeatTimeoutMillis: Long = 500L,
 ) {
     init {
         require(connectionAttemptTimeoutMillis > 0)
@@ -97,13 +117,36 @@ data class RrrSessionPolicy(
         require(releaseTimeoutMillis > 0)
         require(rfcommIdleKeepaliveMillis > 0)
         require(rfcommMouseMoveIntervalMillis > 0)
+        require(udpPressResendDelaysMillis.all { it > 0 })
+        require(unicodeResendDelaysMillis.isNotEmpty() && unicodeResendDelaysMillis.first() == 0L)
+        require(rfcommHeldResendIntervalMillis > 0)
+        require(uiHeartbeatTimeoutMillis > 0)
     }
+}
+
+/** Vrai si [next] contient au moins un nouvel appui discret absent de [previous] (§4.5). */
+internal fun hasNewPress(previous: InputState?, next: InputState): Boolean = when (next) {
+    is GamepadState -> {
+        val prevButtons = (previous as? GamepadState)?.buttons ?: 0
+        val prevDpad = (previous as? GamepadState)?.dpad ?: 0
+        ((next.buttons and prevButtons.inv()) != 0) || (next.dpad != 0 && next.dpad != prevDpad)
+    }
+    is MouseState -> {
+        val prevButtons = (previous as? MouseState)?.buttons ?: 0
+        (next.buttons and prevButtons.inv()) != 0
+    }
+    is KeyboardState -> {
+        val prevMods = (previous as? KeyboardState)?.modifiers ?: 0
+        val prevUsages = (previous as? KeyboardState)?.usages?.toSet() ?: emptySet()
+        ((next.modifiers and prevMods.inv()) != 0) || next.usages.any { it !in prevUsages }
+    }
+    is UnicodeTextState -> false
 }
 
 /**
  * Vrai si [input] impose au compagnon de retenir les entrées (appui maintenu, stick dévié,
  * molette de texte tenue). Sur UDP, cela justifie l'état périodique STATE qui alimente le
- * veilleur de libération du compagnon (200 ms sans trame). Sur RFCOMM, les états ne sont
+ * veilleur de libération du compagnon (250 ms sans trame). Sur RFCOMM, les états ne sont
  * jamais rejoués périodiquement : la liaison stream fiable livre chaque transition une seule
  * fois, le compagnon garde l'appui jusqu'au STATE neutre ou à la fermeture du canal, et le
  * keepalive léger [RrrSessionPolicy.rfcommIdleKeepaliveMillis] suffit au repos.
@@ -130,12 +173,17 @@ class RrrSessionTransport(
     private val sessionFactory: SecureRrrSessionFactory,
     private val policy: RrrSessionPolicy = RrrSessionPolicy(),
     private val secureRandom: SecureRandom = SecureRandom(),
+    private val clockMillis: () -> Long = { System.nanoTime() / 1_000_000L },
 ) : Transport, PairingCodeReceiver, AutoCloseable {
     private val stateMachine = ConnectionStateMachine()
     override val state: StateFlow<ConnectionState> = stateMachine.state
     private val mutableLatencyMs = MutableStateFlow<Double?>(null)
     /** Dernier aller-retour PING/PONG mesuré, en millisecondes. */
     val latencyMs: StateFlow<Double?> = mutableLatencyMs.asStateFlow()
+    private val rttStats = com.rrr.app.ui.LatencyStats()
+    private val mutableRttDiagnostics = MutableStateFlow(com.rrr.app.ui.LatencyStats.Snapshot())
+    /** Percentiles p50/p95 de l'aller-retour PING/PONG (§12.1). */
+    val rttDiagnostics: StateFlow<com.rrr.app.ui.LatencyStats.Snapshot> = mutableRttDiagnostics.asStateFlow()
 
     private val rootJob = SupervisorJob()
     private val scope = CoroutineScope(rootJob + Dispatchers.IO)
@@ -143,6 +191,10 @@ class RrrSessionTransport(
     private val sessionMutex = Mutex()
     private val closed = AtomicBoolean(false)
     private val currentInput = AtomicReference(neutralInput(device))
+    private val lastSentState = AtomicReference<InputState>(neutralInput(device))
+    private val uiHeartbeatArmed = AtomicBoolean(false)
+    private val lastUiHeartbeatAtMillis = AtomicLong(0L)
+    private val uiFrozenNeutralized = AtomicBoolean(false)
     private val pendingPairingCode = AtomicReference<CompletableDeferred<CharArray>?>(null)
     private val pendingPings = ConcurrentHashMap<List<Byte>, Long>()
     private val expiredPings = ConcurrentHashMap<List<Byte>, Long>()
@@ -242,6 +294,30 @@ class RrrSessionTransport(
             if (currentInput.getAndSet(snapshot) == snapshot) return
         }
         session.enqueueInput(snapshot)
+    }
+
+    /**
+     * §7.3 : battement de vie de l'interface (appelé toutes les 100 ms depuis ControlScreen).
+     * Une fois activé, un silence de plus de [RrrSessionPolicy.uiHeartbeatTimeoutMillis] provoque
+     * l'envoi immédiat de l'état neutre et l'arrêt des renvois périodiques.
+     */
+    fun reportUiHeartbeat() {
+        lastUiHeartbeatAtMillis.set(clockMillis())
+        uiHeartbeatArmed.set(true)
+        uiFrozenNeutralized.set(false)
+    }
+
+    private fun monotonicMillis(): Long = clockMillis()
+
+    /**
+     * Envoie immédiatement un état neutre (arrière-plan, perte de focus), sans attendre
+     * la file ni la durée minimale d'appui (§7.3).
+     */
+    fun sendSafetyNeutralImmediate() {
+        val neutral = neutralize(device, lastSentState.get())
+        currentInput.set(neutral)
+        val session = activeSession ?: return
+        session.clearPendingAndEnqueue(neutral)
     }
 
     override suspend fun disconnect() {
@@ -417,7 +493,7 @@ class RrrSessionTransport(
                 if (plaintext.size != Short.SIZE_BYTES) {
                     throw RrrProtocolException("Malformed authenticated ERROR")
                 }
-                throw companionError(plaintext)
+                throw companionError(plaintext, waitingForReady = true)
             }
             else -> throw RrrProtocolException("Expected READY or ERROR after OPEN")
         }
@@ -480,7 +556,10 @@ class RrrSessionTransport(
                         val now = monotonicMillis()
                         lastPongAtMillis.set(now)
                         if (pingSentAt != null) {
-                            mutableLatencyMs.value = (now - pingSentAt).toDouble()
+                            val rtt = (now - pingSentAt).toDouble()
+                            mutableLatencyMs.value = rtt
+                            rttStats.record(rtt)
+                            mutableRttDiagnostics.value = rttStats.snapshot()
                         }
                     }
                 }
@@ -503,11 +582,29 @@ class RrrSessionTransport(
             policy.pingIntervalMillis
         }
         var nextStateAt = monotonicMillis() + policy.stateIntervalMillis
+        var nextRfcommHeldAt = monotonicMillis() + policy.rfcommHeldResendIntervalMillis
         var nextRfcommMouseAt = 0L
         var pendingRfcommMouse: MouseState? = null
         var lastSentMouse: MouseState? = null
+        val pendingPressResends = ArrayDeque<Long>()
         while (true) {
             val now = monotonicMillis()
+            // §7.3 : si l'UI ne bat plus depuis uiHeartbeatTimeoutMillis, envoyer neutre et
+            // stopper les renvois périodiques (sur tous les transports).
+            if (uiHeartbeatArmed.get() && !uiFrozenNeutralized.get()) {
+                val silentMs = now - lastUiHeartbeatAtMillis.get()
+                if (silentMs >= policy.uiHeartbeatTimeoutMillis) {
+                    uiFrozenNeutralized.set(true)
+                    pendingPressResends.clear()
+                    pendingRfcommMouse = null
+                    val neutral = neutralize(device, lastSentState.get())
+                    currentInput.set(neutral)
+                    sendState(session, neutral)
+                    if (neutral is MouseState) {
+                        lastSentMouse = neutral
+                    }
+                }
+            }
             // En stream, toute trame réelle (envoyée ou reçue, hors PING de keepalive) prouve
             // que la liaison vit : les états de jeu évitent ainsi un faux timeout quand les
             // PONG sont tardifs, tandis qu'un compagnon figé, qui ne répond jamais aux PING
@@ -536,8 +633,17 @@ class RrrSessionTransport(
             }
 
             var nextDeadline = minOf(nextStateAt, nextPingAt)
+            if (streamChannel && requiresHold(lastSentState.get())) {
+                nextDeadline = minOf(nextDeadline, nextRfcommHeldAt)
+            }
+            if (!streamChannel && pendingPressResends.isNotEmpty()) {
+                nextDeadline = minOf(nextDeadline, pendingPressResends.first())
+            }
             if (pendingRfcommMouse != null) {
                 nextDeadline = minOf(nextDeadline, nextRfcommMouseAt)
+            }
+            if (uiHeartbeatArmed.get() && !uiFrozenNeutralized.get()) {
+                nextDeadline = minOf(nextDeadline, lastUiHeartbeatAtMillis.get() + policy.uiHeartbeatTimeoutMillis)
             }
             val waitUntilSend = nextDeadline - now
             val changedInput = session.pollInput() ?: if (waitUntilSend > 0) {
@@ -549,6 +655,7 @@ class RrrSessionTransport(
             }
 
             suspend fun dispatchInput(item: InputState) {
+                val previousSent = lastSentState.get()
                 if (streamChannel && item is MouseState) {
                     val prev = lastSentMouse
                     val isDiscrete = prev == null ||
@@ -557,18 +664,15 @@ class RrrSessionTransport(
                         item.wheelHorizontal != prev.wheelHorizontal
                     val dispatchNow = monotonicMillis()
                     if (isDiscrete || dispatchNow >= nextRfcommMouseAt) {
-                        // Clic/molette ou tick 8 ms atteint : envoi immédiat avec le cumul le plus récent.
                         pendingRfcommMouse = null
                         sendState(session, item)
                         lastSentMouse = item
                         nextRfcommMouseAt = monotonicMillis() + policy.rfcommMouseMoveIntervalMillis
+                        nextRfcommHeldAt = monotonicMillis() + policy.rfcommHeldResendIntervalMillis
                     } else {
-                        // Mouvement pur entre deux ticks 8 ms : on conserve uniquement le cumul le plus récent.
                         pendingRfcommMouse = item
                     }
                 } else {
-                    // Si un mouvement souris RFCOMM attendait et qu'une entrée non-souris arrive,
-                    // on vide d'abord le mouvement pour préserver l'ordre exact.
                     val flushedMouse = pendingRfcommMouse
                     if (flushedMouse != null) {
                         pendingRfcommMouse = null
@@ -579,6 +683,16 @@ class RrrSessionTransport(
                     sendState(session, item)
                     if (item is MouseState) {
                         lastSentMouse = item
+                    }
+                    if (!streamChannel && item !is UnicodeTextState && hasNewPress(previousSent, item)) {
+                        val base = monotonicMillis()
+                        pendingPressResends.clear()
+                        for (extraDelay in policy.udpPressResendDelaysMillis) {
+                            pendingPressResends.addLast(base + extraDelay)
+                        }
+                    }
+                    if (streamChannel) {
+                        nextRfcommHeldAt = monotonicMillis() + policy.rfcommHeldResendIntervalMillis
                     }
                 }
             }
@@ -599,18 +713,37 @@ class RrrSessionTransport(
                 sendState(session, readyMouse)
                 lastSentMouse = readyMouse
                 nextRfcommMouseAt = afterInput + policy.rfcommMouseMoveIntervalMillis
+                nextRfcommHeldAt = afterInput + policy.rfcommHeldResendIntervalMillis
+            }
+
+            // §4.5 : en UDP, renvois +10/+20 ms du dernier état envoyé après un nouvel appui,
+            // seulement si la file est vide et que l'UI n'est pas figée.
+            if (!streamChannel && !uiFrozenNeutralized.get()) {
+                while (pendingPressResends.isNotEmpty() && afterInput >= pendingPressResends.first()) {
+                    pendingPressResends.removeFirst()
+                    if (session.isEmpty()) {
+                        sendState(session, lastSentState.get())
+                    }
+                }
             }
 
             if (afterInput >= nextStateAt) {
-                // En stream (RFCOMM), aucun état périodique : rejouer l'appui toutes les 50 ms
-                // remplit le tampon Bluetooth, retarde le relâchement et fait réappliquer un
-                // vieux état tenu après coup. Chaque transition part une seule fois ; le
-                // compagnon garde l'appui jusqu'au STATE neutre ou à la fermeture du socket,
-                // et le keepalive PING entretient la liaison.
-                if (!streamChannel) {
-                    sendState(session, currentInput.get())
+                if (!streamChannel && !uiFrozenNeutralized.get()) {
+                    // §4.5 : renvoyer le dernier état réellement envoyé (jamais currentInput qui
+                    // peut devancer la file).
+                    sendState(session, lastSentState.get())
                 }
                 nextStateAt = afterInput + policy.stateIntervalMillis
+            }
+
+            // §7.2 : en RFCOMM, renvoyer le dernier état toutes les 250 ms tant qu'une entrée
+            // est maintenue (permet au veilleur compagnon de couper en 1 s en cas de gel).
+            if (streamChannel && !uiFrozenNeutralized.get() && afterInput >= nextRfcommHeldAt) {
+                val held = lastSentState.get()
+                if (requiresHold(held)) {
+                    sendState(session, held)
+                }
+                nextRfcommHeldAt = afterInput + policy.rfcommHeldResendIntervalMillis
             }
 
             if (afterInput >= nextPingAt) {
@@ -636,6 +769,23 @@ class RrrSessionTransport(
     }
 
     private suspend fun sendState(session: ActiveSession, input: InputState) {
+        val streamChannel = !session.established.channel.supportsDatagramRetransmission
+        if (input is UnicodeTextState && !streamChannel) {
+            // §4.4 : sceller une fois, envoyer les mêmes octets à 0, 5 et 15 ms, sans rien intercaler.
+            val payload = RrrStateCodec.encode(device, input)
+            val sealedFrame = session.established.cipher.seal(RrrMessageType.STATE, payload)
+            var previousDelay = 0L
+            for (targetDelay in policy.unicodeResendDelaysMillis) {
+                val wait = targetDelay - previousDelay
+                if (wait > 0L) delay(wait)
+                session.established.channel.send(sealedFrame)
+                previousDelay = targetDelay
+            }
+            val sentAt = monotonicMillis()
+            lastAnyActivityAtMillis.set(sentAt)
+            lastLinkAliveAtMillis.set(sentAt)
+            return
+        }
         val payload = if (input is GamepadState) {
             RrrStateCodec.encodeGamepadInto(input, gamepadEncodeBuffer)
             gamepadEncodeBuffer
@@ -648,6 +798,9 @@ class RrrSessionTransport(
                 payload,
             ),
         )
+        if (input !is UnicodeTextState) {
+            lastSentState.set(snapshotInput(input))
+        }
         val sentAt = monotonicMillis()
         lastAnyActivityAtMillis.set(sentAt)
         lastLinkAliveAtMillis.set(sentAt)
@@ -796,12 +949,15 @@ class RrrSessionTransport(
     private fun errorFor(exception: Exception): RrrError {
         println("RRR session error: $exception")
         if (exception is CompanionErrorException) {
-            val code = when (exception.remoteCode) {
-                0x0001, 0x0002 -> RrrErrorCode.MALFORMED_MESSAGE
-                0x0003, 0x0008 -> RrrErrorCode.DEVICE_MODE_UNSUPPORTED
-                0x0004 -> RrrErrorCode.PAIRING_REJECTED
-                0x0005 -> RrrErrorCode.AUTHENTICATION_FAILED
-                0x0006 -> RrrErrorCode.DRIVER_MISSING
+            val code = when {
+                exception.remoteCode == 0x0001 || exception.remoteCode == 0x0002 -> RrrErrorCode.MALFORMED_MESSAGE
+                exception.remoteCode == 0x0003 -> RrrErrorCode.DEVICE_MODE_UNSUPPORTED
+                // §10.1 : 0x0008 reçu en attendant READY signifie « PC déjà utilisé ».
+                exception.remoteCode == 0x0008 && exception.waitingForReady -> RrrErrorCode.PC_BUSY
+                exception.remoteCode == 0x0008 -> RrrErrorCode.DEVICE_MODE_UNSUPPORTED
+                exception.remoteCode == 0x0004 -> RrrErrorCode.PAIRING_REJECTED
+                exception.remoteCode == 0x0005 -> RrrErrorCode.AUTHENTICATION_FAILED
+                exception.remoteCode == 0x0006 -> RrrErrorCode.DRIVER_MISSING
                 else -> RrrErrorCode.COMPANION_UNREACHABLE
             }
             return RrrError(code, retryable = code == RrrErrorCode.COMPANION_UNREACHABLE)
@@ -820,14 +976,19 @@ class RrrSessionTransport(
         )
     }
 
-    private fun companionError(payload: ByteArray): CompanionErrorException {
+    private fun companionError(
+        payload: ByteArray,
+        waitingForReady: Boolean = false,
+    ): CompanionErrorException {
         val code = ((payload[0].toInt() and 0xff) shl 8) or
             (payload[1].toInt() and 0xff)
-        return CompanionErrorException(code)
+        return CompanionErrorException(code, waitingForReady)
     }
 
-    private class CompanionErrorException(val remoteCode: Int) :
-        IOException("RRR companion returned error code 0x${remoteCode.toString(16)}")
+    private class CompanionErrorException(
+        val remoteCode: Int,
+        val waitingForReady: Boolean = false,
+    ) : IOException("RRR companion returned error code 0x${remoteCode.toString(16)}")
 
     /**
      * File d'entrée du canal : conflation en tête de file (règle
@@ -844,7 +1005,7 @@ class RrrSessionTransport(
         /** Canal stream (RFCOMM) : active la fusion des mouvements souris en attente. */
         private val streamChannel = !established.channel.supportsDatagramRetransmission
         // Dernier état connu par type : sur UDP, tant qu'un appui est retenu, l'état
-        // périodique alimente le veilleur de libération du compagnon (200 ms sans trame).
+        // périodique alimente le veilleur de libération du compagnon (250 ms sans trame).
         private var gamepadHeld = false
         private var mouseHeld = false
         private var keyboardHeld = false
@@ -882,6 +1043,17 @@ class RrrSessionTransport(
         /** Vrai si le compagnon doit encore retenir des entrées (appuis ou sticks maintenus). */
         fun holdsInput(): Boolean = synchronized(lock) {
             gamepadHeld || mouseHeld || keyboardHeld
+        }
+
+        fun isEmpty(): Boolean = synchronized(lock) { queue.isEmpty() }
+
+        fun clearPendingAndEnqueue(item: InputState) {
+            synchronized(lock) {
+                if (closed) return
+                queue.clear()
+                queue.addLast(item)
+            }
+            signal.trySend(Unit)
         }
 
         fun pollInput(): InputState? = synchronized(lock) {
@@ -949,6 +1121,5 @@ class RrrSessionTransport(
                 Device.ARCADE_PS4 -> 0x14
             }
 
-        private fun monotonicMillis(): Long = System.nanoTime() / 1_000_000L
     }
 }

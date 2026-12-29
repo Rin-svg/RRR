@@ -94,13 +94,16 @@ data class GamepadVisualState(
     val batteryPercent: Int,
     val isCharging: Boolean,
     val isDemoMode: Boolean = false,
+    val reconnecting: Boolean = false,
     val txPulse: Boolean = false,
     val keyboardZonePressed: Boolean = false,
+    val pcModeZonePressed: Boolean = false,
     val customizeZonePressed: Boolean = false,
     val disconnectZonePressed: Boolean = false,
     val micActive: Boolean = false,
     val gameAudioActive: Boolean = false,
     val arcadeProfile: ArcadeProfile = ArcadeProfile.XBOX,
+    val playstationPcMode: com.rrr.app.ui.PlayStationPcMode = com.rrr.app.ui.PlayStationPcMode.PLAYSTATION,
 )
 
 /**
@@ -151,6 +154,12 @@ sealed interface HitZone {
     data class Customize(
         val rect: Rect,
         override val priority: Int = 20,
+    ) : HitZone
+
+    /** Bascule « Mode PC : PlayStation » ↔ « Mode PC : Xbox » sur les écrans PS4 et PS5. */
+    data class TogglePcMode(
+        val rect: Rect,
+        override val priority: Int = 25,
     ) : HitZone
 
     data class Disconnect(

@@ -310,6 +310,7 @@ fun controlIdOf(zone: HitZone, device: Device? = null): GamepadControlId? = when
     }
     is HitZone.Trigger -> if (zone.isLeft) GamepadControlId.L2 else GamepadControlId.R2
     is HitZone.OpenKeyboard,
+    is HitZone.TogglePcMode,
     is HitZone.Customize,
     is HitZone.Disconnect,
     is HitZone.ToggleGameAudio,
@@ -358,10 +359,10 @@ fun buildVisualControlGeometries(
             result[GamepadControlId.DPAD] = geom(GamepadControlId.DPAD, circleBounds(Offset(166f - lw, 280f), 96f))
             result[GamepadControlId.LEFT_STICK] = geom(GamepadControlId.LEFT_STICK, circleBounds(Offset(326f, 392f), 80f))
             result[GamepadControlId.RIGHT_STICK] = geom(GamepadControlId.RIGHT_STICK, circleBounds(Offset(674f, 392f), 80f))
-            result[GamepadControlId.L3] = geom(GamepadControlId.L3, Rect(166f - lw - 34f, 420f, 166f - lw + 34f, 454f))
-            result[GamepadControlId.R3] = geom(GamepadControlId.R3, Rect(834f + rw - 34f, 420f, 834f + rw + 34f, 454f))
-            val faceCenter = Offset(850f + rw, 280f)
-            result[GamepadControlId.FACE_CLUSTER] = geom(GamepadControlId.FACE_CLUSTER, circleBounds(faceCenter, 77f + 45f))
+            result[GamepadControlId.L3] = geom(GamepadControlId.L3, Rect(166f - lw - 34f, 436f, 166f - lw + 34f, 468f))
+            result[GamepadControlId.R3] = geom(GamepadControlId.R3, Rect(834f + rw - 34f, 436f, 834f + rw + 34f, 468f))
+            val faceCenter = Offset(846f + rw, 286f)
+            result[GamepadControlId.FACE_CLUSTER] = geom(GamepadControlId.FACE_CLUSTER, circleBounds(faceCenter, 82f + 48f))
         }
         else -> { // PS4
             result[GamepadControlId.L2] = geom(GamepadControlId.L2, Rect(52f - lw, 46f, 158f - lw, 144f))
@@ -371,10 +372,10 @@ fun buildVisualControlGeometries(
             result[GamepadControlId.DPAD] = geom(GamepadControlId.DPAD, circleBounds(Offset(160f - lw, 284f), 100f))
             result[GamepadControlId.LEFT_STICK] = geom(GamepadControlId.LEFT_STICK, circleBounds(Offset(318f, 394f), 80f))
             result[GamepadControlId.RIGHT_STICK] = geom(GamepadControlId.RIGHT_STICK, circleBounds(Offset(682f, 394f), 80f))
-            result[GamepadControlId.L3] = geom(GamepadControlId.L3, Rect(160f - lw - 34f, 420f, 160f - lw + 34f, 454f))
-            result[GamepadControlId.R3] = geom(GamepadControlId.R3, Rect(840f + rw - 34f, 420f, 840f + rw + 34f, 454f))
-            val faceCenter = Offset(850f + rw, 284f)
-            result[GamepadControlId.FACE_CLUSTER] = geom(GamepadControlId.FACE_CLUSTER, circleBounds(faceCenter, 77f + 45f))
+            result[GamepadControlId.L3] = geom(GamepadControlId.L3, Rect(160f - lw - 34f, 436f, 160f - lw + 34f, 468f))
+            result[GamepadControlId.R3] = geom(GamepadControlId.R3, Rect(840f + rw - 34f, 436f, 840f + rw + 34f, 468f))
+            val faceCenter = Offset(846f + rw, 286f)
+            result[GamepadControlId.FACE_CLUSTER] = geom(GamepadControlId.FACE_CLUSTER, circleBounds(faceCenter, 82f + 48f))
         }
     }
     return result

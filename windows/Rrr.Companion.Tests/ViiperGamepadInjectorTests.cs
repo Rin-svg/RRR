@@ -236,19 +236,17 @@ public sealed class ViiperGamepadInjectorTests
     }
 
     [Theory]
-    [InlineData(RrrDeviceType.Ps4, "dualshock4", "Manette PS4 non disponible sur ce PC : mode Xbox 360 activé automatiquement pour que vous puissiez jouer tout de suite.")]
-    [InlineData(RrrDeviceType.Ps5, "dualsense", "Manette PS5 non disponible sur ce PC : mode Xbox 360 activé automatiquement pour que vous puissiez jouer tout de suite.")]
-    public async Task CreateWithFallback_SwitchesToXbox360WithClearFrenchMessage(
+    [InlineData(RrrDeviceType.Ps4, "dualshock4")]
+    [InlineData(RrrDeviceType.Ps5, "dualsense")]
+    public async Task CreateWithFallback_ThrowsInsteadOfSilentFallbackToXbox360(
         RrrDeviceType requested,
-        string nativeViiperType,
-        string expectedFrenchMessage)
+        string nativeViiperType)
     {
         using TcpListener listener = new(IPAddress.Loopback, 0);
         listener.Start();
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
         using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
         ConcurrentQueue<string> commands = new();
-        List<string> messages = [];
 
         Task server = Task.Run(async () =>
         {
@@ -257,9 +255,6 @@ public sealed class ViiperGamepadInjectorTests
                 "{\"buses\":[\"bus1\"]}",
                 "{\"devices\":[]}",
                 $"{{\"error\":\"unsupported device type: {nativeViiperType}\"}}",
-                "{\"buses\":[\"bus1\"]}",
-                "{\"devices\":[]}",
-                "{\"devId\":\"xbox-pad\"}",
             ];
             foreach (string responseText in responses)
             {
@@ -268,28 +263,14 @@ public sealed class ViiperGamepadInjectorTests
                 commands.Enqueue(await ReadCommandAsync(stream, timeout.Token));
                 await stream.WriteAsync(Encoding.UTF8.GetBytes(responseText), timeout.Token);
             }
-
-            using TcpClient gamepad = await listener.AcceptTcpClientAsync(timeout.Token);
-            NetworkStream gamepadStream = gamepad.GetStream();
-            commands.Enqueue(await ReadCommandAsync(gamepadStream, timeout.Token));
-            byte[] released = new byte[20];
-            await ReadExactlyAsync(gamepadStream, released, timeout.Token);
         }, timeout.Token);
 
-        using (ViiperGamepadInjector injector = ViiperGamepadInjector.CreateWithFallback(
-            requested,
-            port,
-            messages.Add))
-        {
-            Assert.Equal(RrrDeviceType.Xbox, injector.Profile.DeviceType);
-            Assert.Equal("xbox360", injector.Profile.ViiperType);
-        }
+        Assert.Throws<GamepadBackendUnavailableException>(() =>
+            ViiperGamepadInjector.CreateWithFallback(requested, port));
 
         await server.WaitAsync(timeout.Token);
-        Assert.Single(messages);
-        Assert.Equal(expectedFrenchMessage, messages[0]);
         Assert.Contains($"bus/bus1/add {{\"type\":\"{nativeViiperType}\"}}", commands);
-        Assert.Contains("bus/bus1/add {\"type\":\"xbox360\"}", commands);
+        Assert.DoesNotContain("bus/bus1/add {\"type\":\"xbox360\"}", commands);
     }
 
     [Fact]

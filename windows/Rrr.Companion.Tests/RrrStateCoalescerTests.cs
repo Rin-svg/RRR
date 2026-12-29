@@ -31,6 +31,7 @@ public sealed class RrrStateCoalescerTests
 
         List<int> survivors = RrrStateCoalescer.SelectSurvivors(states);
 
+        // §3.3 : boutons et D-Pad identiques -> seul le plus récent survit.
         Assert.Equal([2], survivors);
     }
 
@@ -48,9 +49,6 @@ public sealed class RrrStateCoalescerTests
 
         List<int> survivors = RrrStateCoalescer.SelectSurvivors(states);
 
-        // L'état neutre initial reste, l'appui survit avec l'analogique le plus récent de son
-        // groupe, le relâchement idem : les deux transitions discrètes s'appliquent dans leur
-        // ordre exact, sans jamais rejouer les anciennes positions de stick.
         Assert.Equal([0, 2, 4], survivors);
     }
 
@@ -260,14 +258,19 @@ public sealed class RrrStateCoalescerTests
         Assert.True(magnitudesY.Max() - magnitudesY.Min() <= 1);
     }
 
-    private static RrrGamepadState Gamepad(ushort buttons, byte dpad, short leftX) =>
+    private static RrrGamepadState Gamepad(
+        ushort buttons,
+        byte dpad,
+        short leftX,
+        short leftY = 0,
+        byte leftTrigger = 0) =>
         new(
             Buttons: buttons,
             Dpad: dpad,
             LeftX: leftX,
-            LeftY: 0,
+            LeftY: leftY,
             RightX: 0,
             RightY: 0,
-            LeftTrigger: 0,
+            LeftTrigger: leftTrigger,
             RightTrigger: 0);
 }

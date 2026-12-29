@@ -39,6 +39,7 @@ object TransportProvider {
         target: Target,
         fallbackTransport: Transport,
         arcadeProfile: ArcadeProfile = ArcadeProfile.XBOX,
+        playstationPcMode: PlayStationPcMode = PlayStationPcMode.PLAYSTATION,
     ): Transport {
         if (target.isDemo) {
             return fallbackTransport
@@ -63,6 +64,7 @@ object TransportProvider {
             device = when (device) {
                 UiDevice.KEYBOARD, UiDevice.MOUSE -> ConnectionDevice.DESKTOP
                 UiDevice.ARCADE -> arcadeProfile.toConnectionDevice()
+                UiDevice.PS4, UiDevice.PS5 -> playstationPcMode.toConnectionDevice(device)
                 else -> device.toConnectionDevice()
             },
             sessionFactory = sessionFactory,

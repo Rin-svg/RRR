@@ -23,33 +23,15 @@ public static class RrrMouseSmoothing
 
     /// <summary>
     /// Vrai si la référence de position cumulée doit être resynchronisée sans déplacer le curseur
-    /// (première trame de session ou retour brutal du cumul à (0, 0) après reconnexion/reprise).
+    /// (première trame de session ou après un relâchement du veilleur, §10.3).
+    /// La détection « retour à (0,0) » a été retirée pour ne pas avaler un vrai mouvement.
     /// </summary>
     public static bool ShouldResyncReference(
         bool hasReference,
         long previousX,
         long previousY,
         int incomingX,
-        int incomingY)
-    {
-        if (!hasReference)
-        {
-            return true;
-        }
-
-        if (incomingX == 0 && incomingY == 0 && (previousX != 0 || previousY != 0))
-        {
-            int deltaX = unchecked((int)(incomingX - previousX));
-            int deltaY = unchecked((int)(incomingY - previousY));
-            long jump = Math.Abs((long)deltaX) + Math.Abs((long)deltaY);
-            if (jump > ResyncZeroThreshold)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+        int incomingY) => !hasReference;
 
     /// <summary>Vrai si le déplacement dépasse le seuil et doit être découpé.</summary>
     public static bool RequiresSplit(long dx, long dy) =>
@@ -113,10 +95,28 @@ public sealed class RfcommMouseSmoother(int maxPixelsPerMs = RrrMouseSmoothing.M
     public long PendingY => _pendingY;
     public bool HasPending => _pendingX != 0 || _pendingY != 0;
 
-    public void Enqueue(int dx, int dy)
+    /// <summary>
+    /// Ajoute (dx, dy). En cas de demi-tour sur un axe (signe opposé au reliquat en attente),
+    /// retourne le reliquat à injecter immédiatement avant d'accumuler le nouveau mouvement (§5.6).
+    /// </summary>
+    public (int FlushedDx, int FlushedDy) EnqueueWithReversalFlush(int dx, int dy)
     {
+        bool reverseX = (dx > 0 && _pendingX < 0) || (dx < 0 && _pendingX > 0);
+        bool reverseY = (dy > 0 && _pendingY < 0) || (dy < 0 && _pendingY > 0);
+        (int FlushedDx, int FlushedDy) flushed = (0, 0);
+        if (reverseX || reverseY)
+        {
+            flushed = FlushAll();
+        }
+
         _pendingX += dx;
         _pendingY += dy;
+        return flushed;
+    }
+
+    public void Enqueue(int dx, int dy)
+    {
+        _ = EnqueueWithReversalFlush(dx, dy);
     }
 
     public (int Dx, int Dy) DrainStep(int elapsedMs)

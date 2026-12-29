@@ -31,25 +31,29 @@ fun buildPlayStationHitZones(
     val lw = viewport.wingSpread
     val rw = viewport.wingSpread
 
-    val l2Rect = if (isPs5) Rect(46f - lw, 42f, 160f - lw, 144f) else Rect(52f - lw, 44f, 162f - lw, 148f)
+    val l2Rect = if (isPs5) Rect(46f - lw, 42f, 160f - lw, 140f) else Rect(52f - lw, 44f, 162f - lw, 142f)
     val l1Rect = if (isPs5) Rect(168f - lw, 42f, 290f - lw, 122f) else Rect(170f - lw, 44f, 282f - lw, 126f)
     val r1Rect = if (isPs5) Rect(710f + rw, 42f, 832f + rw, 122f) else Rect(718f + rw, 44f, 830f + rw, 126f)
-    val r2Rect = if (isPs5) Rect(840f + rw, 42f, 954f + rw, 144f) else Rect(838f + rw, 44f, 948f + rw, 148f)
+    val r2Rect = if (isPs5) Rect(840f + rw, 42f, 954f + rw, 140f) else Rect(838f + rw, 44f, 948f + rw, 142f)
 
     val dpadCenter = Offset(if (isPs5) 166f - lw else 160f - lw, if (isPs5) 280f else 284f)
-    val dpadR = if (isPs5) 104f else 108f
+    val dpadR = if (isPs5) 98f else 102f
 
-    val faceCenter = Offset(if (isPs5) 850f + rw else 850f + rw, if (isPs5) 280f else 284f)
-    val faceOrbit = 77f
-    val faceR = 46f // ~66 dp zone tactile, orbit 77 → ~14 dp entre bords en losange (prise à l'aveugle)
+    // Losange agrandi au niveau de l'Arcade (rayon 50) pour un confort maximal au pouce,
+    // tout en gardant des marges nettes avec R2, R3, OPTIONS et le stick droit.
+    val faceCenter = Offset(846f + rw, 286f)
+    val faceOrbit = 82f
+    val faceR = 50f
 
     val leftStickCenter = Offset(if (isPs5) 326f else 318f, if (isPs5) 392f else 394f)
     val rightStickCenter = Offset(if (isPs5) 674f else 682f, if (isPs5) 392f else 394f)
-    val stickR = 100f // zone tactile 144 dp (base visuelle 116 dp)
+    // Zone tactile ~112 dp : reste confortable tout en évitant tout chevauchement avec
+    // la croix (D-pad), Carré (X) et MUTE, dont les appuis étaient volés par la priorité stick.
+    val stickR = 78f
 
-    val l3Rect = Rect(dpadCenter.x - 36f, 418f, dpadCenter.x + 36f, 456f)
+    val l3Rect = Rect(dpadCenter.x - 36f, 434f, dpadCenter.x + 36f, 470f)
     val r3CenterX = if (isPs5) 834f + rw else 840f + rw
-    val r3Rect = Rect(r3CenterX - 36f, 418f, r3CenterX + 36f, 456f)
+    val r3Rect = Rect(r3CenterX - 36f, 434f, r3CenterX + 36f, 470f)
 
     val touchpadRect = if (isPs5) Rect(336f, 146f, 664f, 306f) else Rect(342f, 152f, 658f, 308f)
 
@@ -85,14 +89,15 @@ fun buildPlayStationHitZones(
         HitZone.Button(GamepadButton.START, Offset(698f, 208f), 28f, priority = 13),
         HitZone.RectButton(GamepadButton.TOUCHPAD, touchpadRect, priority = 11),
         HitZone.Button(GamepadButton.GUIDE, Offset(500f, if (isPs5) 390f else 398f), 36f, priority = 16),
-        HitZone.Button(GamepadButton.MUTE, Offset(430f, if (isPs5) 390f else 402f), 24f, priority = 15),
+        HitZone.Button(GamepadButton.MUTE, Offset(if (isPs5) 439f else 430f, if (isPs5) 390f else 402f), 24f, priority = 15),
         *(if (!isPs5) arrayOf(HitZone.Button(GamepadButton.TOUCHPAD, Offset(570f, 402f), 24f, priority = 15)) else emptyArray()),
         HitZone.ToggleGameAudio(Offset(500f, 340f), 22f, priority = 18),
 
         // Bottom telemetry dock interactive buttons
-        HitZone.OpenKeyboard(Rect(390f, dockTop, 578f, dockBottom), priority = 25),
-        HitZone.Customize(Rect(578f, dockTop, 718f, dockBottom), priority = 25),
-        HitZone.Disconnect(Rect(718f, dockTop, 836f, dockBottom), priority = 25),
+        HitZone.OpenKeyboard(Rect(298f, dockTop, 434f, dockBottom), priority = 25),
+        HitZone.TogglePcMode(Rect(434f, dockTop, 646f, dockBottom), priority = 25),
+        HitZone.Customize(Rect(646f, dockTop, 774f, dockBottom), priority = 25),
+        HitZone.Disconnect(Rect(774f, dockTop, 892f, dockBottom), priority = 25),
     )
 }
 
@@ -271,12 +276,12 @@ fun DrawScope.drawPs4Gamepad(
         )
     }
 
-    // 8. Right neon PlayStation action buttons (△ ○ ✕ □) — 65 dp visuels, orbit 77
+    // 8. Right neon PlayStation action buttons (△ ○ ✕ □) — grands boutons style Arcade (r=48 visuel / 50 tactile, orbite 82)
     drawEditableControl(GamepadControlId.FACE_CLUSTER, geometries, layout) {
         drawPlayStationFaceCluster(
-            center = Offset(850f + rw, 284f),
-            orbitRadius = 77f,
-            buttonRadius = 45f,
+            center = Offset(846f + rw, 286f),
+            orbitRadius = 82f,
+            buttonRadius = 48f,
             held = state.heldButtons,
         )
     }
@@ -352,7 +357,7 @@ fun DrawScope.drawPs4Gamepad(
     // Dedicated L3 / R3 analog click buttons
     drawEditableControl(GamepadControlId.L3, geometries, layout) {
         drawStickClickPill(
-            rect = Rect(160f - lw - 34f, 420f, 160f - lw + 34f, 454f),
+            rect = Rect(160f - lw - 34f, 436f, 160f - lw + 34f, 468f),
             label = "L3",
             accent = GamepadPalette.Ps4Blue,
             pressed = GamepadButton.LS in state.heldButtons,
@@ -362,7 +367,7 @@ fun DrawScope.drawPs4Gamepad(
     }
     drawEditableControl(GamepadControlId.R3, geometries, layout) {
         drawStickClickPill(
-            rect = Rect(840f + rw - 34f, 420f, 840f + rw + 34f, 454f),
+            rect = Rect(840f + rw - 34f, 436f, 840f + rw + 34f, 468f),
             label = "R3",
             accent = GamepadPalette.Ps4Cyan,
             pressed = GamepadButton.RS in state.heldButtons,
@@ -558,12 +563,12 @@ fun DrawScope.drawPs5Gamepad(
         )
     }
 
-    // 9. Right neon PlayStation action buttons (△ ○ ✕ □) — 65 dp visuels, orbit 77
+    // 9. Right neon PlayStation action buttons (△ ○ ✕ □) — grands boutons style Arcade (r=48 visuel / 50 tactile, orbite 82)
     drawEditableControl(GamepadControlId.FACE_CLUSTER, geometries, layout) {
         drawPlayStationFaceCluster(
-            center = Offset(850f + rw, 280f),
-            orbitRadius = 77f,
-            buttonRadius = 45f,
+            center = Offset(846f + rw, 286f),
+            orbitRadius = 82f,
+            buttonRadius = 48f,
             held = state.heldButtons,
         )
     }
@@ -594,9 +599,9 @@ fun DrawScope.drawPs5Gamepad(
         )
     }
 
-    // 11. Horizontal mic pill buttons flanking glowing PS button
+    // 11. Horizontal mic pill button centered between left stick and PS button
     drawPs5HorizontalPill(
-        center = Offset(432f, 390f),
+        center = Offset(439f, 390f),
         pressed = GamepadButton.MUTE in state.heldButtons,
         mutedIcon = !state.micActive,
         activeMic = state.micActive,
@@ -617,7 +622,7 @@ fun DrawScope.drawPs5Gamepad(
     // Dedicated L3 / R3 analog click buttons
     drawEditableControl(GamepadControlId.L3, geometries, layout) {
         drawStickClickPill(
-            rect = Rect(166f - lw - 34f, 420f, 166f - lw + 34f, 454f),
+            rect = Rect(166f - lw - 34f, 436f, 166f - lw + 34f, 468f),
             label = "L3",
             accent = GamepadPalette.Ps5Blue,
             pressed = GamepadButton.LS in state.heldButtons,
@@ -627,7 +632,7 @@ fun DrawScope.drawPs5Gamepad(
     }
     drawEditableControl(GamepadControlId.R3, geometries, layout) {
         drawStickClickPill(
-            rect = Rect(834f + rw - 34f, 420f, 834f + rw + 34f, 454f),
+            rect = Rect(834f + rw - 34f, 436f, 834f + rw + 34f, 468f),
             label = "R3",
             accent = GamepadPalette.Ps5CyanDot,
             pressed = GamepadButton.RS in state.heldButtons,
@@ -690,6 +695,7 @@ private fun DrawScope.drawPs4TopStatusPill(
     }
     val statusText = when {
         state.isDemoMode -> "APERÇU · DÉMO"
+        state.reconnecting -> "Reconnexion…"
         state.connected -> "CONNECTED"
         else -> "CONNECTING"
     }
@@ -700,7 +706,7 @@ private fun DrawScope.drawPs4TopStatusPill(
         text = statusText,
         center = Offset(352f, 76f),
         sizeUnits = 11.0f,
-        color = if (state.isDemoMode) GamepadPalette.StatusConnecting else GamepadPalette.StatusConnected,
+        color = if (state.isDemoMode || state.reconnecting) GamepadPalette.StatusConnecting else GamepadPalette.StatusConnected,
         weight = FontWeight.SemiBold,
         letterSpacingUnits = 0.4f,
         anchorStart = true,
@@ -811,6 +817,7 @@ private fun DrawScope.drawPs5TopStatusPill(
     }
     val statusText = when {
         state.isDemoMode -> "APERÇU · DÉMO"
+        state.reconnecting -> "Reconnexion…"
         state.connected -> "CONNECTED"
         else -> "CONNECTING"
     }
@@ -821,7 +828,7 @@ private fun DrawScope.drawPs5TopStatusPill(
         text = statusText,
         center = Offset(359f, 76f),
         sizeUnits = 10.6f,
-        color = if (state.isDemoMode) GamepadPalette.StatusConnecting else GamepadPalette.StatusConnected,
+        color = if (state.isDemoMode || state.reconnecting) GamepadPalette.StatusConnecting else GamepadPalette.StatusConnected,
         weight = FontWeight.SemiBold,
         anchorStart = true,
     )
@@ -1271,8 +1278,8 @@ private fun DrawScope.drawPlayStationBottomDock(
     textMeasurer: TextMeasurer,
     density: Density,
 ) {
-    val dockLeft = 158f
-    val dockRight = 842f
+    val dockLeft = 88f
+    val dockRight = 912f
     val dockTop = 490f
     val dockBottom = viewport.designMaxY + 4f
 
@@ -1297,45 +1304,76 @@ private fun DrawScope.drawPlayStationBottomDock(
     drawPath(dockPath, Color(0xFF364154), style = Stroke(1.2f))
 
     val centerY = dockTop + 25f
-    val fontSize = 11.8f
+    val fontSize = 11.4f
     val accent = if (isPs5) GamepadPalette.Ps5Blue else GamepadPalette.Ps4Cyan
+    val isXboxPcMode = state.playstationPcMode == com.rrr.app.ui.PlayStationPcMode.XBOX
+    val pcModeAccent = if (isXboxPcMode) GamepadPalette.XboxGreen else accent
     val batteryLabel = if (state.batteryPercent >= 0) {
-        if (isPs5) "BATTERY ${state.batteryPercent}%" else "${state.batteryPercent}% battery"
+        if (isPs5) "BAT. ${state.batteryPercent}%" else "${state.batteryPercent}% bat."
     } else {
-        if (isPs5) "BATTERY —%" else "—% battery"
+        if (isPs5) "BAT. —%" else "—% bat."
     }
 
     drawDesignText(
         textMeasurer, density,
         text = batteryLabel,
-        center = Offset(230f, centerY),
+        center = Offset(156f, centerY),
         sizeUnits = fontSize,
         color = GamepadPalette.TextSecondary,
         weight = FontWeight.Medium,
     )
-    drawLine(Color(0xFF384255), Offset(288f, dockTop + 13f), Offset(288f, dockTop + 37f), 1.1f)
+    drawLine(Color(0xFF384255), Offset(204f, dockTop + 13f), Offset(204f, dockTop + 37f), 1.1f)
 
     drawDesignText(
         textMeasurer, density,
         text = if (isPs5) "${state.linkLabel} ${state.latencyText}" else "${state.linkLabel}: ${state.latencyText}",
-        center = Offset(340f, centerY),
+        center = Offset(251f, centerY),
         sizeUnits = fontSize,
         color = GamepadPalette.TextPrimary.copy(alpha = 0.88f),
         weight = FontWeight.Medium,
     )
-    drawLine(Color(0xFF384255), Offset(392f, dockTop + 13f), Offset(392f, dockTop + 37f), 1.1f)
+    drawLine(Color(0xFF384255), Offset(298f, dockTop + 13f), Offset(298f, dockTop + 37f), 1.1f)
 
     drawDesignText(
         textMeasurer, density,
-        text = "Keyboard / Mouse Mode",
-        center = Offset(484f, centerY),
+        text = "Clavier / Souris",
+        center = Offset(366f, centerY),
         sizeUnits = fontSize,
         color = if (state.keyboardZonePressed) Color.White else GamepadPalette.TextSecondary,
         weight = FontWeight.Medium,
     )
-    drawLine(Color(0xFF384255), Offset(576f, dockTop + 13f), Offset(576f, dockTop + 37f), 1.1f)
+    drawLine(Color(0xFF384255), Offset(434f, dockTop + 13f), Offset(434f, dockTop + 37f), 1.1f)
 
-    val custRect = Rect(586f, dockTop + 10f, 708f, dockTop + 40f)
+    // Pilule de bascule « Mode PC : PlayStation » ↔ « Mode PC : Xbox »
+    val pcModeRect = Rect(444f, dockTop + 10f, 638f, dockTop + 40f)
+    drawRoundRect(
+        color = when {
+            state.pcModeZonePressed -> pcModeAccent.copy(alpha = 0.30f)
+            isXboxPcMode -> Color(0xFF10281B)
+            else -> Color(0xFF101824)
+        },
+        topLeft = pcModeRect.topLeft,
+        size = pcModeRect.size,
+        cornerRadius = CornerRadius(15f),
+    )
+    drawRoundRect(
+        color = if (state.pcModeZonePressed) pcModeAccent else pcModeAccent.copy(alpha = 0.78f),
+        topLeft = pcModeRect.topLeft,
+        size = pcModeRect.size,
+        cornerRadius = CornerRadius(15f),
+        style = Stroke(1.1f),
+    )
+    drawDesignText(
+        textMeasurer, density,
+        text = state.playstationPcMode.pillLabel,
+        center = pcModeRect.center,
+        sizeUnits = 10.6f,
+        color = if (state.pcModeZonePressed) Color.White else pcModeAccent,
+        weight = FontWeight.SemiBold,
+    )
+    drawLine(Color(0xFF384255), Offset(646f, dockTop + 13f), Offset(646f, dockTop + 37f), 1.1f)
+
+    val custRect = Rect(654f, dockTop + 10f, 766f, dockTop + 40f)
     drawRoundRect(
         color = if (state.customizeZonePressed) accent.copy(alpha = 0.28f) else Color(0xFF101824),
         topLeft = custRect.topLeft,
@@ -1353,15 +1391,15 @@ private fun DrawScope.drawPlayStationBottomDock(
         textMeasurer, density,
         text = "Personnaliser",
         center = custRect.center,
-        sizeUnits = 11.4f,
+        sizeUnits = 11.0f,
         color = if (state.customizeZonePressed) Color.White else accent,
         weight = FontWeight.SemiBold,
     )
-    drawLine(Color(0xFF384255), Offset(718f, dockTop + 13f), Offset(718f, dockTop + 37f), 1.1f)
+    drawLine(Color(0xFF384255), Offset(774f, dockTop + 13f), Offset(774f, dockTop + 37f), 1.1f)
 
     // Disconnect pill (outlined dark-red pill on PS4; crisp red text on PS5)
     if (!isPs5) {
-        val discRect = Rect(728f, dockTop + 10f, 816f, dockTop + 40f)
+        val discRect = Rect(784f, dockTop + 10f, 882f, dockTop + 40f)
         drawRoundRect(
             color = if (state.disconnectZonePressed) Color(0xFF441B20) else GamepadPalette.DisconnectBg,
             topLeft = discRect.topLeft,
@@ -1379,7 +1417,7 @@ private fun DrawScope.drawPlayStationBottomDock(
     drawDesignText(
         textMeasurer, density,
         text = "Disconnect",
-        center = Offset(772f, centerY),
+        center = Offset(833f, centerY),
         sizeUnits = fontSize,
         color = if (state.disconnectZonePressed) Color(0xFFFF8080) else GamepadPalette.DisconnectRed,
         weight = FontWeight.SemiBold,
