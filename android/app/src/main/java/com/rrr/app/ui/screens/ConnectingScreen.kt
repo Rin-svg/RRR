@@ -56,6 +56,7 @@ fun rrrErrorMessage(code: RrrErrorCode, mode: Mode): String = when (code) {
     RrrErrorCode.COMPANION_UNREACHABLE -> CompatibilityMessages.messageFor(IncompatibilityCode.COMPANION_UNREACHABLE)
     RrrErrorCode.USB_TETHERING_OFF -> CompatibilityMessages.messageFor(IncompatibilityCode.USB_TETHERING_OFF)
     RrrErrorCode.DRIVER_MISSING -> CompatibilityMessages.messageFor(IncompatibilityCode.DRIVER_MISSING)
+    RrrErrorCode.PC_BUSY -> "PC déjà utilisé par un autre téléphone."
     RrrErrorCode.DEVICE_MODE_UNSUPPORTED -> "Ce périphérique n'est pas compatible avec ce mode de connexion."
     RrrErrorCode.BLUETOOTH_UNAVAILABLE -> "Le Bluetooth est désactivé ou indisponible sur ce téléphone."
     RrrErrorCode.WIFI_UNAVAILABLE -> "Le Wi-Fi est indisponible. Vérifiez votre connexion réseau locale."
@@ -81,6 +82,8 @@ fun ConnectingScreen(
     onBack: () -> Unit,
     onConnected: () -> Unit,
     onSubmitPairingCode: ((String) -> Boolean)? = null,
+    onUseXboxFallback: (() -> Unit)? = null,
+    pcModeLabel: String? = null,
     modifier: Modifier = Modifier,
 ) {
     var attempt by remember { mutableIntStateOf(0) }
@@ -130,7 +133,14 @@ fun ConnectingScreen(
                 )
                 Spacer(Modifier.height(20.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (current.error.retryable) {
+                    if (current.error.code == RrrErrorCode.DRIVER_MISSING && onUseXboxFallback != null) {
+                        NeonKey(
+                            label = "Jouer en Xbox",
+                            modifier = Modifier.width(145.dp).height(42.dp),
+                            fontSize = 13.sp,
+                            onPress = onUseXboxFallback,
+                        )
+                    } else if (current.error.retryable) {
                         NeonKey(
                             label = "Réessayer",
                             modifier = Modifier.width(130.dp).height(42.dp),
@@ -219,8 +229,9 @@ fun ConnectingScreen(
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(4.dp))
+                val modeSuffix = pcModeLabel?.let { "  •  $it" }.orEmpty()
                 Text(
-                    text = "${device.displayName()}  •  ${mode.displayName()}",
+                    text = "${device.displayName()}$modeSuffix  •  ${mode.displayName()}",
                     color = RrrTextDim,
                     fontSize = 12.sp,
                 )

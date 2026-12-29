@@ -494,6 +494,10 @@ public sealed class UdpInteroperabilityTests
             MouseStates.Add(state);
         }
 
+        public void ResetMouseReference()
+        {
+        }
+
         public void ReleaseAll()
         {
             ReleaseAllCount++;

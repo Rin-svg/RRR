@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.Versioning;
@@ -85,6 +86,8 @@ internal sealed class CompanionWindow : Form
     private bool _bluetoothAvailable;
     private bool _firewallBlocked;
     private string? _noticeMessage;
+    private readonly Panel _elevationBanner = new();
+    private bool _elevationWarningVisible;
     private string _firewallSummary = $"Port UDP d'écoute : 0.0.0.0:{NetworkEnvironment.UdpPort}";
     private string _rfcommStatus = "démarrage du serveur Bluetooth…";
     private DeviceConnectionInfo? _connectedDevice;
@@ -279,6 +282,7 @@ internal sealed class CompanionWindow : Form
             ContextMenuStrip = _trayMenu,
             Visible = true,
         };
+        BuildElevationBanner();
         _notifyIcon.DoubleClick += (_, _) => ShowFromTray();
 
         _pairingCodes.PairingSucceeded += OnPairingSucceeded;
@@ -401,6 +405,89 @@ internal sealed class CompanionWindow : Form
             _headerNoticeLabel.Visible = false;
             ApplyIdleBanner();
         });
+    }
+
+    /// <summary>
+    /// §10.5 : affiche le bandeau d'élévation lorsqu'une fenêtre administrateur bloque SendInput.
+    /// Ne s'élève jamais automatiquement.
+    /// </summary>
+    public void SetElevationWarning(bool visible)
+    {
+        RunOnUi(() =>
+        {
+            if (_elevationWarningVisible == visible)
+            {
+                return;
+            }
+
+            _elevationWarningVisible = visible;
+            _elevationBanner.Visible = visible;
+        });
+    }
+
+    private void BuildElevationBanner()
+    {
+        _elevationBanner.Dock = DockStyle.Top;
+        _elevationBanner.Height = 42;
+        _elevationBanner.BackColor = Color.FromArgb(62, 42, 12);
+        _elevationBanner.Visible = false;
+
+        Label warningLabel = new()
+        {
+            Text = "Fenêtre administrateur active : Windows bloque le clavier et la souris injectés.",
+            ForeColor = AccentAmber,
+            Font = new Font("Segoe UI", 9.5F, FontStyle.Bold),
+            AutoSize = false,
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.MiddleLeft,
+            Padding = new Padding(12, 0, 8, 0),
+        };
+
+        Button relaunchButton = new()
+        {
+            Text = "Relancer en administrateur",
+            AutoSize = true,
+            Dock = DockStyle.Right,
+            FlatStyle = FlatStyle.Flat,
+            BackColor = AccentAmber,
+            ForeColor = Color.FromArgb(24, 18, 8),
+            Font = new Font("Segoe UI", 9F, FontStyle.Bold),
+            Margin = new Padding(6),
+            Padding = new Padding(10, 4, 10, 4),
+            Cursor = Cursors.Hand,
+        };
+        relaunchButton.FlatAppearance.BorderSize = 0;
+        relaunchButton.Click += (_, _) => RelaunchAsAdministrator();
+
+        _elevationBanner.Controls.Add(warningLabel);
+        _elevationBanner.Controls.Add(relaunchButton);
+        Controls.Add(_elevationBanner);
+        _elevationBanner.BringToFront();
+    }
+
+    private void RelaunchAsAdministrator()
+    {
+        try
+        {
+            string? exePath = Environment.ProcessPath;
+            if (string.IsNullOrEmpty(exePath))
+            {
+                return;
+            }
+
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = exePath,
+                UseShellExecute = true,
+                Verb = "runas",
+            });
+            _exiting = true;
+            Close();
+        }
+        catch (Exception exception)
+        {
+            ReportStatus($"Élévation annulée : {exception.Message}");
+        }
     }
 
     private void ApplyIdleBanner()
@@ -990,10 +1077,24 @@ internal sealed class CompanionWindow : Form
         if (_gamepadDiagnosticsProvider is not null)
         {
             GamepadDiagnostics g = _gamepadDiagnosticsProvider();
-            gamepadLine = g.Active || g.StateReceivedCount > 0
-                ? $"Manette : {g.ProfileName} ({g.ViiperTarget}) • STATE : {g.StateReceivedCount} • VIIPER : {g.ViiperReportsSent} • btn=0x{g.LastButtons:X4} dpad={g.LastDpad}{Environment.NewLine}" +
-                  $"Axes : LX={g.LeftX} LY={g.LeftY} RX={g.RightX} RY={g.RightY} LT={g.LeftTrigger} RT={g.RightTrigger}"
-                : "Manette : inactive (en attente d'un profil PS4 / PS5 / Xbox)";
+            string latencyLine = g.InjectLatencyP50Ms is double p50 && g.InjectLatencyP95Ms is double p95
+                ? $"Injection p50/p95 : {p50:F2} / {p95:F2} ms"
+                : "Injection p50/p95 : —";
+            if (g.Active || g.StateReceivedCount > 0)
+            {
+                string journal = g.RecentEvents.Count == 0
+                    ? "—"
+                    : string.Join(" | ", g.RecentEvents.Skip(Math.Max(0, g.RecentEvents.Count - 3)));
+                gamepadLine =
+                    $"Manette : {g.ProfileName} ({g.ViiperTarget}) • STATE : {g.StateReceivedCount} • VIIPER : {g.ViiperReportsSent} • btn=0x{g.LastButtons:X4} dpad={g.LastDpad} • {latencyLine}{Environment.NewLine}" +
+                    $"Appuis : {g.ButtonDownCount} • Relâchés : {g.ButtonUpCount} • Doublons/hors ordre : {g.StaleFramesDropped} • Corrompues : {g.CorruptedFramesDropped} • Manquantes : {g.FramesMissed} • Rejetées : {g.MalformedStatesRejected} • Veilleur : {g.WatchdogReleaseCount}{Environment.NewLine}" +
+                    $"Axes : LX={g.LeftX} LY={g.LeftY} RX={g.RightX} RY={g.RightY} LT={g.LeftTrigger} RT={g.RightTrigger}{Environment.NewLine}" +
+                    $"Journal : {journal}";
+            }
+            else
+            {
+                gamepadLine = $"Manette : inactive (en attente d'un profil PS4 / PS5 / Xbox) • {latencyLine}";
+            }
         }
 
         string micLine = "Micro : non initialisé";

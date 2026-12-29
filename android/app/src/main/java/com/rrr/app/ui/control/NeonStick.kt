@@ -46,11 +46,13 @@ fun NeonStick(
     accent: Color,
     size: Dp,
     modifier: Modifier = Modifier,
+    comfortSettings: ComfortSettings = ComfortSettings(),
     onChange: (x: Float, y: Float, pressed: Boolean) -> Unit,
     onTap: () -> Unit = {},
 ) {
     val change = rememberUpdatedState(onChange)
     val tap = rememberUpdatedState(onTap)
+    val currentComfort = rememberUpdatedState(comfortSettings)
     val haptics = LocalHapticFeedback.current
     val knob = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
     var drag by remember { mutableStateOf(Offset.Zero) }
@@ -63,7 +65,6 @@ fun NeonStick(
                 val slop = viewConfiguration.touchSlop
                 val viewSize = this.size
                 val center = Offset(viewSize.width / 2f, viewSize.height / 2f)
-                val maxRadius = minOf(viewSize.width, viewSize.height) * 0.34f
                 while (true) {
                     var tapOnly = false
                     awaitPointerEventScope {
@@ -75,19 +76,26 @@ fun NeonStick(
                         var last = down.position
 
                         fun update(position: Offset) {
+                            val comfort = currentComfort.value
+                            val maxRadius = (minOf(viewSize.width, viewSize.height) * 0.34f * comfort.stickTravelScale)
+                                .coerceAtLeast(1f)
                             val delta = position - center
                             val distance = delta.getDistance()
                             val clamped = if (distance > maxRadius) delta / distance * maxRadius else delta
                             drag = clamped
-                            val nx = clamped.x / maxRadius
-                            val ny = clamped.y / maxRadius
-                            val magnitude = sqrt(nx * nx + ny * ny)
-                            if (magnitude >= 0.96f) {
+                            val rawX = clamped.x / maxRadius
+                            val rawY = clamped.y / maxRadius
+                            val rawMag = sqrt(rawX * rawX + rawY * rawY).coerceIn(0f, 1f)
+                            val curvedMag = applyStickResponseCurve(rawMag, comfort.deadzone, comfort.curveExponent)
+                            val scale = if (rawMag > 0f) curvedMag / rawMag else 0f
+                            val nx = (rawX * scale).coerceIn(-1f, 1f)
+                            val ny = (rawY * scale).coerceIn(-1f, 1f)
+                            if (rawMag >= 0.96f) {
                                 if (!edgeLatched) {
                                     edgeLatched = true
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                 }
-                            } else if (magnitude < 0.86f) {
+                            } else if (rawMag < 0.86f) {
                                 edgeLatched = false
                             }
                             change.value(nx, ny, true)

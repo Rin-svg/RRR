@@ -65,11 +65,13 @@ import androidx.compose.ui.unit.sp
 import com.rrr.app.compatibility.Mode
 import com.rrr.app.connection.Transport
 import com.rrr.app.emulation.InputState
+import com.rrr.app.emulation.KeyboardInputMode
 import com.rrr.app.emulation.KeyboardKey
 import com.rrr.app.emulation.KeyboardStateMachine
 import com.rrr.app.emulation.MouseButton
 import com.rrr.app.emulation.MouseEmulator
 import com.rrr.app.emulation.MouseEvent
+import com.rrr.app.emulation.shouldSendAsHid
 import com.rrr.app.ui.ControlSender
 import com.rrr.app.ui.control.gamepad.rememberRrrHaptics
 import kotlinx.coroutines.Job
@@ -79,6 +81,10 @@ import kotlin.math.roundToInt
 
 /** Disposition du clavier affiché. */
 enum class KeyboardLayout(val label: String) { QWERTY("QWERTY"), AZERTY("AZERTY") }
+
+private const val KEYBOARD_PREFS_NAME = "rrr_keyboard_prefs"
+private const val KEY_LAYOUT_PREF = "layout"
+private const val KEY_INPUT_MODE_PREF = "input_mode"
 
 /** Répartition verticale entre le clavier et la zone trackpad + clics (défaut : 58 % / 42 %). */
 enum class KeyboardBalance(
@@ -144,6 +150,7 @@ fun KeyboardControl(
     mode: Mode = Mode.WIFI,
     latencyMs: Double? = null,
     connected: Boolean = true,
+    reconnecting: Boolean = false,
     onSelectTab: (ControlTab) -> Unit = {},
     onDisconnect: () -> Unit = {},
     onToggleOrientation: (currentlyPortrait: Boolean) -> Unit = {},
@@ -157,9 +164,31 @@ fun KeyboardControl(
     val haptics = rememberRrrHaptics()
     val layoutDir = LocalLayoutDirection.current
 
+    val kbPrefs = remember(context) {
+        context.getSharedPreferences(KEYBOARD_PREFS_NAME, Context.MODE_PRIVATE)
+    }
     var pressedKeys by remember { mutableStateOf<Set<KeyboardKey>>(emptySet()) }
     var mouseButtons by remember { mutableStateOf<Set<MouseButton>>(emptySet()) }
-    var layout by remember { mutableStateOf(KeyboardLayout.AZERTY) }
+    var layout by remember {
+        mutableStateOf(
+            runCatching {
+                KeyboardLayout.valueOf(
+                    kbPrefs.getString(KEY_LAYOUT_PREF, KeyboardLayout.AZERTY.name)
+                        ?: KeyboardLayout.AZERTY.name,
+                )
+            }.getOrDefault(KeyboardLayout.AZERTY),
+        )
+    }
+    var inputMode by remember {
+        mutableStateOf(
+            runCatching {
+                KeyboardInputMode.valueOf(
+                    kbPrefs.getString(KEY_INPUT_MODE_PREF, KeyboardInputMode.GAME.name)
+                        ?: KeyboardInputMode.GAME.name,
+                )
+            }.getOrDefault(KeyboardInputMode.GAME),
+        )
+    }
     var balance by remember { mutableStateOf(KeyboardBalance.BALANCED) }
     var scrollHeld by remember { mutableStateOf(false) }
     var largeFonts by remember { mutableStateOf(false) }
@@ -172,6 +201,25 @@ fun KeyboardControl(
     /** Vue du clavier portrait : false = lettres (défaut), true = symboles «123 ». */
     var symbolsMode by remember { mutableStateOf(false) }
 
+    fun setLayoutPersisted(next: KeyboardLayout) {
+        layout = next
+        kbPrefs.edit().putString(KEY_LAYOUT_PREF, next.name).apply()
+    }
+
+    fun setInputModePersisted(next: KeyboardInputMode) {
+        if (next == inputMode) return
+        // §4.6 : tout relâcher au changement de mode pour éviter toute touche bloquée.
+        pulseJob?.cancel()
+        altGrHeld = false
+        altGrLatched = false
+        val released = machine.releaseAll()
+        machineResult = released
+        pressedKeys = released.state.pressedKeys
+        sender.submitSafetyRelease(released.state)
+        inputMode = next
+        kbPrefs.edit().putString(KEY_INPUT_MODE_PREF, next.name).apply()
+    }
+
     LaunchedEffect(Unit) {
         while (true) {
             val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
@@ -183,7 +231,7 @@ fun KeyboardControl(
     DisposableEffect(machine) {
         onDispose {
             pulseJob?.cancel()
-            sender.submit(machine.releaseAll().state)
+            sender.submitSafetyRelease(machine.releaseAll().state)
         }
     }
 
@@ -225,18 +273,23 @@ fun KeyboardControl(
 
     fun keyDown(cap: KeyCap) {
         val key = cap.key
-        // Alt Gr : maintien = momentané, appui court = verrou one-shot pour le plan 3 Unicode.
+        if (key == KeyboardKey.FN) {
+            publish(machine.press(key))
+            return
+        }
+        // Mode jeu (§4.6) : toute touche passe en HID (Alt Gr = Alt droit compris), jamais en Unicode.
+        if (inputMode == KeyboardInputMode.GAME) {
+            publish(machine.press(key))
+            return
+        }
+        // Mode texte : Alt Gr momentané ou verrou one-shot pour le plan 3 Unicode.
         if (key == KeyboardKey.RIGHT_ALT) {
             altGrDownAt = System.currentTimeMillis()
             altGrHeld = true
             return
         }
-        if (key == KeyboardKey.FN) {
-            publish(machine.press(key))
-            return
-        }
         // Caractère imprimable sans raccourci système (Ctrl / Alt gauche / Win) -> injection Unicode exacte.
-        if (cap.printable && !hasShortcutModifier) {
+        if (!shouldSendAsHid(inputMode, cap.printable, hasShortcutModifier)) {
             val ch = resolvePrintableChar(cap)
             val wasFn = machine.isFnActive
             if (oneShotShift && !isShiftHeld) {
@@ -257,6 +310,10 @@ fun KeyboardControl(
 
     fun keyUp(cap: KeyCap) {
         val key = cap.key
+        if (inputMode == KeyboardInputMode.GAME) {
+            publish(machine.release(key))
+            return
+        }
         if (key == KeyboardKey.RIGHT_ALT) {
             val heldMs = System.currentTimeMillis() - altGrDownAt
             altGrHeld = false
@@ -265,7 +322,7 @@ fun KeyboardControl(
             }
             return
         }
-        if (cap.printable && !hasShortcutModifier) {
+        if (!shouldSendAsHid(inputMode, cap.printable, hasShortcutModifier)) {
             return
         }
         publish(machine.release(key))
@@ -340,10 +397,31 @@ fun KeyboardControl(
         }
         val statusText = when {
             sender.isDemoMode -> "APERÇU"
+            reconnecting -> "RECONNEXION…"
             connected -> "CONNECTÉ"
             else -> "CONNEXION…"
         }
-        val statusTextColor = if (connected && !sender.isDemoMode) KbGreen else KbAmber
+        val statusTextColor = if (connected && !sender.isDemoMode && !reconnecting) KbGreen else KbAmber
+
+        val inputModeToggle: @Composable () -> Unit = {
+            AccessToggle(
+                label = inputMode.label,
+                description = if (inputMode == KeyboardInputMode.GAME) {
+                    "Mode jeu actif (touches HID maintenables). Toucher pour passer en mode texte."
+                } else {
+                    "Mode texte actif (caractères Unicode). Toucher pour passer en mode jeu."
+                },
+                active = inputMode == KeyboardInputMode.GAME,
+                modifier = Modifier.height(if (isPortrait) 23.dp else 26.dp),
+                onClick = {
+                    haptics.buttonPress()
+                    setInputModePersisted(
+                        if (inputMode == KeyboardInputMode.GAME) KeyboardInputMode.TEXT
+                        else KeyboardInputMode.GAME,
+                    )
+                },
+            )
+        }
 
         val layoutSelector: @Composable () -> Unit = {
             Row(
@@ -362,7 +440,7 @@ fun KeyboardControl(
                             .background(if (selected) Color(0xFF1C5F7E) else Color.Transparent)
                             .clickable {
                                 haptics.buttonPress()
-                                layout = item
+                                setLayoutPersisted(item)
                             }
                             .padding(horizontal = if (isPortrait) 6.dp else 8.dp, vertical = 2.dp),
                         contentAlignment = Alignment.Center,
@@ -438,6 +516,7 @@ fun KeyboardControl(
                             softWrap = false,
                         )
                         Spacer(Modifier.weight(1f))
+                        inputModeToggle()
                         layoutSelector()
                         AccessToggle(
                             label = "Paysage",
@@ -489,6 +568,7 @@ fun KeyboardControl(
                         maxLines = 1,
                         softWrap = false,
                     )
+                    inputModeToggle()
                     layoutSelector()
                     AccessToggle(
                         label = "Portrait",

@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
+using System.Numerics;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -35,7 +36,17 @@ internal sealed record GamepadDiagnostics(
     short RightX,
     short RightY,
     byte LeftTrigger,
-    byte RightTrigger);
+    byte RightTrigger,
+    long ButtonDownCount,
+    long ButtonUpCount,
+    long StaleFramesDropped,
+    long CorruptedFramesDropped,
+    long FramesMissed,
+    long MalformedStatesRejected,
+    long WatchdogReleaseCount,
+    IReadOnlyList<string> RecentEvents,
+    double? InjectLatencyP50Ms = null,
+    double? InjectLatencyP95Ms = null);
 
 [SupportedOSPlatform("windows")]
 internal sealed class UdpCompanionServer : IAsyncDisposable
@@ -43,12 +54,15 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
     private const int DefaultPort = 45800;
     private const int MaximumSessions = 16;
     private const int AuthenticationFailureLimit = 3;
-    // Reserve the 50 ms receive-loop poll interval within the 250 ms release limit.
-    private static readonly TimeSpan WatchdogTimeout = TimeSpan.FromMilliseconds(200);
-    // RFCOMM est un flux fiable et ordonné : Android n'y rejoue plus l'état tenu toutes
-    // les 50 ms. Le veilleur garde une marge large (le PING de keepalive arrive toutes les
-    // 2 s) et ne relâche pas un appui entre deux trames pendant une gigue Bluetooth.
-    private static readonly TimeSpan BluetoothWatchdogTimeout = TimeSpan.FromSeconds(5);
+    // Limite documentée (docs/protocole.md) : 250 ms sans message valide au maximum.
+    // Avec un sondage à 10 ms, 240 ms garantit un relâchement sous <= 250 ms.
+    private static readonly TimeSpan WatchdogTimeout = TimeSpan.FromMilliseconds(240);
+    private static readonly TimeSpan ExpirePollInterval = TimeSpan.FromMilliseconds(10);
+    // §7.2 : en RFCOMM, libération après 1 s si une entrée est maintenue, 5 s au repos.
+    internal static readonly TimeSpan BluetoothHeldWatchdogTimeout = TimeSpan.FromSeconds(1);
+    internal static readonly TimeSpan BluetoothIdleWatchdogTimeout = TimeSpan.FromSeconds(5);
+    // §10.3 : manette virtuelle conservée au neutre 30 s pendant une reconnexion.
+    internal static readonly TimeSpan GamepadParkDuration = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan OpenHandshakeTimeout = TimeSpan.FromSeconds(10);
     private const long TransportModeCacheTtlMillis = 2000;
@@ -92,6 +106,10 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
     private readonly Action<string>? _statusReporter;
     private readonly SemaphoreSlim _processing = new(1, 1);
     private readonly Dictionary<uint, Session> _sessions = [];
+    private readonly Dictionary<(string PairingKey, RrrDeviceType DeviceType), ParkedGamepad> _parkedGamepads = [];
+    private readonly LatencyStats _injectLatency = new();
+
+    private sealed record ParkedGamepad(IRrrGamepadInjector Injector, long ExpiresAtTimestamp);
 
     // Option utilisateur (activée par défaut) : déclenche Win + G sur front montant du bouton Xbox / PS.
     private volatile bool _guideGameBarShortcutEnabled = true;
@@ -106,6 +124,23 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
     private volatile string _gamepadViiperTarget = "—";
     private volatile bool _gamepadActive;
     private ViiperGamepadInjector? _activeViiperInjector;
+
+    // Compteurs de diagnostic complémentaires (R9) : appuis, relâchements, pertes et rejets.
+    private long _gamepadButtonDowns;
+    private long _gamepadButtonUps;
+    private long _staleFramesDropped;
+    private long _corruptedFramesDropped;
+    private long _framesMissed;
+    private long _malformedStatesRejected;
+    private long _watchdogReleases;
+    private const int JournalCapacity = 64;
+    private readonly object _journalLock = new();
+    private readonly Queue<string> _journal = new();
+
+    public bool HasActiveKeyboardOrMouseSession =>
+        _sessions.Values.Any(s => s.Device is RrrDeviceType.Keyboard or RrrDeviceType.Mouse or RrrDeviceType.Desktop);
+
+    public LatencySnapshot GetInjectLatencySnapshot() => _injectLatency.GetSnapshot();
 
     public UdpCompanionServer(
         int port = DefaultPort,
@@ -132,8 +167,9 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         _pairings = pairings ?? new PairingStore();
         _pairingCodes = pairingCodes ?? new PairingCodeManager();
         _inputInjectorFactory = inputInjectorFactory ?? (() => new WindowsInputInjector());
+        // §6.7 : aucun repli silencieux vers Xbox 360.
         _gamepadInjectorFactory = gamepadInjectorFactory ??
-            (deviceType => ViiperGamepadInjector.CreateWithFallback(deviceType, onFallbackMessage: Report));
+            (deviceType => new ViiperGamepadInjector(deviceType));
         _gameBarShortcutSender = gameBarShortcutSender ?? WindowsInputInjector.SendXboxGameBarShortcut;
         _statusReporter = statusReporter;
         if (companionId is not null && companionId.Length != 16)
@@ -172,7 +208,71 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
             RightX: (short)((sticks >> 32) & 0xffff),
             RightY: (short)((sticks >> 48) & 0xffff),
             LeftTrigger: (byte)(triggers & 0xff),
-            RightTrigger: (byte)((triggers >> 8) & 0xff));
+            RightTrigger: (byte)((triggers >> 8) & 0xff),
+            ButtonDownCount: Interlocked.Read(ref _gamepadButtonDowns),
+            ButtonUpCount: Interlocked.Read(ref _gamepadButtonUps),
+            StaleFramesDropped: Interlocked.Read(ref _staleFramesDropped),
+            CorruptedFramesDropped: Interlocked.Read(ref _corruptedFramesDropped),
+            FramesMissed: Interlocked.Read(ref _framesMissed),
+            MalformedStatesRejected: Interlocked.Read(ref _malformedStatesRejected),
+            WatchdogReleaseCount: Interlocked.Read(ref _watchdogReleases),
+            RecentEvents: SnapshotJournal(),
+            InjectLatencyP50Ms: _injectLatency.GetSnapshot().P50Ms,
+            InjectLatencyP95Ms: _injectLatency.GetSnapshot().P95Ms);
+    }
+
+    private void LogEvent(string message)
+    {
+        string entry = $"{DateTime.Now:HH:mm:ss.fff} {message}";
+        lock (_journalLock)
+        {
+            _journal.Enqueue(entry);
+            while (_journal.Count > JournalCapacity)
+            {
+                _journal.Dequeue();
+            }
+        }
+    }
+
+    private string[] SnapshotJournal()
+    {
+        lock (_journalLock)
+        {
+            return [.. _journal];
+        }
+    }
+
+    private static string FormatButtonMask(ushort mask)
+    {
+        if (mask == 0)
+        {
+            return "aucun";
+        }
+
+        List<string> names = [];
+        void Add(ushort bit, string name)
+        {
+            if ((mask & bit) != 0)
+            {
+                names.Add(name);
+            }
+        }
+
+        Add(RrrGamepadButtons.A, "A");
+        Add(RrrGamepadButtons.B, "B");
+        Add(RrrGamepadButtons.X, "X");
+        Add(RrrGamepadButtons.Y, "Y");
+        Add(RrrGamepadButtons.LeftShoulder, "LB");
+        Add(RrrGamepadButtons.RightShoulder, "RB");
+        Add(RrrGamepadButtons.Back, "Back");
+        Add(RrrGamepadButtons.Start, "Start");
+        Add(RrrGamepadButtons.LeftThumb, "L3");
+        Add(RrrGamepadButtons.RightThumb, "R3");
+        Add(RrrGamepadButtons.Guide, "Guide");
+        Add(RrrGamepadButtons.Touchpad, "Touchpad");
+        Add(RrrGamepadButtons.Mute, "Mute");
+        Add(RrrGamepadButtons.Share, "Share");
+        return string.Join("+", names);
     }
 
     /// <summary>Émis à l'ouverture d'un périphérique (OPEN) : "Appareil connecté : …".</summary>
@@ -191,7 +291,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
     {
         Console.WriteLine($"RRR écoute sur UDP :{((IPEndPoint)_udp.Client.LocalEndPoint!).Port}");
         Task<UdpReceiveResult>? pendingReceive = null;
-        Task expireTick = Task.Delay(50, cancellationToken);
+        Task expireTick = Task.Delay(ExpirePollInterval, cancellationToken);
         try
         {
             while (!cancellationToken.IsCancellationRequested)
@@ -203,7 +303,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     await ExpireSessionsAsync(cancellationToken);
-                    expireTick = Task.Delay(50, cancellationToken);
+                    expireTick = Task.Delay(ExpirePollInterval, cancellationToken);
                     continue;
                 }
 
@@ -272,6 +372,12 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
 
     public ValueTask DisposeAsync()
     {
+        foreach (Session session in _sessions.Values.ToArray())
+        {
+            RemoveSession(session, preserveGamepad: false);
+        }
+
+        DisposeAllParkedGamepads();
         _udp.Dispose();
         return ValueTask.CompletedTask;
     }
@@ -321,13 +427,22 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                         if (!session.Cipher!.TryOpen(burst[runEnd], out _, out plaintext))
                         {
                             // Trame non fraîche (rejeu ou répétition) : déjà appliquée ailleurs.
+                            Interlocked.Increment(ref _staleFramesDropped);
+                            LogEvent("STATE rejoué/hors ordre ignoré (rafale)");
                             runEnd++;
                             continue;
+                        }
+                        if (session.Cipher.LastAcceptedGap > 0)
+                        {
+                            Interlocked.Add(ref _framesMissed, (long)session.Cipher.LastAcceptedGap);
+                            LogEvent($"Numéros manquants : {session.Cipher.LastAcceptedGap}");
                         }
                     }
                     catch (CryptographicException)
                     {
                         // Étiquette invalide (radio corrompue) : trame perdue, jamais rejouée.
+                        Interlocked.Increment(ref _corruptedFramesDropped);
+                        LogEvent("STATE corrompu rejeté (rafale)");
                         runEnd++;
                         continue;
                     }
@@ -425,6 +540,8 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                 }
                 catch (RrrProtocolException)
                 {
+                    Interlocked.Increment(ref _malformedStatesRejected);
+                    LogEvent("STATE malformé rejeté");
                     Console.WriteLine("Message de session rejeté.");
                 }
             }
@@ -815,6 +932,12 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
             packet = decoded!;
             if (!isFresh)
             {
+                if (packet.Type == RrrMessageType.State)
+                {
+                    Interlocked.Increment(ref _staleFramesDropped);
+                    LogEvent("STATE rejoué/hors ordre ignoré");
+                }
+
                 if (packet.Type == RrrMessageType.Open &&
                     session.LastOpenFrame is not null &&
                     session.LastOpenFrame.AsSpan().SequenceEqual(datagram) &&
@@ -829,13 +952,21 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         }
         catch (CryptographicException)
         {
+            Interlocked.Increment(ref _corruptedFramesDropped);
+            LogEvent("Trame corrompue rejetée");
             session.AuthenticationFailures++;
             if (session.AuthenticationFailures >= AuthenticationFailureLimit)
             {
-                RemoveSession(session);
+                RemoveSession(session, preserveGamepad: false);
             }
 
             return;
+        }
+
+        if (packet.Type == RrrMessageType.State && session.Cipher!.LastAcceptedGap > 0)
+        {
+            Interlocked.Add(ref _framesMissed, (long)session.Cipher.LastAcceptedGap);
+            LogEvent($"Numéros manquants : {session.Cipher.LastAcceptedGap}");
         }
 
         try
@@ -871,7 +1002,10 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                         throw new RrrProtocolException("invalid CLOSE");
                     }
 
-                    RemoveSession(session);
+                    // §10.3 : conserver la manette virtuelle uniquement sur CLOSE 0x03 (abandon).
+                    // CLOSE 0x00 (utilisateur), 0x01 (fermeture app), 0x02 (changement) détruisent.
+                    byte closeReason = plaintext[0];
+                    RemoveSession(session, preserveGamepad: closeReason == 0x03);
                     return;
 
                 default:
@@ -924,20 +1058,35 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
             return null;
         }
 
-        // A phone that lost the link and reconnects opens a new session while the old one still
-        // waits for its expiry timeout. Once the watchdog has released its inputs it is idle:
-        // drop it so the reconnect is not rejected as busy.
+        // §10.1 : avant le test « occupé », retirer les sessions du même PairingId en
+        // conservant temporairement la manette virtuelle pour éviter un débranchement en jeu.
+        foreach (Session samePhone in _sessions.Values.Where(other =>
+            other != session &&
+            other.PairingId.Length == session.PairingId.Length &&
+            CryptographicOperations.FixedTimeEquals(other.PairingId, session.PairingId)).ToArray())
+        {
+            bool sameProfile = samePhone.Device == requested;
+            RemoveSession(samePhone, preserveGamepad: sameProfile);
+        }
+
+        // Retirer aussi les sessions devenues inactives après relâchement du veilleur
+        // (tant qu'une autre session est active, elle reste protégée et renvoie 0x0008).
         foreach (Session stale in _sessions.Values.Where(other =>
             other != session && other.HasActiveInput && !other.ApplicationActive).ToArray())
         {
-            RemoveSession(stale);
+            RemoveSession(stale, preserveGamepad: false);
         }
 
+        // Un autre téléphone actif reçoit 0x0008 (PC déjà utilisé).
         if (_sessions.Values.Any(other => other != session && other.HasActiveInput))
         {
             await SendErrorAsync(session, 0x0008, cancellationToken);
             return null;
         }
+
+        // §10.3 : si un autre téléphone ou un autre profil ouvre le PC, détruire toute manette parquée.
+        string pairingKey = Convert.ToHexString(session.PairingId);
+        DisposeMismatchedParkedGamepads(pairingKey, requested);
 
         session.Injector?.ReleaseAll();
         session.Injector = null;
@@ -948,7 +1097,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         {
             try
             {
-                IRrrGamepadInjector injector = _gamepadInjectorFactory(requested);
+                IRrrGamepadInjector injector = TakeOrCreateGamepadInjector(pairingKey, requested);
                 session.GamepadInjector = injector;
                 if (injector is ViiperGamepadInjector viiper)
                 {
@@ -962,6 +1111,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                     _gamepadViiperTarget = "mock";
                 }
                 _gamepadActive = true;
+                LogEvent($"OPEN {DescribeDevice(requested)} ({_gamepadProfileName})");
             }
             catch (GamepadBackendUnavailableException exception)
             {
@@ -1011,7 +1161,19 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
             throw new RrrProtocolException("STATE received before OPEN");
         }
 
-        ApplyDecodedState(session, RrrStateCodec.Decode(session.Device.Value, payload));
+        RrrInputState state;
+        try
+        {
+            state = RrrStateCodec.Decode(session.Device.Value, payload);
+        }
+        catch (RrrProtocolException)
+        {
+            Interlocked.Increment(ref _malformedStatesRejected);
+            LogEvent("STATE malformé rejeté");
+            throw;
+        }
+
+        ApplyDecodedState(session, state);
     }
 
     /// <summary>
@@ -1024,6 +1186,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
     /// </param>
     private void ApplyDecodedState(Session session, RrrInputState state, bool smoothLargeMoves = false)
     {
+        long injectStart = Stopwatch.GetTimestamp();
         switch (state)
         {
             case RrrKeyboardState keyboard:
@@ -1033,7 +1196,9 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                 }
 
                 session.Injector.Apply(keyboard);
+                session.HasHeldInput = keyboard.Modifiers != 0 || keyboard.Usages.Length > 0;
                 session.ApplicationActive = true;
+                _injectLatency.Record(Stopwatch.GetElapsedTime(injectStart).TotalMilliseconds);
                 break;
             case RrrUnicodeState unicode:
                 if (session.Injector is null)
@@ -1043,6 +1208,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
 
                 session.Injector.Apply(unicode);
                 session.ApplicationActive = true;
+                _injectLatency.Record(Stopwatch.GetElapsedTime(injectStart).TotalMilliseconds);
                 break;
             case RrrMouseState mouse:
                 if (session.Injector is null)
@@ -1051,7 +1217,9 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                 }
 
                 session.Injector.Apply(mouse, smoothLargeMoves);
+                session.HasHeldInput = mouse.Buttons != 0;
                 session.ApplicationActive = true;
+                _injectLatency.Record(Stopwatch.GetElapsedTime(injectStart).TotalMilliseconds);
                 break;
             case RrrGamepadState gamepad:
                 if (session.GamepadInjector is null)
@@ -1060,8 +1228,21 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                 }
 
                 session.GamepadInjector.Apply(gamepad);
+                session.HasHeldInput =
+                    gamepad.Buttons != 0 ||
+                    gamepad.Dpad != 0 ||
+                    gamepad.LeftX != 0 ||
+                    gamepad.LeftY != 0 ||
+                    gamepad.RightX != 0 ||
+                    gamepad.RightY != 0 ||
+                    gamepad.LeftTrigger != 0 ||
+                    gamepad.RightTrigger != 0;
+                _injectLatency.Record(Stopwatch.GetElapsedTime(injectStart).TotalMilliseconds);
+                ushort previousButtons = _lastGamepadButtonsForGuide;
+                long previousPacked = Volatile.Read(ref _gamepadLastButtonsAndDpad);
+                byte previousDpad = (byte)((previousPacked >> 16) & 0xff);
                 bool guideNow = (gamepad.Buttons & RrrGamepadButtons.Guide) != 0;
-                bool guidePrev = (_lastGamepadButtonsForGuide & RrrGamepadButtons.Guide) != 0;
+                bool guidePrev = (previousButtons & RrrGamepadButtons.Guide) != 0;
                 _lastGamepadButtonsForGuide = gamepad.Buttons;
                 if (guideNow && !guidePrev && _guideGameBarShortcutEnabled)
                 {
@@ -1072,6 +1253,25 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                     catch
                     {
                     }
+                }
+
+                ushort pressedButtons = (ushort)(gamepad.Buttons & ~previousButtons);
+                ushort releasedButtons = (ushort)(previousButtons & ~gamepad.Buttons);
+                if (pressedButtons != 0)
+                {
+                    Interlocked.Add(ref _gamepadButtonDowns, BitOperations.PopCount((uint)pressedButtons));
+                    LogEvent($"Appui {FormatButtonMask(pressedButtons)}");
+                }
+
+                if (releasedButtons != 0)
+                {
+                    Interlocked.Add(ref _gamepadButtonUps, BitOperations.PopCount((uint)releasedButtons));
+                    LogEvent($"Relâchement {FormatButtonMask(releasedButtons)}");
+                }
+
+                if (gamepad.Dpad != previousDpad)
+                {
+                    LogEvent($"D-pad {previousDpad}->{gamepad.Dpad}");
                 }
 
                 Interlocked.Increment(ref _gamepadStatesReceived);
@@ -1105,6 +1305,17 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         Volatile.Write(ref _gamepadLastButtonsAndDpad, 0);
         Volatile.Write(ref _gamepadLastSticks, 0);
         Volatile.Write(ref _gamepadLastTriggers, 0);
+        Interlocked.Exchange(ref _gamepadButtonDowns, 0);
+        Interlocked.Exchange(ref _gamepadButtonUps, 0);
+        Interlocked.Exchange(ref _staleFramesDropped, 0);
+        Interlocked.Exchange(ref _corruptedFramesDropped, 0);
+        Interlocked.Exchange(ref _framesMissed, 0);
+        Interlocked.Exchange(ref _malformedStatesRejected, 0);
+        Interlocked.Exchange(ref _watchdogReleases, 0);
+        lock (_journalLock)
+        {
+            _journal.Clear();
+        }
     }
 
     private async Task SendErrorAsync(Session session, ushort code, CancellationToken cancellationToken)
@@ -1128,7 +1339,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
     private async Task RejectHandshakeAsync(Session session, CancellationToken cancellationToken)
     {
         await SendAsync(RrrFrame.Create(RrrMessageType.Error, 0, 0, [0x00, 0x05]), session.Peer, cancellationToken);
-        RemoveSession(session);
+        RemoveSession(session, preserveGamepad: false);
     }
 
     private void Report(string message)
@@ -1156,33 +1367,41 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
     private void ExpireSessions()
     {
         long now = Stopwatch.GetTimestamp();
+        ExpireParkedGamepads(now);
         foreach (Session session in _sessions.Values.ToArray())
         {
             TimeSpan age = Stopwatch.GetElapsedTime(session.LastValidAt == 0 ? session.CreatedAt : session.LastValidAt, now);
             TimeSpan timeout = session.Cipher is null ? HandshakeTimeout : OpenHandshakeTimeout;
+            TimeSpan watchdog = session.Peer.TransportMode == "Bluetooth"
+                ? (session.HasHeldInput ? BluetoothHeldWatchdogTimeout : BluetoothIdleWatchdogTimeout)
+                : WatchdogTimeout;
             if (age >= timeout)
             {
-                RemoveSession(session);
+                RemoveSession(session, preserveGamepad: true);
             }
-            else if (session.ApplicationActive &&
-                age >= (session.Peer.TransportMode == "Bluetooth" ? BluetoothWatchdogTimeout : WatchdogTimeout))
+            else if (session.ApplicationActive && age >= watchdog)
             {
                 try
                 {
                     session.Injector?.ReleaseAll();
+                    // §10.3 : oublier la référence souris après un relâchement du veilleur.
+                    session.Injector?.ResetMouseReference();
                     session.GamepadInjector?.ReleaseAll();
+                    session.HasHeldInput = false;
                     session.ApplicationActive = false;
+                    Interlocked.Increment(ref _watchdogReleases);
+                    LogEvent("Veilleur : entrées relâchées (timeout)");
                 }
                 catch (Exception exception) when (exception is Win32Exception or IOException)
                 {
                     Console.WriteLine("Windows n'a pas confirmé la libération des entrées.");
-                    RemoveSession(session);
+                    RemoveSession(session, preserveGamepad: true);
                 }
             }
         }
     }
 
-    private void RemoveSession(Session session)
+    private void RemoveSession(Session session, bool preserveGamepad = true)
     {
         bool hadDevice = session.Device is not null;
         if (_sessions.Remove(session.SessionId))
@@ -1194,12 +1413,83 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
                 Volatile.Write(ref _activeViiperInjector, null);
             }
 
+            if (preserveGamepad && session.GamepadInjector is not null && session.Device is RrrDeviceType dev)
+            {
+                try
+                {
+                    session.GamepadInjector.ReleaseAll();
+                    string key = Convert.ToHexString(session.PairingId);
+                    long expiresAt = Stopwatch.GetTimestamp() +
+                        (long)(GamepadParkDuration.TotalSeconds * Stopwatch.Frequency);
+                    if (_parkedGamepads.Remove((key, dev), out ParkedGamepad? old))
+                    {
+                        old.Injector.Dispose();
+                    }
+
+                    _parkedGamepads[(key, dev)] = new ParkedGamepad(session.GamepadInjector, expiresAt);
+                    session.GamepadInjector = null;
+                }
+                catch (Exception exception) when (exception is Win32Exception or IOException)
+                {
+                    Console.WriteLine("Impossible de conserver la manette virtuelle.");
+                }
+            }
+
             DisposeSession(session);
             if (hadDevice && !_sessions.Values.Any(s => s.Device is not null))
             {
                 DeviceDisconnected?.Invoke();
             }
         }
+    }
+
+    private IRrrGamepadInjector TakeOrCreateGamepadInjector(string pairingKey, RrrDeviceType deviceType)
+    {
+        if (_parkedGamepads.Remove((pairingKey, deviceType), out ParkedGamepad? parked))
+        {
+            if (Stopwatch.GetTimestamp() < parked.ExpiresAtTimestamp)
+            {
+                LogEvent($"Manette conservée reprise ({DescribeDevice(deviceType)})");
+                return parked.Injector;
+            }
+
+            parked.Injector.Dispose();
+        }
+
+        return _gamepadInjectorFactory(deviceType);
+    }
+
+    private void ExpireParkedGamepads(long now)
+    {
+        foreach (KeyValuePair<(string, RrrDeviceType), ParkedGamepad> entry in _parkedGamepads.ToArray())
+        {
+            if (now >= entry.Value.ExpiresAtTimestamp && _parkedGamepads.Remove(entry.Key))
+            {
+                entry.Value.Injector.Dispose();
+            }
+        }
+    }
+
+    private void DisposeMismatchedParkedGamepads(string pairingKey, RrrDeviceType requested)
+    {
+        foreach (KeyValuePair<(string PairingKey, RrrDeviceType DeviceType), ParkedGamepad> entry in _parkedGamepads.ToArray())
+        {
+            if ((entry.Key.PairingKey != pairingKey || entry.Key.DeviceType != requested) &&
+                _parkedGamepads.Remove(entry.Key))
+            {
+                entry.Value.Injector.Dispose();
+            }
+        }
+    }
+
+    private void DisposeAllParkedGamepads()
+    {
+        foreach (ParkedGamepad parked in _parkedGamepads.Values)
+        {
+            parked.Injector.Dispose();
+        }
+
+        _parkedGamepads.Clear();
     }
 
     private static void DisposeSession(Session session)
@@ -1252,6 +1542,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         public IRrrGamepadInjector? GamepadInjector { get; set; }
         public RrrDeviceType? Device { get; set; }
         public bool HasActiveInput => Injector is not null || GamepadInjector is not null;
+        public bool HasHeldInput { get; set; }
         public bool ApplicationActive { get; set; }
         public int AuthenticationFailures { get; set; }
         public long CreatedAt { get; } = Stopwatch.GetTimestamp();

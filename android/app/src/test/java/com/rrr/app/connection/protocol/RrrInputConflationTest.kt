@@ -12,16 +12,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Conflation RFCOMM : les états analogiques en attente fusionnent vers le plus récent, les
- * transitions discrètes (boutons, D-Pad, touches) restent ordonnées, et le canal UDP
- * (Wi-Fi/USB) ne bouge pas.
+ * Conflation : seule une répétition strictement identique fusionne ; tout état analogique
+ * distinct de la manette (mouvement bref compris) et toute transition discrète (boutons,
+ * D-Pad, touches) restent ordonnés. La souris ne fusionne que sur canal stream.
  */
 class RrrInputConflationTest {
 
     // ----- Règle RrrInputConflation.coalescible -----
 
     @Test
-    fun gamepadAnalogStatesWithEqualButtonsAndDpadCoalesce() {
+    fun gamepadAnalogStatesCoalesceWhenButtonsAndDpadMatch() {
+        // §3.3 : manette fusionnée si les boutons et le D-Pad sont identiques.
         assertTrue(
             RrrInputConflation.coalescible(
                 gamepad(buttons = 1, leftX = 100),
@@ -29,11 +30,43 @@ class RrrInputConflationTest {
                 streamChannel = true,
             ),
         )
-        // La règle ne dépend pas du type de canal : la manette se comporte pareout.
         assertTrue(
             RrrInputConflation.coalescible(
                 gamepad(buttons = 1, leftX = 100),
                 gamepad(buttons = 1, leftX = 900),
+                streamChannel = false,
+            ),
+        )
+        assertTrue(
+            RrrInputConflation.coalescible(
+                gamepad(buttons = 0, leftX = 32767, leftY = 0),
+                gamepad(buttons = 0, leftX = 0, leftY = -32767),
+                streamChannel = false,
+            ),
+        )
+        assertTrue(
+            RrrInputConflation.coalescible(
+                gamepad(leftTrigger = 0),
+                gamepad(leftTrigger = 255),
+                streamChannel = true,
+            ),
+        )
+    }
+
+    @Test
+    fun identicalGamepadRepeatsCoalesceOnEveryChannel() {
+        // Le renvoi périodique 50 ms du même état reste fusionné (aucune accumulation).
+        assertTrue(
+            RrrInputConflation.coalescible(
+                gamepad(buttons = 1, leftX = 100, leftY = -200, leftTrigger = 128),
+                gamepad(buttons = 1, leftX = 100, leftY = -200, leftTrigger = 128),
+                streamChannel = true,
+            ),
+        )
+        assertTrue(
+            RrrInputConflation.coalescible(
+                gamepad(buttons = 1, leftX = 100),
+                gamepad(buttons = 1, leftX = 100),
                 streamChannel = false,
             ),
         )
@@ -199,18 +232,19 @@ class RrrInputConflationTest {
     // ----- File ActiveSession (conflation en tête + suivi des appuis) -----
 
     @Test
-    fun gamepadBurstCollapsesToLatestWhileButtonTransitionsSurviveInOrder() {
+    fun gamepadBurstCoalescesConsecutiveAnalogMovesWithSameButtons() {
         val session = activeSession(streamChannel = true)
         session.enqueueInput(gamepad(buttons = 0, leftX = 0))
         session.enqueueInput(gamepad(buttons = 1, leftX = 100))
+        session.enqueueInput(gamepad(buttons = 1, leftX = 500))
         session.enqueueInput(gamepad(buttons = 1, leftX = 500))
         session.enqueueInput(gamepad(buttons = 1, leftX = 900))
         session.enqueueInput(gamepad(buttons = 0, leftX = 950))
 
         val drained = drain(session)
 
-        // Neutre initial, appui avec l'analogique le plus récent, relâchement idem :
-        // jamais de retour en arrière sur les positions de stick.
+        // §3.3 : les mouvements analogiques consécutifs à boutons/D-Pad identiques fusionnent,
+        // les transitions discrètes restent dans leur ordre exact.
         assertEquals(
             listOf(
                 gamepad(buttons = 0, leftX = 0),
@@ -219,6 +253,20 @@ class RrrInputConflationTest {
             ),
             drained,
         )
+    }
+
+    @Test
+    fun gamepadAnalogSequenceCoalescesToLatestWhenButtonsAndDpadUnchanged() {
+        val session = activeSession(streamChannel = false)
+        val sequence = listOf(
+            gamepad(leftX = 32767, leftY = 0),     // Droite
+            gamepad(leftX = 0, leftY = -32767),    // Haut
+            gamepad(leftX = -32767, leftY = 0),    // Gauche
+            gamepad(leftX = 0, leftY = 0),         // Centre
+        )
+        sequence.forEach(session::enqueueInput)
+
+        assertEquals(listOf(sequence.last()), drain(session))
     }
 
     @Test

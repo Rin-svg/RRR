@@ -41,6 +41,10 @@
 
 > **Manette arcade :** stick de combat à levier 8 directions sur porte octogonale et 8 boutons (X, Y, RB, LB, A, B, RT, LT), avec SELECT / SHARE (Back), START / OPTIONS (Start), AUDIO, la pastille d'état **CONNECTED / CONNECTING** (comme sur les manettes Xbox et PlayStation) et un bouton **DISCONNECT** en bas à droite du panneau. Le levier est numérique : il alimente à la fois la croix directionnelle et le stick gauche ; LT et RT sont des gâchettes numériques (0 ou 255). Le sélecteur **XBOX / PS4** du bandeau choisit le profil exposé au PC : manette Xbox 360 (XInput, profil par défaut) ou DualShock 4. L'application envoie un identifiant propre à la manette arcade (`0x13` profil Xbox 360, `0x14` profil PS4) : le compagnon l'annonce toujours comme « Manette arcade », jamais comme une Xbox ou une PS4. Côté Windows, le pilote virtuel reste le profil compatible choisi (Xbox 360 XInput ou DualShock 4), car VIIPER ne propose pas de profil « stick arcade » ; c'est aussi ce que fait un vrai stick arcade sur PC.
 
+> **Clavier mode jeu / texte :** par défaut, le clavier est en **mode JEU** (toutes les touches, y compris les lettres et Alt Gr, sont envoyées en HID maintenable pour jouer avec ZQSD/WASD). Le bouton **JEU / TEXTE** du bandeau bascule vers la saisie Unicode et mémorise la disposition (AZERTY/QWERTY).
+>
+> **Reconnexion et limites connues :** en cas de coupure, la manette virtuelle reste branchée au neutre pendant 30 s, un bandeau discret **Reconnexion…** s'affiche sans quitter l'écran de contrôle, et un bouton **Reconnecter** apparaît si les trois tentatives automatiques échouent. Si une fenêtre Windows est lancée en administrateur, le compagnon le signale et propose de se relancer en administrateur (jamais automatiquement). Les jeux dont l'anti-triche refuse les manettes virtuelles ne sont pas contournés.
+
 ---
 
 ## 🧩 Compatibilité cible

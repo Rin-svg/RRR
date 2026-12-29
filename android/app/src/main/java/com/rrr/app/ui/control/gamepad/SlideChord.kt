@@ -56,8 +56,19 @@ fun slideGroupOfArcade(zone: HitZone): SlideGroup? = when (zone) {
     else -> null
 }
 
-/** Seuil de glissement : 85 % du rayon sur les boutons ronds. */
+/** Seuil de glissement par défaut : 85 % du rayon sur les boutons ronds. */
 const val SLIDE_THRESHOLD = 0.85f
+const val MIN_SLIDE_THRESHOLD = 0.45f
+const val MAX_SLIDE_THRESHOLD = 1.25f
+
+/**
+ * Calcule le seuil effectif de glissement à partir du multiplicateur de confort.
+ * - `scale = 1.0f` -> `0.85f` (comportement par défaut strictement inchangé).
+ * - Plus bas = zone de capture plus serrée (moins d'accrochages involontaires).
+ * - Plus haut = zone de capture plus large (enchaînement plus rapide).
+ */
+fun effectiveSlideThreshold(scale: Float): Float =
+    (SLIDE_THRESHOLD * scale).coerceIn(MIN_SLIDE_THRESHOLD, MAX_SLIDE_THRESHOLD)
 
 /** Groupe slide-chord d'une zone, ou null si la zone garde le chemin simple (Btn). */
 fun slideGroupOf(zone: HitZone, device: com.rrr.app.compatibility.Device? = null): SlideGroup? = when (zone) {
@@ -116,6 +127,7 @@ object SlideChord {
         is HitZone.Stick -> hypot(p.x - zone.center.x, p.y - zone.center.y) <= zone.radius
         is HitZone.Dpad -> hypot(p.x - zone.center.x, p.y - zone.center.y) <= zone.outerRadius + margin
         is HitZone.OpenKeyboard -> rectHits(zone.rect, p, 0f)
+        is HitZone.TogglePcMode -> rectHits(zone.rect, p, 0f)
         is HitZone.Customize -> rectHits(zone.rect, p, 0f)
         is HitZone.Disconnect -> rectHits(zone.rect, p, 0f)
         is HitZone.ToggleGameAudio -> hypot(p.x - zone.center.x, p.y - zone.center.y) <= zone.radius
@@ -130,12 +142,17 @@ object SlideChord {
 
     /**
      * Le point [p] est-il dans la zone de glissement du bouton [zone] ?
-     * Cercles : 85 % du rayon (traverser le centre X→B n'accroche ni Y ni A) ;
-     * rectangles : géométrie exacte.
+     * Cercles : [slideThreshold] du rayon (85 % par défaut : traverser le centre X→B
+     * n'accroche ni Y ni A) ; rectangles : géométrie exacte.
      */
-    fun insideSlide(zone: HitZone, p: Offset): Boolean = when (zone) {
+    fun insideSlide(
+        zone: HitZone,
+        p: Offset,
+        slideThreshold: Float = SLIDE_THRESHOLD,
+    ): Boolean = when (zone) {
         is HitZone.Button ->
-            hypot(p.x - zone.center.x, p.y - zone.center.y) <= zone.radius * SLIDE_THRESHOLD
+            hypot(p.x - zone.center.x, p.y - zone.center.y) <=
+                zone.radius * slideThreshold.coerceIn(MIN_SLIDE_THRESHOLD, MAX_SLIDE_THRESHOLD)
         is HitZone.RectButton -> zone.rect.contains(p)
         else -> false
     }
@@ -253,7 +270,11 @@ class SlideChordState(val group: SlideGroup, val claimed: HitZone) {
     }
 
     /** Mise à jour du glissement. Remplit les deltas ; aucune allocation. */
-    fun move(p: Offset, zones: List<HitZone>) {
+    fun move(
+        p: Offset,
+        zones: List<HitZone>,
+        slideThreshold: Float = SLIDE_THRESHOLD,
+    ) {
         addedMask = 0
         removedMask = 0
         triggerChanged = false
@@ -267,7 +288,7 @@ class SlideChordState(val group: SlideGroup, val claimed: HitZone) {
                         SlideGroup.ARCADE -> slideGroupOfArcade(zone)
                         else -> slideGroupOf(zone)
                     }
-                    if (zoneGroup == group && SlideChord.insideSlide(zone, p)) {
+                    if (zoneGroup == group && SlideChord.insideSlide(zone, p, slideThreshold)) {
                         val button = when (zone) {
                             is HitZone.Button -> zone.button
                             is HitZone.RectButton -> zone.button

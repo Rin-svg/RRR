@@ -52,6 +52,7 @@ fun ControlTopBar(
     onSelectTab: (ControlTab) -> Unit,
     onDisconnect: () -> Unit,
     modifier: Modifier = Modifier,
+    reconnecting: Boolean = false,
 ) {
     val pillShape = RoundedCornerShape(50)
     val pillModifier = Modifier
@@ -64,13 +65,13 @@ fun ControlTopBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // Pastille PC connecté
+        // Pastille PC connecté / reconnexion
         Row(
             modifier = pillModifier.padding(horizontal = 9.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            GlowDot(color = RrrGreen, size = 4.dp)
+            GlowDot(color = if (reconnecting) Color(0xFFF5B84B) else RrrGreen, size = 4.dp)
             Text(
                 text = "PC WINDOWS",
                 color = RrrText,
@@ -80,8 +81,8 @@ fun ControlTopBar(
                 softWrap = false,
             )
             Text(
-                text = "  (Connecté)",
-                color = RrrGreenText,
+                text = if (reconnecting) "  (Reconnexion…)" else "  (Connecté)",
+                color = if (reconnecting) Color(0xFFF5B84B) else RrrGreenText,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,

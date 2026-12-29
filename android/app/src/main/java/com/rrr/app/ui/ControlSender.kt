@@ -21,91 +21,210 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
 
+/** Compteurs et latences de diagnostic Android (§12.1) : aucune donnée saisie. */
+data class ControlSenderDiagnostics(
+    val submittedStates: Long = 0L,
+    val sentStates: Long = 0L,
+    val conflatedStates: Long = 0L,
+    val gamepadButtonDowns: Long = 0L,
+    val gamepadButtonUps: Long = 0L,
+    val touchToSendP50Ms: Double? = null,
+    val touchToSendP95Ms: Double? = null,
+)
+
 /**
- * Envoie chaque changement d'état au transport, et renvoie le dernier état complet
- * toutes les 50 ms (protocole RRR : STATE toutes les 50 ms, watchdog 200 ms côté PC).
- *
- * Expose [isDemoMode] et [txCount] pour afficher un retour d'état réel à l'écran.
+ * Envoie chaque changement d'état au transport, applique la durée minimale d'appui (40 ms, §3.4),
+ * fusionne selon §3.3, et renvoie le dernier état complet toutes les 50 ms (watchdog 250 ms côté PC).
  */
 @Stable
 class ControlSender(
     private val transport: Transport,
     private val scope: CoroutineScope,
+    private val nowMillis: () -> Long = { System.nanoTime() / 1_000_000L },
+    private val minPressDurationMs: Long = MinPressDurationFilter.MIN_PRESS_DURATION_MS,
 ) {
-    private var latest: EmulationInputState? = null
+    private val minPressFilter = MinPressDurationFilter(
+        minPressDurationMs = minPressDurationMs,
+        nowMillis = nowMillis,
+    )
+    private val filterLock = Any()
+
+    @Volatile
+    private var latest: ConnectionInputState? = null
     private val _txCount = MutableStateFlow(0L)
     val txCount: StateFlow<Long> = _txCount.asStateFlow()
     private var txEvents = 0L
     private var lastTxNotificationMs = 0L
 
-    // File FIFO avec fusion (conflation) des mouvements souris purs consécutifs :
-    // aucun retard cumulé si le réseau ralentit, tout en préservant strictement
-    // l'ordre des transitions discrètes (boutons, molette, clavier, Unicode).
-    private val queueLock = Any()
-    private val queue = ArrayDeque<ConnectionInputState>()
-    private val queueSignal = Channel<Unit>(Channel.CONFLATED)
+    // Diagnostics : compteurs agrégés + p50/p95 toucher → envoi (zéro donnée saisie).
+    private val _diagnostics = MutableStateFlow(ControlSenderDiagnostics())
+    val diagnostics: StateFlow<ControlSenderDiagnostics> = _diagnostics.asStateFlow()
+    private val touchToSendLatency = LatencyStats()
+    private val statsLock = Any()
+    private var submittedStates = 0L
+    private var sentStates = 0L
+    private var conflatedStates = 0L
+    private var gamepadButtonDowns = 0L
+    private var gamepadButtonUps = 0L
+    private var lastGamepadButtons: Set<GamepadButton> = emptySet()
 
-    init {
-        scope.launch(Dispatchers.IO) {
-            while (currentCoroutineContext().isActive) {
-                queueSignal.receive()
-                while (true) {
-                    val next = synchronized(queueLock) {
-                        if (queue.isEmpty()) null else queue.removeFirst()
-                    } ?: break
-                    sendIfConnected(next)
-                }
+    // File FIFO unique (§3.3) :
+    // - Manette : fusion si buttons et dpad identiques ;
+    // - Souris : fusion si buttons et molettes identiques ;
+    // - Clavier / Texte Unicode : jamais fusionnés.
+    private class QueuedItem(
+        val state: ConnectionInputState,
+        val submittedAtNanos: Long,
+        val isSafetyRelease: Boolean = false,
+    )
+
+    private val queueLock = Any()
+    private val queue = ArrayDeque<QueuedItem>()
+    private val queueSignal = Channel<Unit>(Channel.CONFLATED)
+    private val dueSignal = Channel<Unit>(Channel.CONFLATED)
+    private val sendJob = scope.launch(Dispatchers.IO) {
+        while (currentCoroutineContext().isActive) {
+            queueSignal.receive()
+            while (true) {
+                val next = synchronized(queueLock) {
+                    if (queue.isEmpty()) null else queue.removeFirst()
+                } ?: break
+                sendIfConnected(next)
             }
         }
+    }
+    private val dueFlushJob = scope.launch(Dispatchers.IO) {
+        while (currentCoroutineContext().isActive) {
+            val delayMs = synchronized(filterLock) { minPressFilter.nextDueDelayMillis() }
+            if (delayMs == null) {
+                dueSignal.receive()
+                continue
+            }
+            if (delayMs > 0L) {
+                withTimeoutOrNull(delayMs) { dueSignal.receive() }
+            }
+            val dueStates = synchronized(filterLock) { minPressFilter.flushDue() }
+            for (due in dueStates) {
+                latest = due
+                enqueue(due, submittedAtNanos = 0L, isSafetyRelease = false)
+            }
+        }
+    }
+
+    /** Annule proprement les coroutines internes (appelé quand le transport change). */
+    fun close() {
+        sendJob.cancel()
+        dueFlushJob.cancel()
+        queueSignal.close()
+        dueSignal.close()
+        synchronized(queueLock) { queue.clear() }
     }
 
     val isDemoMode: Boolean = transport is PlaceholderTransport
 
     fun submit(state: EmulationInputState) {
-        latest = state
+        val submittedAtNanos = System.nanoTime()
         txEvents++
         maybePublishTxCount()
-        enqueue(toConnection(state))
+        updateStats {
+            submittedStates++
+            if (state is EmulationInputState.Gamepad) {
+                val previous = lastGamepadButtons
+                gamepadButtonDowns += state.buttons.count { it !in previous }
+                gamepadButtonUps += previous.count { it !in state.buttons }
+                lastGamepadButtons = state.buttons
+            }
+        }
+        val wireState = toConnection(state)
+        val filtered = synchronized(filterLock) {
+            minPressFilter.filter(wireState).toEmit
+        }
+        if (filtered.isNotEmpty()) {
+            latest = filtered.last()
+        }
+        for (item in filtered) {
+            enqueue(item, submittedAtNanos = submittedAtNanos, isSafetyRelease = false)
+        }
+        if (synchronized(filterLock) { minPressFilter.nextDueDelayMillis() != null }) {
+            dueSignal.trySend(Unit)
+        }
+    }
+
+    /**
+     * Relâchement de sécurité (§3.4, §7.3) : contourne la durée minimale d'appui (arrière-plan,
+     * perte de focus, fermeture d'écran, changement de mode clavier) et part immédiatement.
+     */
+    fun submitSafetyRelease(state: EmulationInputState) {
+        val wireState = toConnection(state)
+        val immediate = synchronized(filterLock) {
+            minPressFilter.forceSafetyRelease(wireState)
+        }
+        latest = immediate
+        updateStats {
+            submittedStates++
+            if (state is EmulationInputState.Gamepad) {
+                val previous = lastGamepadButtons
+                gamepadButtonUps += previous.count { it !in state.buttons }
+                lastGamepadButtons = state.buttons
+            }
+        }
+        enqueue(immediate, submittedAtNanos = 0L, isSafetyRelease = true)
+        dueSignal.trySend(Unit)
     }
 
     /** Envoie une seule fois un caractère Unicode (non rejoué par la boucle 50 ms). */
     fun submitUnicode(text: String) {
         if (text.isEmpty()) return
+        val submittedAtNanos = System.nanoTime()
         txEvents++
         maybePublishTxCount()
-        enqueue(UnicodeTextState(text))
+        updateStats { submittedStates++ }
+        enqueue(UnicodeTextState(text), submittedAtNanos = submittedAtNanos, isSafetyRelease = false)
     }
 
+    /**
+     * Boucle historique de renvoi : la répétition périodique est désormais gérée côté transport
+     * à partir du dernier état effectivement envoyé (§4.5). Conservée pour compatibilité d'appel
+     * et pour rafraîchir périodiquement la notification de compteur UI.
+     */
     suspend fun resendLoop() {
         while (currentCoroutineContext().isActive) {
             delay(RESEND_INTERVAL_MS)
             maybePublishTxCount()
-            latest?.let { enqueue(toConnection(it)) }
+            // Si le transport est un Placeholder/test sans boucle périodique interne, on ne
+            // pollue pas la file : RrrSessionTransport gère la redondance UDP/RFCOMM.
         }
     }
 
-    private fun enqueue(item: ConnectionInputState) {
+    private fun enqueue(
+        item: ConnectionInputState,
+        submittedAtNanos: Long,
+        isSafetyRelease: Boolean,
+    ) {
         synchronized(queueLock) {
-            if (queue.isNotEmpty()) {
-                val tail = queue.last()
+            if (!isSafetyRelease && queue.isNotEmpty()) {
+                val tail = queue.last().state
                 val canConflateMouse = item is MouseState &&
                     tail is MouseState &&
                     tail.buttons == item.buttons &&
                     tail.wheelVertical == item.wheelVertical &&
                     tail.wheelHorizontal == item.wheelHorizontal
+                // §3.3 : manette fusionnée si boutons et D-pad identiques.
                 val canConflateGamepad = item is GamepadState &&
                     tail is GamepadState &&
                     tail.buttons == item.buttons &&
                     tail.dpad == item.dpad
                 if (canConflateMouse || canConflateGamepad) {
-                    queue[queue.lastIndex] = item
+                    queue[queue.lastIndex] = QueuedItem(item, submittedAtNanos, isSafetyRelease = false)
+                    updateStats { conflatedStates++ }
                     queueSignal.trySend(Unit)
                     return
                 }
             }
-            queue.addLast(item)
+            queue.addLast(QueuedItem(item, submittedAtNanos, isSafetyRelease))
         }
         queueSignal.trySend(Unit)
     }
@@ -113,17 +232,38 @@ class ControlSender(
     private fun maybePublishTxCount() {
         val current = txEvents
         if (current == _txCount.value) return
-        val nowMs = System.nanoTime() / 1_000_000L
+        val nowMs = nowMillis()
         if (nowMs - lastTxNotificationMs >= NOTIFY_INTERVAL_MS) {
             lastTxNotificationMs = nowMs
             _txCount.value = current
         }
     }
 
-    private suspend fun sendIfConnected(input: ConnectionInputState) {
+    private fun updateStats(change: () -> Unit) {
+        synchronized(statsLock) {
+            change()
+            val lat = touchToSendLatency.snapshot()
+            _diagnostics.value = ControlSenderDiagnostics(
+                submittedStates = submittedStates,
+                sentStates = sentStates,
+                conflatedStates = conflatedStates,
+                gamepadButtonDowns = gamepadButtonDowns,
+                gamepadButtonUps = gamepadButtonUps,
+                touchToSendP50Ms = lat.p50Ms,
+                touchToSendP95Ms = lat.p95Ms,
+            )
+        }
+    }
+
+    private suspend fun sendIfConnected(queued: QueuedItem) {
         if (transport.state.value != ConnectionState.Connected) return
         try {
-            transport.send(input)
+            transport.send(queued.state)
+            if (queued.submittedAtNanos > 0L) {
+                val elapsedMs = (System.nanoTime() - queued.submittedAtNanos) / 1_000_000.0
+                touchToSendLatency.record(elapsedMs)
+            }
+            updateStats { sentStates++ }
         } catch (exception: IllegalStateException) {
             if (transport.state.value == ConnectionState.Connected) throw exception
         }

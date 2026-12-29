@@ -45,6 +45,7 @@ import com.rrr.app.connection.Transport
 import com.rrr.app.connection.bluetooth.AndroidBluetoothDiscovery
 import com.rrr.app.connection.protocol.RrrSessionTransport
 import com.rrr.app.ui.components.NeonBackground
+import com.rrr.app.ui.control.XboxFallbackStore
 import com.rrr.app.ui.screens.ConnectingScreen
 import com.rrr.app.ui.screens.DeviceSelectScreen
 import com.rrr.app.ui.screens.ModeSelectScreen
@@ -67,6 +68,7 @@ fun RrrApp(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val savedTargetStore = remember(context) { AndroidSavedTargetStore(context) }
+    val xboxFallbackStore = remember(context) { XboxFallbackStore(context) }
     // Découverte dédiée Bluetooth (appareils appariés) : distincte de la découverte UDP/IPv4.
     val activeBluetoothDiscovery =
         bluetoothDiscovery ?: remember(context) { AndroidBluetoothDiscovery(context) }
@@ -78,6 +80,7 @@ fun RrrApp(
     var pendingConnect by remember { mutableStateOf<Triple<Device, Mode, Target>?>(null) }
     var selectedGamepadDevice by remember { mutableStateOf(Device.XBOX) }
     var arcadeProfile by remember { mutableStateOf(ArcadeProfile.XBOX) }
+    var playstationPcMode by remember { mutableStateOf(PlayStationPcMode.PLAYSTATION) }
     var switchingControlDevice by remember { mutableStateOf(false) }
     val noLatency = remember { MutableStateFlow<Double?>(null) }
     val latencyMs by ((activeSessionTransport as? RrrSessionTransport)?.latencyMs ?: noLatency)
@@ -90,11 +93,31 @@ fun RrrApp(
     }
 
     fun startSession(device: Device, mode: Mode, target: Target) {
+        var effectiveArcadeProfile = arcadeProfile
+        var effectivePsPcMode = playstationPcMode
+        if (device == Device.PS4 || device == Device.PS5) {
+            // Garde l'habillage visuel PS4 / PS5 et applique le mode PC mémorisé pour ce PC.
+            effectivePsPcMode = xboxFallbackStore.pcModeFor(target)
+            playstationPcMode = effectivePsPcMode
+        } else if (device == Device.ARCADE && arcadeProfile == ArcadeProfile.PS4 &&
+            xboxFallbackStore.prefersXboxFallback(target)
+        ) {
+            effectiveArcadeProfile = ArcadeProfile.XBOX
+            arcadeProfile = ArcadeProfile.XBOX
+        }
         if (device in setOf(Device.XBOX, Device.ARCADE, Device.PS4, Device.PS5)) {
             selectedGamepadDevice = device
         }
         val previous = activeSessionTransport
-        val next = TransportProvider.create(context, device, mode, target, transport, arcadeProfile)
+        val next = TransportProvider.create(
+            context = context,
+            device = device,
+            mode = mode,
+            target = target,
+            fallbackTransport = transport,
+            arcadeProfile = effectiveArcadeProfile,
+            playstationPcMode = effectivePsPcMode,
+        )
         activeSessionTransport = next
         if (previous !== next) {
             closeOwnedTransportIfNeeded(previous)
@@ -117,6 +140,76 @@ fun RrrApp(
                 startSession(device, mode, target)
             } finally {
                 switchingControlDevice = false
+            }
+        }
+    }
+
+    /** §10.3 : reconnexion manuelle sans quitter l'écran de contrôle. */
+    fun reconnectInPlace(target: Target) {
+        scope.launch {
+            runCatching { activeSessionTransport.connect(target) }
+        }
+    }
+
+    /**
+     * Bascule immédiatement « Mode PC : PlayStation » ↔ « Mode PC : Xbox » sur les écrans
+     * PS4 et PS5 : ferme et libère l'ancien périphérique VIIPER (CLOSE 0x00), mémorise le
+     * mode par PC, puis rouvre la session sur place sans repasser par la découverte ni
+     * redemander le code à 6 chiffres.
+     */
+    fun switchPlayStationPcMode(visualDevice: Device, mode: Mode, target: Target): Boolean {
+        if (switchingControlDevice) return false
+        switchingControlDevice = true
+        val nextMode = playstationPcMode.toggled()
+        xboxFallbackStore.setPcMode(target, nextMode)
+        playstationPcMode = nextMode
+        scope.launch {
+            try {
+                val previous = activeSessionTransport
+                try {
+                    previous.disconnect()
+                } catch (exception: kotlinx.coroutines.CancellationException) {
+                    throw exception
+                } catch (exception: Exception) {
+                    println("RRR PC mode switch disconnect failed: ${exception.message}")
+                }
+                val nextTransport = TransportProvider.create(
+                    context = context,
+                    device = visualDevice,
+                    mode = mode,
+                    target = target,
+                    fallbackTransport = transport,
+                    arcadeProfile = arcadeProfile,
+                    playstationPcMode = nextMode,
+                )
+                activeSessionTransport = nextTransport
+                if (previous !== nextTransport) {
+                    closeOwnedTransportIfNeeded(previous)
+                }
+                runCatching { nextTransport.connect(target) }
+            } finally {
+                switchingControlDevice = false
+            }
+        }
+        return true
+    }
+
+    /** §6.7 : mémorise le repli Xbox pour ce PC et rouvre aussitôt en profil Xbox. */
+    fun applyXboxFallback(device: Device, mode: Mode, target: Target) {
+        when (device) {
+            Device.ARCADE -> {
+                xboxFallbackStore.setXboxFallback(target, true)
+                arcadeProfile = ArcadeProfile.XBOX
+                switchControlDevice(Device.ARCADE, mode, target)
+            }
+            Device.PS4, Device.PS5 -> {
+                xboxFallbackStore.setPcMode(target, PlayStationPcMode.XBOX)
+                playstationPcMode = PlayStationPcMode.XBOX
+                switchControlDevice(device, mode, target)
+            }
+            else -> {
+                selectedGamepadDevice = Device.XBOX
+                switchControlDevice(Device.XBOX, mode, target)
             }
         }
     }
@@ -240,58 +333,96 @@ fun RrrApp(
                     },
                 )
 
-                is Route.Connecting -> ConnectingScreen(
-                    device = current.device,
-                    mode = current.mode,
-                    target = current.target,
-                    transport = activeSessionTransport,
-                    onBack = {
-                        scope.launch { activeSessionTransport.disconnect() }
-                        closeOwnedTransportIfNeeded(activeSessionTransport)
-                        activeSessionTransport = transport
-                        route = Route.TargetSelect(current.device, current.mode)
-                    },
-                    onSubmitPairingCode =
-                        (activeSessionTransport as? PairingCodeReceiver)?.let { receiver ->
-                            receiver::submitPairingCode
-                        },
-                    onConnected = {
-                        scope.launch {
-                            try {
-                                savedTargetStore.save(current.target)
-                            } catch (exception: kotlinx.coroutines.CancellationException) {
-                                throw exception
-                            } catch (exception: Exception) {
-                                savedTargetError = exception.message ?: "Impossible d'enregistrer ce PC."
-                            }
-                            route = Route.Control(current.device, current.mode, current.target)
-                        }
-                    },
-                )
-
-                is Route.Control -> ControlScreen(
-                    initialDevice = current.device,
-                    gamepadDevice = selectedGamepadDevice,
-                    mode = current.mode,
-                    target = current.target,
-                    transport = activeSessionTransport,
-                    latencyMs = latencyMs,
-                    onSwitchDevice = { device ->
-                        switchControlDevice(device, current.mode, current.target)
-                    },
-                    arcadeProfile = arcadeProfile,
-                    onArcadeProfileChange = { profile ->
-                        switchArcadeProfile(profile, current.mode, current.target)
-                    },
-                    onDisconnect = {
-                        scope.launch {
-                            activeSessionTransport.disconnect()
+                is Route.Connecting -> {
+                    val isPsNative = (current.device == Device.PS4 || current.device == Device.PS5) &&
+                        playstationPcMode == PlayStationPcMode.PLAYSTATION
+                    val canOfferXbox = isPsNative ||
+                        (current.device == Device.ARCADE && arcadeProfile == ArcadeProfile.PS4)
+                    val pcModeLabel = if (current.device == Device.PS4 || current.device == Device.PS5) {
+                        playstationPcMode.pillLabel
+                    } else {
+                        null
+                    }
+                    ConnectingScreen(
+                        device = current.device,
+                        mode = current.mode,
+                        target = current.target,
+                        transport = activeSessionTransport,
+                        onBack = {
+                            scope.launch { activeSessionTransport.disconnect() }
                             closeOwnedTransportIfNeeded(activeSessionTransport)
                             activeSessionTransport = transport
-                            route = Route.DeviceSelect
-                        }
-                    },
-                )
+                            route = Route.TargetSelect(current.device, current.mode)
+                        },
+                        onSubmitPairingCode =
+                            (activeSessionTransport as? PairingCodeReceiver)?.let { receiver ->
+                                receiver::submitPairingCode
+                            },
+                        onUseXboxFallback = if (canOfferXbox) {
+                            { applyXboxFallback(current.device, current.mode, current.target) }
+                        } else {
+                            null
+                        },
+                        pcModeLabel = pcModeLabel,
+                        onConnected = {
+                            scope.launch {
+                                try {
+                                    savedTargetStore.save(current.target)
+                                } catch (exception: kotlinx.coroutines.CancellationException) {
+                                    throw exception
+                                } catch (exception: Exception) {
+                                    savedTargetError = exception.message ?: "Impossible d'enregistrer ce PC."
+                                }
+                                route = Route.Control(current.device, current.mode, current.target)
+                            }
+                        },
+                    )
+                }
+
+                is Route.Control -> {
+                    val isPsNative = (selectedGamepadDevice == Device.PS4 || selectedGamepadDevice == Device.PS5) &&
+                        playstationPcMode == PlayStationPcMode.PLAYSTATION
+                    val canOfferXbox = isPsNative ||
+                        (selectedGamepadDevice == Device.ARCADE && arcadeProfile == ArcadeProfile.PS4)
+                    ControlScreen(
+                        initialDevice = current.device,
+                        gamepadDevice = selectedGamepadDevice,
+                        mode = current.mode,
+                        target = current.target,
+                        transport = activeSessionTransport,
+                        latencyMs = latencyMs,
+                        onSwitchDevice = { device ->
+                            switchControlDevice(device, current.mode, current.target)
+                        },
+                        onReconnect = { reconnectInPlace(current.target) },
+                        onUseXboxFallback = if (canOfferXbox) {
+                            { applyXboxFallback(selectedGamepadDevice, current.mode, current.target) }
+                        } else {
+                            null
+                        },
+                        arcadeProfile = arcadeProfile,
+                        onArcadeProfileChange = { profile ->
+                            switchArcadeProfile(profile, current.mode, current.target)
+                        },
+                        playstationPcMode = playstationPcMode,
+                        switchingPcMode = switchingControlDevice,
+                        onPlaystationPcModeToggle = {
+                            if (selectedGamepadDevice == Device.PS4 || selectedGamepadDevice == Device.PS5) {
+                                switchPlayStationPcMode(selectedGamepadDevice, current.mode, current.target)
+                            } else {
+                                false
+                            }
+                        },
+                        onDisconnect = {
+                            scope.launch {
+                                activeSessionTransport.disconnect()
+                                closeOwnedTransportIfNeeded(activeSessionTransport)
+                                activeSessionTransport = transport
+                                route = Route.DeviceSelect
+                            }
+                        },
+                    )
+                }
             }
         }
 

@@ -140,10 +140,13 @@ public sealed class RrrSessionCipher : IDisposable
 
         if (_lastInboundSequence is ulong previous && decoded.Sequence <= previous)
         {
+            LastAcceptedGap = 0;
             packet = decoded;
             plaintext = null;
             return false;
         }
+
+        ulong gap = _lastInboundSequence is ulong last ? decoded.Sequence - last - 1 : 0;
 
         int ciphertextLength = decoded.Payload.Length - TagLength;
         byte[] ciphertext = decoded.Payload.AsSpan(0, ciphertextLength).ToArray();
@@ -169,10 +172,14 @@ public sealed class RrrSessionCipher : IDisposable
         }
 
         _lastInboundSequence = decoded.Sequence;
+        LastAcceptedGap = gap;
         packet = decoded;
         plaintext = cleartext;
         return true;
     }
+
+    /// <summary>Nombre de numéros de séquence sautés par la dernière trame acceptée (0 si aucune perte).</summary>
+    public ulong LastAcceptedGap { get; private set; }
 
     public void Dispose()
     {

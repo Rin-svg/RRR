@@ -95,6 +95,7 @@ fun MouseControl(
     mode: Mode = Mode.WIFI,
     latencyMs: Double? = null,
     connected: Boolean = true,
+    reconnecting: Boolean = false,
     onSelectTab: (ControlTab) -> Unit = {},
     onDisconnect: () -> Unit = {},
     onToggleOrientation: (currentlyPortrait: Boolean) -> Unit = {},
@@ -432,10 +433,11 @@ fun MouseControl(
                             Text(
                                 when {
                                     sender.isDemoMode -> "APERÇU · PC NON CONNECTÉ"
+                                    reconnecting -> "Reconnexion…"
                                     connected -> "CONNECTED"
                                     else -> "CONNECTING"
                                 },
-                                color = if (sender.isDemoMode) Color(0xFFF5B84B) else MsGreen,
+                                color = if (sender.isDemoMode || reconnecting) Color(0xFFF5B84B) else MsGreen,
                                 fontSize = if (compact) 8.sp else 9.sp,
                                 fontWeight = FontWeight.SemiBold,
                             )

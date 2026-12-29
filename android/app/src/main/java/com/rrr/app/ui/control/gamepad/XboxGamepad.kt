@@ -48,10 +48,10 @@ fun buildXboxHitZones(viewport: GamepadViewport): List<HitZone> {
         HitZone.RectButton(GamepadButton.RB, rbRect, priority = 16),
         HitZone.Trigger(isLeft = false, rect = rtRect, priority = 16),
 
-        // Asymmetric sticks & D-pad — zone tactile 144 dp (base visuelle 113 dp)
-        HitZone.Stick(isLeft = true, center = leftStickCenter, radius = 100f, priority = 17),
+        // Asymmetric sticks & D-pad — zone tactile ~112 dp sans mordant sur X / croix
+        HitZone.Stick(isLeft = true, center = leftStickCenter, radius = 78f, priority = 17),
         HitZone.Dpad(dpadCenter, outerRadius = 86f, deadRadius = 18f, priority = 15),
-        HitZone.Stick(isLeft = false, center = rightStickCenter, radius = 100f, priority = 17),
+        HitZone.Stick(isLeft = false, center = rightStickCenter, radius = 78f, priority = 17),
 
         // Dedicated LS / RS stick-click buttons
         HitZone.RectButton(GamepadButton.LS, Rect(130f - lw * 0.85f - 36f, 368f, 130f - lw * 0.85f + 36f, 406f), priority = 18),
@@ -401,6 +401,7 @@ private fun DrawScope.drawXboxTopStatusPill(
 
     val statusWord = when {
         state.isDemoMode -> "APERÇU"
+        state.reconnecting -> "Reconnexion…"
         state.connected -> "CONNECTED"
         else -> "CONNECTING"
     }
