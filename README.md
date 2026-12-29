@@ -620,7 +620,7 @@ flowchart LR
 
 ## 📦 Installation
 
-Cette section installe RRR à partir de la version officielle **[RRR v1.2.3](https://github.com/Rin-svg/RRR/releases/tag/APP-RRR-v1.2.3)**.
+Cette section installe RRR à partir de la version officielle **[RRR v1.2.4](https://github.com/Rin-svg/RRR/releases/tag/APP-RRR-v1.2.4)**.
 
 > **Assets de la version officielle RRR v1.2.3 (27/12/2026)** : l'APK reprend RRR v1.2.2 (correctif audio du jeu PC → téléphone : hauteur fixe, saut ou répétition d'une trame avec fondu) et ajoute le **fondu entrant après un paquet perdu ou un trou** (plus de saut sec) ; le compagnon Windows affiche des **compteurs plus parlants** (durée écoulée, niveau min/max du tampon, marqueur « démarrage »).
 >
@@ -656,7 +656,7 @@ Cette section installe RRR à partir de la version officielle **[RRR v1.2.3](htt
 
 **Prérequis :** Android 9 ou plus et le compagnon lancé sur le PC.
 
-1. Télécharge [`APP-RRR-v1.2.3.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.3/APP-RRR-v1.2.3.apk) dans la release. Le build Gradle produit ce fichier sous le nom `RRR.apk`.
+1. Télécharge [`APP-RRR-v1.2.4.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.4/APP-RRR-v1.2.4.apk) dans la release. Le build Gradle `./gradlew :app:assembleRelease` produit ce fichier sous le nom `RRR.apk`.
 2. Sur le téléphone, autorise l'installation d'applications inconnues pour le navigateur ou le gestionnaire de fichiers, puis ouvre l'APK et installe-le.
 3. Ouvre RRR, choisis le périphérique (Clavier, Souris, Manette Xbox, Manette arcade, PS4 ou PS5), puis le mode :
    - **Wi‑Fi (UDP)** : le téléphone et le PC sur le même réseau (par exemple le point d'accès Wi‑Fi du téléphone).
@@ -664,6 +664,18 @@ Cette section installe RRR à partir de la version officielle **[RRR v1.2.3](htt
    - **Bluetooth** : associe le PC et le téléphone, puis choisis le PC (RFCOMM).
 4. Choisis le PC dans **Scanner le réseau**, **Enregistrés** ou **Connecter à l'adresse** (saisie de l'adresse IP).
 5. Au premier appairage, saisis le code à 6 chiffres affiché par le compagnon (valable 60 s).
+
+### 🔏 Signature de l'APK
+
+L'APK publié est signé avec une **clé de signature stable**, gardée hors du dépôt Git. Sans elle, chaque build produit une clé différente et Android refuse l'installation par-dessus une version existante (« Application non installée »).
+
+- Le keystore se trouve dans `android/keystore/rrr-release.jks` (ignoré par Git, à sauvegarder).
+- La configuration se trouve dans `android/keystore.properties` (ignoré par Git, modèle : `android/keystore.properties.example`).
+- Sans fichier de propriétés, la configuration lit les variables `RRR_KEYSTORE_FILE`, `RRR_KEYSTORE_PASSWORD`, `RRR_KEY_ALIAS` et `RRR_KEY_PASSWORD`.
+- Construire l'APK signé : `./gradlew :app:assembleRelease` (sortie `android/app/build/outputs/apk/release/RRR.apk`).
+- Vérifier la signature : `apksigner verify --print-certs RRR.apk`.
+- Le numéro de version est `1.2.4` (`versionCode` 2). Publier l'APK signé comme nouvel asset de release, puis pointer le site vitrine sur ce nouvel asset (`suivi.js`).
+- Une version déjà installée avec une autre clé (anciens APK de debug) doit être désinstallée une seule fois ; les appairages enregistrés sont alors perdus.
 
 ### ✅ Vérification rapide
 
