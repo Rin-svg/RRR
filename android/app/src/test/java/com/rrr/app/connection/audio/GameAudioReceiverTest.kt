@@ -41,7 +41,7 @@ class GameAudioReceiverTest {
         assertEquals(960 * 4, GameAudioReceiver.JITTER_LOW_WATER_BYTES) // 40 ms
         assertEquals(960 * 8, GameAudioReceiver.JITTER_HIGH_WATER_BYTES) // 80 ms
         assertEquals(25, GameAudioReceiver.MIN_CORRECTION_INTERVAL_FRAMES)
-        assertEquals(4, GameAudioReceiver.TRACK_MIN_FRAMES)
+        assertEquals(8, GameAudioReceiver.TRACK_MIN_FRAMES)
         assertEquals(256 * 1024, GameAudioReceiver.SOCKET_RECEIVE_BUFFER_BYTES)
         assertEquals(5_000L, GameAudioReceiver.STARTUP_PHASE_MS)
     }
@@ -135,6 +135,7 @@ class GameAudioReceiverTest {
             capacityBytes = frame * 64,
             targetBytes = frame * 6,
             maxBytes = frame * 16,
+            startupPhaseMs = 0,
         )
         // 9 trames = 90 ms > 80 ms : la première (1000) est sautée.
         for (i in 0 until 9) {
@@ -283,6 +284,7 @@ class GameAudioReceiverTest {
             capacityBytes = GameAudioReceiver.JITTER_CAPACITY_BYTES,
             targetBytes = GameAudioReceiver.JITTER_TARGET_BYTES,
             maxBytes = GameAudioReceiver.JITTER_MAX_BYTES,
+            startupPhaseMs = 0,
         )
         val rng = java.util.Random(seed)
         val periodMs = GameAudioReceiver.FRAME_DURATION_MS.toDouble() / (1.0 + drift)
@@ -471,7 +473,7 @@ class GameAudioReceiverTest {
     @Test
     fun longBurstLossCausesUnderrunButFadesKeepSignalContinuous() {
         // Trou de 12 paquets consécutifs (120 ms) : au-delà du comblement (2 trames).
-        val r = simulate60s(drift = 0.0, jitterMs = 10.0, dropSeqs = (3000..3011).toSet())
+        val r = simulate60s(drift = 0.0, jitterMs = 10.0, dropSeqs = (3000..3011).toSet(), trackCapacityFrames = 4)
         assertContinuous("trou de 120 ms", r, maxSilentRunLimit = 3000)
         assertEquals(12L, r.lostOrOutOfOrder)
         assertTrue("trou de 120 ms : underruns=${r.underruns}", r.underruns >= 1)
@@ -483,7 +485,7 @@ class GameAudioReceiverTest {
         // 4 trames AudioTrack = 100 ms de marge (insuffisant) ; 8 trames = 140 ms (suffisant).
         val small = simulate60s(
             drift = 0.0, jitterMs = 0.0, spikeMs = 110.0, spikeAtSeq = 3000,
-            trackCapacityFrames = GameAudioReceiver.TRACK_MIN_FRAMES,
+            trackCapacityFrames = 4,
         )
         assertContinuous("AudioTrack 4 trames + pic 110 ms", small, maxSilentRunLimit = 3000)
         assertTrue("AudioTrack 4 trames : underruns=${small.underruns}", small.underruns >= 1)

@@ -345,6 +345,7 @@ class GameAudioReceiver(
         private val highWaterBytes: Int = JITTER_HIGH_WATER_BYTES,
         private val lowWaterBytes: Int = JITTER_LOW_WATER_BYTES,
         private val correctionIntervalFrames: Int = MIN_CORRECTION_INTERVAL_FRAMES,
+        private val startupPhaseMs: Long = STARTUP_PHASE_MS,
     ) {
         private val data = ByteArray(capacityBytes)
         private val fadeScratch = ByteArray(frameBytes)
@@ -417,8 +418,10 @@ class GameAudioReceiver(
 
         /** Vrai pendant les premières secondes du flux : la rafale de démarrage s'y produit. */
         fun isStartupPhase(): Boolean {
+            if (startupPhaseMs <= 0) return false
             val first = firstPacketAtMs
-            return first < 0 || System.nanoTime() / 1_000_000L - first <= STARTUP_PHASE_MS
+            if (first < 0) return true
+            return System.nanoTime() / 1_000_000L - first <= startupPhaseMs
         }
 
         private fun updateLevelStatsLocked() {
@@ -520,9 +523,12 @@ class GameAudioReceiver(
             // Saut de trames : gros rattrapage jusqu'à la cible, sinon une trame au-dessus
             // du seuil haut (une seule correction par [correctionIntervalFrames] trames).
             val burstDrop = available > maxBytes
+            // Pendant le démarrage (5 s), on évite les rattrapages par trame : le tampon
+            // se stabilise naturellement, ce qui évite la rafale de corrections initiale.
+            val startup = isStartupPhase()
             val dropBytes = when {
                 burstDrop -> ((available - targetBytes) and 1.inv()).coerceAtLeast(0)
-                available > highWaterBytes && canCorrect -> frameBytes
+                available > highWaterBytes && canCorrect && !startup -> frameBytes
                 else -> 0
             }
             if (dropBytes in 1..available) {
@@ -634,7 +640,7 @@ class GameAudioReceiver(
         const val JITTER_LOW_WATER_BYTES = FRAME_BYTES * 4 // 40 ms : sous ce niveau, répète une trame
         const val JITTER_HIGH_WATER_BYTES = FRAME_BYTES * 8 // 80 ms : au-dessus, saute une trame
         const val MIN_CORRECTION_INTERVAL_FRAMES = 25 // au plus une correction par 250 ms
-        const val TRACK_MIN_FRAMES = 4 // tampon AudioTrack >= 4 trames de 10 ms
+        const val TRACK_MIN_FRAMES = 8 // tampon AudioTrack >= 8 trames de 10 ms (absorbe les pics de gigue)
         const val SOCKET_RECEIVE_BUFFER_BYTES = 256 * 1024
         const val FADE_SAMPLES = SAMPLE_RATE_HZ * 5 / 2000 // 120 échantillons = 2,5 ms
         const val MAX_GAP_FILL_FRAMES = 2

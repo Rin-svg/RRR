@@ -100,6 +100,16 @@ internal sealed class GameAudioLoopbackSender : IDisposable
         }
 
         _udp.Client.SendBufferSize = SocketSendBufferBytes;
+
+        // Résolution du timer Windows à 1 ms : sans cela, WaitOne du FramePacer
+        // est quantifié à ~15 ms et l'envoi devient irrégulier (saccades).
+        try
+        {
+            TimeBeginPeriod(1);
+        }
+        catch
+        {
+        }
     }
 
     public int LocalPort => ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
@@ -472,8 +482,8 @@ internal sealed class GameAudioLoopbackSender : IDisposable
                 return;
             }
 
-            // Tampon loopback court : 40 ms (4 × 10 ms).
-            long bufferDuration = 400_000; // 40 ms en unités de 100 ns
+            // Tampon loopback : 100 ms pour absorber la gigue de planification WASAPI.
+            long bufferDuration = 1_000_000; // 100 ms en unités de 100 ns
             hr = audioClient.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
                 AUDCLNT_STREAMFLAGS_LOOPBACK,
@@ -658,7 +668,7 @@ internal sealed class GameAudioLoopbackSender : IDisposable
     /// </summary>
     internal sealed class FramePacer
     {
-        private const int MaxCatchUpFrames = 2;
+        private const int MaxCatchUpFrames = 5;
         private readonly long _frameTicks;
         private long _nextDeadlineTicks;
         private bool _started;
@@ -920,6 +930,13 @@ internal sealed class GameAudioLoopbackSender : IDisposable
         }
 
         _disposed = true;
+        try
+        {
+            TimeEndPeriod(1);
+        }
+        catch
+        {
+        }
         _udp.Dispose();
     }
 
@@ -1042,4 +1059,10 @@ internal sealed class GameAudioLoopbackSender : IDisposable
 
     [DllImport("ole32.dll")]
     private static extern int PropVariantClear(ref PROPVARIANT pvar);
+
+    [DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
+    private static extern uint TimeBeginPeriod(uint uPeriod);
+
+    [DllImport("winmm.dll", EntryPoint = "timeEndPeriod")]
+    private static extern uint TimeEndPeriod(uint uPeriod);
 }
