@@ -52,7 +52,8 @@ internal sealed record GamepadDiagnostics(
 internal sealed class UdpCompanionServer : IAsyncDisposable
 {
     private const int DefaultPort = 45800;
-    private const int MaximumSessions = 16;
+    // Au plus cinq appareils connectés en même temps ; chaque appareil a sa propre session.
+    private const int MaximumSessions = 5;
     private const int AuthenticationFailureLimit = 3;
     // Limite documentée (docs/protocole.md) : 250 ms sans message valide au maximum.
     // Avec un sondage à 10 ms, 240 ms garantit un relâchement sous <= 250 ms.
@@ -728,22 +729,27 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
             return;
         }
 
-        if (_sessions.Count >= MaximumSessions)
-        {
-            Session? evictCandidate = _sessions.Values
-                .Where(session => session.Cipher is null)
-                .OrderBy(session => session.CreatedAt)
-                .FirstOrDefault();
-            if (evictCandidate is null)
-            {
-                Report("Limite de sessions actives atteinte : HELLO ignoré.");
-                return;
-            }
+        byte[] pairingId = packet.Payload.AsSpan(2, 16).ToArray();
 
-            RemoveSession(evictCandidate);
+        // Un même appareil ne garde qu'une session : un nouvel HELLO de cet appareil
+        // (reconnexion, changement de transport) remplace son ancienne session sans
+        // prendre une place de plus parmi les cinq.
+        foreach (Session previous in _sessions.Values
+            .Where(session => session.PairingId.AsSpan().SequenceEqual(pairingId))
+            .ToArray())
+        {
+            RemoveSession(previous);
         }
 
-        byte[] pairingId = packet.Payload.AsSpan(2, 16).ToArray();
+        if (_sessions.Count >= MaximumSessions)
+        {
+            Report($"Limite de {MaximumSessions} appareils connectés atteinte : nouvel appareil refusé.");
+            await SendAsync(
+                RrrFrame.Create(RrrMessageType.Error, 0, 0, [0x00, 0x04]),
+                peer,
+                cancellationToken);
+            return;
+        }
         byte[]? storedSecret = null;
         try
         {
@@ -856,12 +862,6 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
 
         if (session.Cipher is not null)
         {
-            return;
-        }
-
-        if (session.PairingCode is not null && !_pairingCodes.IsActive(session.PairingCode))
-        {
-            await RejectHandshakeAsync(session, cancellationToken);
             return;
         }
 
@@ -1064,8 +1064,8 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
             return null;
         }
 
-        // §10.1 : avant le test « occupé », retirer les sessions du même PairingId en
-        // conservant temporairement la manette virtuelle pour éviter un débranchement en jeu.
+        // §10.1 : retirer une éventuelle session du même PairingId en conservant sa
+        // manette virtuelle si le profil demandé est le même (reconnexion en jeu).
         foreach (Session samePhone in _sessions.Values.Where(other =>
             other != session &&
             other.PairingId.Length == session.PairingId.Length &&
@@ -1075,24 +1075,9 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
             RemoveSession(samePhone, preserveGamepad: sameProfile);
         }
 
-        // Retirer aussi les sessions devenues inactives après relâchement du veilleur
-        // (tant qu'une autre session est active, elle reste protégée et renvoie 0x0008).
-        foreach (Session stale in _sessions.Values.Where(other =>
-            other != session && other.HasActiveInput && !other.ApplicationActive).ToArray())
-        {
-            RemoveSession(stale, preserveGamepad: false);
-        }
-
-        // Un autre téléphone actif reçoit 0x0008 (PC déjà utilisé).
-        if (_sessions.Values.Any(other => other != session && other.HasActiveInput))
-        {
-            await SendErrorAsync(session, 0x0008, cancellationToken);
-            return null;
-        }
-
-        // §10.3 : si un autre téléphone ou un autre profil ouvre le PC, détruire toute manette parquée.
+        // Plusieurs téléphones peuvent être connectés et ouverts en même temps : aucun
+        // autre appareil n'est refusé ni déconnecté à l'ouverture de celui-ci.
         string pairingKey = Convert.ToHexString(session.PairingId);
-        DisposeMismatchedParkedGamepads(pairingKey, requested);
 
         session.Injector?.ReleaseAll();
         session.Injector = null;
@@ -1476,18 +1461,6 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         foreach (KeyValuePair<(string, RrrDeviceType), ParkedGamepad> entry in _parkedGamepads.ToArray())
         {
             if (now >= entry.Value.ExpiresAtTimestamp && _parkedGamepads.Remove(entry.Key))
-            {
-                entry.Value.Injector.Dispose();
-            }
-        }
-    }
-
-    private void DisposeMismatchedParkedGamepads(string pairingKey, RrrDeviceType requested)
-    {
-        foreach (KeyValuePair<(string PairingKey, RrrDeviceType DeviceType), ParkedGamepad> entry in _parkedGamepads.ToArray())
-        {
-            if ((entry.Key.PairingKey != pairingKey || entry.Key.DeviceType != requested) &&
-                _parkedGamepads.Remove(entry.Key))
             {
                 entry.Value.Injector.Dispose();
             }
