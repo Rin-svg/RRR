@@ -30,8 +30,8 @@ android {
         applicationId = "com.rrr.app"
         minSdk = 28
         targetSdk = 37
-        versionCode = 5
-        versionName = "1.2.7"
+        versionCode = 6
+        versionName = "1.2.8"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

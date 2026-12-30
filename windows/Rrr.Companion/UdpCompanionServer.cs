@@ -64,7 +64,8 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
     internal static readonly TimeSpan BluetoothIdleWatchdogTimeout = TimeSpan.FromSeconds(5);
     // §10.3 : manette virtuelle conservée au neutre 30 s pendant une reconnexion.
     internal static readonly TimeSpan GamepadParkDuration = TimeSpan.FromSeconds(30);
-    private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(60);
+    // Session non authentifiée : 15 s suffisent pour finir J-PAKE, et limitent le blocage par des HELLO sans suite.
+    private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan OpenHandshakeTimeout = TimeSpan.FromSeconds(10);
     private const long TransportModeCacheTtlMillis = 2000;
     private readonly record struct TransportModeEntry(string Mode, long ExpiresAtMillis);
@@ -293,6 +294,12 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
 
     /// <summary>Notifié quand une session authentifiée se ferme ou expire.</summary>
     public event Action<uint>? AudioSessionCleared;
+
+    /// <summary>Notifié quand une session authentifiée est prête pour le micro signé (clé dédiée + IP).</summary>
+    public event Action<uint, byte[], IPAddress?>? MicSessionActivated;
+
+    /// <summary>Notifié quand la session micro authentifiée se ferme ou expire.</summary>
+    public event Action<uint>? MicSessionCleared;
 
     public async Task RunAsync(CancellationToken cancellationToken)
     {
@@ -743,12 +750,26 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
 
         if (_sessions.Count >= MaximumSessions)
         {
-            Report($"Limite de {MaximumSessions} appareils connectés atteinte : nouvel appareil refusé.");
-            await SendAsync(
-                RrrFrame.Create(RrrMessageType.Error, 0, 0, [0x00, 0x04]),
-                peer,
-                cancellationToken);
-            return;
+            // Une session non authentifiée (HELLO sans suite) ne doit jamais bloquer un vrai appareil :
+            // on libère la plus ancienne place non chiffrée avant de refuser.
+            Session? stale = _sessions.Values
+                .Where(session => session.Cipher is null)
+                .OrderBy(session => session.CreatedAt)
+                .FirstOrDefault();
+            if (stale is not null)
+            {
+                Report($"Limite de {MaximumSessions} appareils connectés atteinte : session non authentifiée libérée.");
+                RemoveSession(stale, preserveGamepad: false);
+            }
+            else
+            {
+                Report($"Limite de {MaximumSessions} appareils connectés atteinte : nouvel appareil refusé.");
+                await SendAsync(
+                    RrrFrame.Create(RrrMessageType.Error, 0, 0, [0x00, 0x04]),
+                    peer,
+                    cancellationToken);
+                return;
+            }
         }
         byte[]? storedSecret = null;
         try
@@ -1141,6 +1162,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         {
             IPAddress? peerAddress = (session.Peer.Identity as IPEndPoint)?.Address;
             AudioSessionActivated?.Invoke(session.SessionId, session.Cipher.CopyAudioKey(), peerAddress);
+            MicSessionActivated?.Invoke(session.SessionId, session.Cipher.CopyMicKey(), peerAddress);
         }
         return readyFrame;
     }
@@ -1403,6 +1425,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         if (_sessions.Remove(session.SessionId))
         {
             AudioSessionCleared?.Invoke(session.SessionId);
+            MicSessionCleared?.Invoke(session.SessionId);
             if (session.GamepadInjector is not null &&
                 ReferenceEquals(session.GamepadInjector, Volatile.Read(ref _activeViiperInjector)))
             {

@@ -10,18 +10,24 @@ import javax.crypto.spec.SecretKeySpec
 class AudioSessionCredentials(
     val sessionId: Long,
     audioKey: ByteArray,
+    micKey: ByteArray = audioKey,
 ) : AutoCloseable {
     private val key: ByteArray = audioKey.copyOf()
+    private val mic: ByteArray = micKey.copyOf()
 
     init {
         require(sessionId in 1..0xffff_ffffL) { "Audio session ID must be nonzero uint32" }
         require(key.size == GameAudioProtocol.KEY_BYTES) { "Audio key must be 32 bytes" }
+        require(mic.size == GameAudioProtocol.KEY_BYTES) { "Mic key must be 32 bytes" }
     }
 
     internal fun keyBytes(): ByteArray = key
 
+    internal fun micKeyBytes(): ByteArray = mic
+
     override fun close() {
         key.fill(0)
+        mic.fill(0)
     }
 }
 
