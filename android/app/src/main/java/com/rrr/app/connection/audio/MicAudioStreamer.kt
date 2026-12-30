@@ -14,6 +14,8 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.tanh
@@ -22,8 +24,10 @@ import kotlin.math.tanh
  * Diffuse le microphone du téléphone vers le compagnon Windows en PCM 16 bits mono
  * (48 kHz, trames de 10 ms = 480 échantillons = 960 octets) sur UDP 45801.
  *
- * Chaque datagramme = 4 octets de numéro de séquence (uint32 little-endian) + 960 octets PCM
- * (964 octets). AudioSource.UNPROCESSED est utilisé en priorité s'il est pris en charge par
+ * Chaque datagramme (v2) = 4 octets d'identifiant de session (uint32 little-endian) + 4 octets de
+ * numéro de séquence (uint32 little-endian) + 960 octets PCM + 16 octets HMAC-SHA256 tronqué
+ * (984 octets). La clé HMAC est dérivée de la session chiffrée active (clé micro dédiée).
+ * AudioSource.UNPROCESSED est utilisé en priorité s'il est pris en charge par
  * l'appareil, sinon AudioSource.MIC : les traitements VoIP matériels (VOICE_COMMUNICATION)
  * sont évités pour garder un timbre naturel. AutomaticGainControl, NoiseSuppressor et
  * AcousticEchoCanceler sont désactivés s'ils sont attachés à la session AudioRecord.
@@ -40,6 +44,7 @@ class MicAudioStreamer(
     private val port: Int = DEFAULT_PORT,
     private val onError: ((String) -> Unit)? = null,
     private val context: Context? = null,
+    private val credentialsProvider: (() -> AudioSessionCredentials?)? = null,
 ) : Closeable {
     private val running = AtomicBoolean(false)
     @Volatile
@@ -64,6 +69,17 @@ class MicAudioStreamer(
             return false
         }
 
+        // Le micro n'est accepté par le compagnon que pour une session chiffrée active.
+        val credentials = credentialsProvider?.invoke()
+        if (credentials == null) {
+            running.set(false)
+            onError?.invoke("Micro indisponible : session chiffrée non active.")
+            return false
+        }
+        val sessionId = credentials.sessionId
+        val micKey = credentials.micKeyBytes().copyOf()
+        credentials.close()
+
         val minBuf = AudioRecord.getMinBufferSize(
             SAMPLE_RATE_HZ,
             AudioFormat.CHANNEL_IN_MONO,
@@ -84,6 +100,7 @@ class MicAudioStreamer(
         val socket = try {
             DatagramSocket()
         } catch (exception: Exception) {
+            micKey.fill(0)
             recorder.release()
             running.set(false)
             onError?.invoke("Impossible d'ouvrir le flux audio UDP.")
@@ -119,7 +136,8 @@ class MicAudioStreamer(
                     if (failed) break
                     if (filled != FRAME_BYTES) continue
                     processFrame(sendBuffer, samples, filter)
-                    writeSequenceHeader(sendBuffer, sequence++)
+                    writeHeader(sendBuffer, sessionId, sequence++)
+                    writeTag(sendBuffer, micKey)
                     packet.length = PACKET_BYTES
                     socket.send(packet)
                 }
@@ -129,6 +147,7 @@ class MicAudioStreamer(
                 }
             } finally {
                 running.set(false)
+                micKey.fill(0)
                 releaseResources(recorder, socket)
                 if (activeRecorder === recorder) activeRecorder = null
                 if (activeSocket === socket) activeSocket = null
@@ -304,8 +323,11 @@ class MicAudioStreamer(
         const val SAMPLE_RATE_HZ = 48_000
         const val FRAME_SAMPLES = 480 // 10 ms à 48 kHz
         const val FRAME_BYTES = FRAME_SAMPLES * 2 // PCM 16 bits mono = 960 octets
-        const val HEADER_BYTES = 4 // numéro de séquence uint32 little-endian
-        const val PACKET_BYTES = HEADER_BYTES + FRAME_BYTES // 964 octets
+        const val SESSION_ID_BYTES = 4 // identifiant de session uint32 little-endian
+        const val SEQUENCE_BYTES = 4 // numéro de séquence uint32 little-endian
+        const val HEADER_BYTES = SESSION_ID_BYTES + SEQUENCE_BYTES // 8 octets
+        const val TAG_BYTES = 16 // HMAC-SHA256 tronqué
+        const val PACKET_BYTES = HEADER_BYTES + FRAME_BYTES + TAG_BYTES // 984 octets
         const val HIGH_PASS_CUTOFF_HZ = 80.0
         const val SOFT_CLIP_KNEE = 0.85f
         private val HIGH_PASS_ALPHA: Float =
@@ -346,11 +368,28 @@ class MicAudioStreamer(
             }
         }
 
-        internal fun writeSequenceHeader(destination: ByteArray, sequence: Int) {
-            destination[0] = (sequence and 0xff).toByte()
-            destination[1] = ((sequence shr 8) and 0xff).toByte()
-            destination[2] = ((sequence shr 16) and 0xff).toByte()
-            destination[3] = ((sequence shr 24) and 0xff).toByte()
+        internal fun writeHeader(destination: ByteArray, sessionId: Long, sequence: Int) {
+            destination[0] = (sessionId.toInt() and 0xff).toByte()
+            destination[1] = ((sessionId.toInt() shr 8) and 0xff).toByte()
+            destination[2] = ((sessionId.toInt() shr 16) and 0xff).toByte()
+            destination[3] = ((sessionId.toInt() shr 24) and 0xff).toByte()
+            destination[4] = (sequence and 0xff).toByte()
+            destination[5] = ((sequence shr 8) and 0xff).toByte()
+            destination[6] = ((sequence shr 16) and 0xff).toByte()
+            destination[7] = ((sequence shr 24) and 0xff).toByte()
+        }
+
+        /** HMAC-SHA256 tronqué à 16 octets sur l'en-tête et le PCM (tout sauf le tag). */
+        internal fun computeTag(key: ByteArray, packet: ByteArray): ByteArray {
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(SecretKeySpec(key, "HmacSHA256"))
+            mac.update(packet, 0, PACKET_BYTES - TAG_BYTES)
+            return mac.doFinal().copyOf(TAG_BYTES)
+        }
+
+        internal fun writeTag(packet: ByteArray, key: ByteArray) {
+            val tag = computeTag(key, packet)
+            tag.copyInto(packet, PACKET_BYTES - TAG_BYTES)
         }
 
         internal fun normalizeTargetAddress(address: String): String =

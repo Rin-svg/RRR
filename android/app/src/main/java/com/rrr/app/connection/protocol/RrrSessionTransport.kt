@@ -221,6 +221,7 @@ class RrrSessionTransport(
             com.rrr.app.connection.audio.AudioSessionCredentials(
                 sessionId = session.established.cipher.sessionId,
                 audioKey = session.established.cipher.copyAudioKey(),
+                micKey = session.established.cipher.copyMicKey(),
             )
         } catch (_: Exception) {
             null

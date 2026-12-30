@@ -15,12 +15,7 @@ jobs:
       run:
         working-directory: android
     steps:
-      - name: Initialiser Git en SHA-256
-        working-directory: ${{ github.workspace }}
-        run: |
-          git init --object-format=sha256
-          git remote add origin "https://github.com/${{ github.repository }}"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           clean: false
       - uses: actions/setup-java@v4
@@ -29,16 +24,12 @@ jobs:
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
       - name: Lancer les tests unitaires Android
-        run: ./gradlew :app:testDebugUnitTest --no-daemon
+        run: chmod +x ./gradlew && ./gradlew :app:testDebugUnitTest --no-daemon
 
   windows-companion-tests:
     runs-on: windows-latest
     steps:
-      - name: Initialiser Git en SHA-256
-        run: |
-          git init --object-format=sha256
-          git remote add origin "https://github.com/${{ github.repository }}"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           clean: false
       - uses: actions/setup-dotnet@v4

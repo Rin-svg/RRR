@@ -1,7 +1,11 @@
+using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
+
+using Rrr.Companion.Security;
 
 namespace Rrr.Companion;
 
@@ -21,8 +25,11 @@ internal sealed record MicAudioStatus(
 /// et l'écrit vers la sortie audio virtuelle VB-CABLE (« CABLE Input ») via WinMM,
 /// afin que Discord et les jeux puissent utiliser le téléphone comme microphone.
 ///
-/// Chaque datagramme = 4 octets de numéro de séquence (uint32 little-endian) + 960 octets PCM
-/// (10 ms). Les trames sont mises en file dans un anneau pré-alloué puis écrites vers 6 en-têtes
+/// Chaque datagramme (v2) = 4 octets d'identifiant de session (uint32 little-endian) + 4 octets de
+/// numéro de séquence (uint32 little-endian) + 960 octets PCM (10 ms) + 16 octets HMAC-SHA256
+/// tronqué (984 octets). Seuls les paquets d'une session chiffrée active, venant de l'IP du
+/// téléphone appairé et portant un HMAC valide (clé micro dérivée de la session) sont acceptés.
+/// Les trames sont mises en file dans un anneau pré-alloué puis écrites vers 6 en-têtes
 /// WAVEHDR en rotation continue, avec 40 ms maintenus dans winmm.dll. Un paquet retardé ou
 /// perdu est ignoré/compté et une trame manquante est comblée par un fondu sortant court ;
 /// en cas de tampon vide, la sortie est remise à zéro en douceur (fondu sortant puis fondu entrant).
@@ -35,8 +42,11 @@ internal sealed class MicAudioReceiver : IDisposable
     public const ushort Channels = 1;
     public const ushort BitsPerSample = 16;
     public const int FrameBytes = 960; // 10 ms à 48 kHz mono 16 bits (480 échantillons)
-    public const int HeaderBytes = 4; // numéro de séquence uint32 little-endian
-    public const int PacketBytes = HeaderBytes + FrameBytes; // 964 octets
+    public const int SessionIdBytes = 4; // identifiant de session uint32 little-endian
+    public const int SequenceBytes = 4; // numéro de séquence uint32 little-endian
+    public const int HeaderBytes = SessionIdBytes + SequenceBytes; // 8 octets
+    public const int TagBytes = 16; // HMAC-SHA256 tronqué
+    public const int PacketBytes = HeaderBytes + FrameBytes + TagBytes; // 984 octets
     public const int BufferCount = 6; // 6 en-têtes WAVEHDR en rotation continue
     private const int PrefillFrames = 4; // 40 ms avant le premier envoi winmm
     private const int TargetInFlight = 4; // 40 ms maintenus dans winmm.dll
@@ -52,6 +62,7 @@ internal sealed class MicAudioReceiver : IDisposable
     private readonly UdpClient _udp;
     private readonly Action<string>? _statusReporter;
     private readonly object _audioLock = new();
+    private readonly Dictionary<uint, MicAuthorization> _authorized = new();
     private readonly byte[] _queue = new byte[QueueCapacityFrames * FrameBytes];
 
     private IntPtr _waveOut = IntPtr.Zero;
@@ -78,6 +89,42 @@ internal sealed class MicAudioReceiver : IDisposable
     private long _underruns;
     private long _overflows;
     private bool _disposed;
+
+    private sealed record MicAuthorization(byte[] Key, IPAddress? PeerAddress);
+
+    public void AuthorizeSession(uint sessionId, byte[] micKey, IPAddress? peerAddress)
+    {
+        if (sessionId == 0 || micKey.Length != 32)
+        {
+            return;
+        }
+
+        lock (_audioLock)
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            if (_authorized.Remove(sessionId, out MicAuthorization? previous))
+            {
+                CryptographicOperations.ZeroMemory(previous.Key);
+            }
+
+            _authorized[sessionId] = new MicAuthorization((byte[])micKey.Clone(), peerAddress);
+        }
+    }
+
+    public void RevokeSession(uint sessionId)
+    {
+        lock (_audioLock)
+        {
+            if (_authorized.Remove(sessionId, out MicAuthorization? previous))
+            {
+                CryptographicOperations.ZeroMemory(previous.Key);
+            }
+        }
+    }
 
     public MicAudioReceiver(int port = DefaultPort, Action<string>? statusReporter = null)
     {
@@ -186,34 +233,82 @@ internal sealed class MicAudioReceiver : IDisposable
             }
 
             int length = result.ReceivedBytes;
-            if (length == PacketBytes)
+            if (length != PacketBytes || result.RemoteEndPoint is not IPEndPoint remote)
             {
-                Interlocked.Increment(ref _packetsReceived);
-                if (_virtualCableDetected)
-                {
-                    HandleSequencedPacket(
-                        ReadSequence(receiveBuffer),
-                        receiveBuffer.AsSpan(HeaderBytes, FrameBytes));
-                }
+                continue;
             }
-            else if (length == FrameBytes)
+
+            if (!TryAuthenticate(receiveBuffer.AsSpan(0, length), remote.Address, out uint sequence))
             {
-                // Compatibilité avec une version Android plus ancienne (PCM brut sans en-tête).
-                Interlocked.Increment(ref _packetsReceived);
-                if (_virtualCableDetected)
-                {
-                    lock (_audioLock)
-                    {
-                        if (!_disposed && _waveOut != IntPtr.Zero)
-                        {
-                            _lastReceivedSample = ReadLastSample(receiveBuffer.AsSpan(0, FrameBytes));
-                            EnqueuePayloadLocked(receiveBuffer.AsSpan(0, FrameBytes));
-                        }
-                    }
-                }
+                // Paquet non signé, mauvaise clé, mauvaise IP ou session inconnue : ignoré.
+                continue;
+            }
+
+            Interlocked.Increment(ref _packetsReceived);
+            if (_virtualCableDetected)
+            {
+                HandleSequencedPacket(sequence, receiveBuffer.AsSpan(HeaderBytes, FrameBytes));
             }
         }
     }
+
+    private bool TryAuthenticate(ReadOnlySpan<byte> datagram, IPAddress source, out uint sequence)
+    {
+        sequence = 0;
+        if (datagram.Length != PacketBytes)
+        {
+            return false;
+        }
+
+        uint sessionId = BinaryPrimitives.ReadUInt32LittleEndian(datagram[..SessionIdBytes]);
+        lock (_audioLock)
+        {
+            if (!_authorized.TryGetValue(sessionId, out MicAuthorization? auth))
+            {
+                return false;
+            }
+
+            return VerifyDatagram(datagram, auth.Key, auth.PeerAddress, source, out sequence);
+        }
+    }
+
+    /// <summary>
+    /// Vérifie l'IP source (celle du téléphone de la session) puis le HMAC-SHA256 tronqué.
+    /// Retourne false au moindre écart ; comparaison du tag en temps constant.
+    /// </summary>
+    internal static bool VerifyDatagram(
+        ReadOnlySpan<byte> datagram,
+        ReadOnlySpan<byte> key,
+        IPAddress? expectedPeer,
+        IPAddress? source,
+        out uint sequence)
+    {
+        sequence = 0;
+        if (datagram.Length != PacketBytes || key.Length != 32 || expectedPeer is null || source is null)
+        {
+            return false;
+        }
+
+        if (!NormalizeAddress(expectedPeer).Equals(NormalizeAddress(source)))
+        {
+            return false;
+        }
+
+        sequence = BinaryPrimitives.ReadUInt32LittleEndian(datagram.Slice(SessionIdBytes, SequenceBytes));
+        Span<byte> expected = stackalloc byte[32];
+        using (IncrementalHash hmac = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, key))
+        {
+            hmac.AppendData(datagram[..(PacketBytes - TagBytes)]);
+            hmac.GetHashAndReset(expected);
+        }
+
+        return CryptographicOperations.FixedTimeEquals(
+            expected[..TagBytes],
+            datagram.Slice(PacketBytes - TagBytes, TagBytes));
+    }
+
+    private static IPAddress NormalizeAddress(IPAddress address) =>
+        address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
 
     private static short ReadLastSample(ReadOnlySpan<byte> pcm)
     {
@@ -572,6 +667,12 @@ internal sealed class MicAudioReceiver : IDisposable
 
             _disposed = true;
             _udp.Dispose();
+            foreach (MicAuthorization authorization in _authorized.Values)
+            {
+                CryptographicOperations.ZeroMemory(authorization.Key);
+            }
+
+            _authorized.Clear();
             writer = StopWriterLocked();
             CloseWaveOutLocked();
         }

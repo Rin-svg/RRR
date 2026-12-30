@@ -210,6 +210,7 @@ fun GamepadControl(
                 targetAddress = targetAddress,
                 onError = { micActive = false },
                 context = context.applicationContext,
+                credentialsProvider = audioCredentialsProvider,
             )
         } else {
             null
