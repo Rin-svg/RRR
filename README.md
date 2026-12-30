@@ -684,19 +684,19 @@ flowchart LR
 
 Cette section installe RRR à partir de la version officielle **[RRR v1.2.7](https://github.com/Rin-svg/RRR/releases/tag/APP-RRR-v1.2.7)**.
 
-> **Assets de la version officielle RRR v1.2.7 (30/12/2026)** : l'APK est construit en release et signé avec la même clé de signature que la v1.2.6 (`android/keystore/rrr-release.jks`, hors dépôt Git). Si la v1.2.5 ou une version antérieure est installée, la désinstaller une seule fois avant d'installer la v1.2.7. Cette version apporte les notifications OneSignal (barre Android et navigateur) ; le reste est identique à la v1.2.6 : appairage multiple (jusqu'à 5 appareils), confort de jeu, durée de pression minimale, modes VIIPER, compagnon portable et vérification des mises à jour au lancement. Le compagnon Windows est fourni en version autonome `win-x64` (runtime .NET inclus). L'exécutable `Rrr.Companion.exe` n'est pas signé numériquement (signature Authenticode absente, aucun certificat de signature de code disponible).
+> **Assets de la version officielle RRR v1.2.7 (30/12/2026)** : l'APK est construit en release et signé avec la même clé de signature que la v1.2.6 (`android/keystore/rrr-release.jks`, hors dépôt Git). Si la v1.2.5 ou une version antérieure est installée, la désinstaller une seule fois avant d'installer la v1.2.7. Cette version apporte les notifications OneSignal (barre Android et navigateur) et le protocole audio v2 chiffré entre l'application et le compagnon (PR #20), avec un workflow de tests automatiques (`.github/workflows/tests.yml`). Le reste est identique à la v1.2.6 : appairage multiple (jusqu'à 5 appareils), confort de jeu, durée de pression minimale, modes VIIPER, compagnon portable et vérification des mises à jour au lancement. Le compagnon Windows est fourni en version autonome `win-x64` (runtime .NET inclus). L'exécutable `Rrr.Companion.exe` n'est pas signé numériquement (signature Authenticode absente, aucun certificat de signature de code disponible).
 >
 > | Asset | Taille | Contenu |
 > |---|---:|---|
-> | [`APP-RRR-v1.2.7.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.7/APP-RRR-v1.2.7.apk) | 17 130 086 octets (≈ 16,3 Mio) | Application Android (release signée) : notifications OneSignal, appairage multiple, confort de jeu, durée de pression minimale, modes VIIPER, statistiques de latence |
-> | [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.7/RRR-Compagnon-win-x64.zip) | 90 187 934 octets (≈ 86,0 Mio) | Compagnon Windows portable (runtime .NET 10.0.15, VIIPER, VB-CABLE ; `Lancer-RRR-Compagnon.bat`), publication autonome `win-x64` — identique à la v1.2.6 |
+> | [`APP-RRR-v1.2.7.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.7/APP-RRR-v1.2.7.apk) | 17 179 468 octets (≈ 16,4 Mio) | Application Android (release signée) : notifications OneSignal, audio v2 chiffré, appairage multiple, confort de jeu, durée de pression minimale, modes VIIPER, statistiques de latence |
+> | [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.7/RRR-Compagnon-win-x64.zip) | 90 203 124 octets (≈ 86,0 Mio) | Compagnon Windows portable (runtime .NET 10, VIIPER, VB-CABLE ; `Lancer-RRR-Compagnon.bat`), publication autonome `win-x64`, avec le protocole audio v2 |
 >
 > **Empreintes SHA-256** :
 >
-> - `APP-RRR-v1.2.7.apk` → `9ec500749b594a8c17a747ca519ae33625ed89e931784599246d146bdb603035`
-> - `RRR-Compagnon-win-x64.zip` → `f4680982e4a4e7334ffa51417e4327e112a2a0f661359edf4c2fa468e71ca306`
+> - `APP-RRR-v1.2.7.apk` → `cf711d60d5f41034786948d4f1247e0db54375a7626903aa54f1ff8066240f26`
+> - `RRR-Compagnon-win-x64.zip` → `6f6944e9ab7a93acc6810e2adad9d577e34b423ee34b41344f1e2d93ee16b0bc`
 >
-> **Validation (30/12/2026)** : build release signé (`apksigner verify` OK, certificat `CN=RRR, O=RRR, C=FR`) et archive du compagnon vérifiée (`testzip` OK, 281 fichiers).
+> **Validation (30/12/2026)** : build release signé (`apksigner verify` OK, certificat `CN=RRR, O=RRR, C=FR`), tests unitaires Android OK, tests du compagnon OK (140/140) et archive du compagnon vérifiée (281 fichiers). La CI GitHub échoue au checkout (`mismatched algorithms: client sha1; server sha256`) ; les tests ont été lancés en local.
 >
 > **Paquet GitHub** : [paquet `rrr` — version 1.2.7](https://github.com/Rin-svg/RRR/pkgs/container/rrr?tag=1.2.7) (`ghcr.io/rin-svg/rrr:1.2.7`, tags `1.2.7` et `latest`). Le paquet est aligné sur la release : mêmes fichiers, mêmes tailles, mêmes empreintes SHA-256. Pour télécharger les deux fichiers dans le dossier courant :
 >
