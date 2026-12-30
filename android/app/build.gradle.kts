@@ -5,6 +5,7 @@ import java.util.Properties
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
+    id("com.google.gms.google-services")
 }
 
 // Clé de signature stable du projet, hors dépôt Git : android/keystore.properties
@@ -29,8 +30,8 @@ android {
         applicationId = "com.rrr.app"
         minSdk = 28
         targetSdk = 37
-        versionCode = 4
-        versionName = "1.2.6"
+        versionCode = 5
+        versionName = "1.2.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -56,7 +57,7 @@ android {
             signingConfig = signingConfigs.getByName("release")
             optimization {
                 enable = true
-                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
+                packageScope = setOf("androidx.**")
             }
         }
     }
@@ -85,6 +86,7 @@ kotlin {
 }
 
 dependencies {
+    implementation("com.onesignal:OneSignal:5.11.2")
     implementation("org.bouncycastle:bcprov-jdk18on:1.80")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
     implementation(platform(libs.androidx.compose.bom))

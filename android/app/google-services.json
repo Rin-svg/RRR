@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "160353860032",
+    "project_id": "rrrapp-c2b93",
+    "storage_bucket": "rrrapp-c2b93.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:160353860032:android:a9ccaf41e2b8bf94da3025",
+        "android_client_info": {
+          "package_name": "com.rrr.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCNkbLRpDTK7cqNL7P6aklOpf4YvBDoMXA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

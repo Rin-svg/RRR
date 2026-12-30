@@ -7,6 +7,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.remember
+import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.lifecycleScope
+import com.onesignal.OneSignal
+import kotlinx.coroutines.launch
 import com.rrr.app.connection.AndroidPcDiscovery
 import com.rrr.app.ui.RrrApp
 import com.rrr.app.ui.theme.RRRTheme
@@ -27,5 +31,8 @@ class MainActivity : ComponentActivity() {
             }
         }
         MiseAJour.verifier(this)
+        if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) {
+            lifecycleScope.launch { OneSignal.Notifications.requestPermission(true) }
+        }
     }
 }
