@@ -48,6 +48,8 @@
 > **Modes PC PS4 / PS5 :** les écrans PS4 et PS5 affichent un sélecteur **Mode PC : PlayStation** ↔ **Mode PC : Xbox**. En mode PlayStation, le PC expose un DualShock 4 (PS4) ou un DualSense (PS5) ; en mode Xbox, une manette Xbox 360 compatible avec la plupart des jeux PC. Le choix est mémorisé par PC. Si le pilote natif PlayStation manque, le compagnon n'expose plus une Xbox à la place : l'application propose **Jouer en profil Xbox**.
 >
 > **Reconnexion et limites connues :** en cas de coupure, la manette virtuelle reste branchée au neutre pendant 30 s, un bandeau discret **Reconnexion…** s'affiche sans quitter l'écran de contrôle, et un bouton **Reconnecter** apparaît si les trois tentatives automatiques échouent. Si une fenêtre Windows est lancée en administrateur, le compagnon le signale et propose de se relancer en administrateur (jamais automatiquement). Les jeux dont l'anti-triche refuse les manettes virtuelles ne sont pas contournés.
+>
+> **Appairage multiple simultané :** le compagnon accepte jusqu'à **5 appareils connectés en même temps** (Wi‑Fi, USB et Bluetooth confondus). Chaque appareil a sa propre session et son propre périphérique. Un sixième appareil est refusé (`ERROR 0x0004`). Quand une place se libère, n'importe quel autre appareil peut s'y connecter, même s'il ne s'est jamais connecté avant. Un appareil déjà connecté qui se reconnecte remplace sa propre session sans consommer de place en plus.
 
 ---
 
@@ -489,11 +491,11 @@ gantt
 - **Renvois ciblés** : nouvel appui renvoyé à 10 et 20 ms en UDP (texte Unicode : 0, 5 et 15 ms), maintien RFCOMM toutes les 250 ms, et état neutre si l'interface Android ne donne plus signe de vie depuis 500 ms.
 - **Diagnostic de latence** : p50/p95 toucher → envoi côté Android (`LatencyStats`) et p50/p95 d'injection affichés dans le compagnon (« Injection p50/p95 : … ms »).
 - **Fenêtres administrateur** : le compagnon détecte une fenêtre élevée qui bloque `SendInput` (clavier, souris) et affiche un bandeau avec **Relancer en administrateur**, jamais automatique.
-- **Reconnexion** : la manette virtuelle reste branchée au neutre pendant 30 s ; bandeau **Reconnexion…** et bouton **Reconnecter** ; erreur dédiée « PC déjà utilisé par un autre téléphone » (`ERROR 0x0008`).
+- **Reconnexion** : la manette virtuelle reste branchée au neutre pendant 30 s ; bandeau **Reconnexion…** et bouton **Reconnecter** ; l'erreur `ERROR 0x0008` « PC déjà utilisé » de cette version est retirée le 30/12/2026 (plusieurs téléphones sont acceptés en même temps, voir la section suivante).
 
 **Protocole et documentation**
 
-- `docs/protocole.md` §17 : `OPEN=0x13/0x14`, `inputType=0x03` (texte Unicode), reprise sans saut souris, maintien manette 30 s, Bluetooth 250 ms / 1 s, repli manette explicite et `ERROR 0x0008`.
+- `docs/protocole.md` §17 : `OPEN=0x13/0x14`, `inputType=0x03` (texte Unicode), reprise sans saut souris, maintien manette 30 s, Bluetooth 250 ms / 1 s, repli manette explicite et `ERROR 0x0008` (retiré le 30/12/2026).
 - Nouveau document : `docs/rapport-audit-commandes.md` (audit précision et fluidité des commandes).
 
 **Tests (29/12/2026)**
@@ -502,6 +504,25 @@ gantt
 |---|---|
 | `dotnet test` | **132/132** |
 | `./gradlew :app:testDebugUnitTest` | **254/254** |
+
+---
+
+### ✅ Appairage multiple simultané (30/12/2026)
+
+Plusieurs téléphones peuvent rester connectés au même PC en même temps.
+
+- **Limite de 5 appareils connectés** : le compagnon accepte au plus 5 sessions actives, tous transports confondus (Wi‑Fi, USB, Bluetooth). Un sixième appareil reçoit `ERROR 0x0004` à son HELLO et le journal affiche « Limite de 5 appareils connectés atteinte : nouvel appareil refusé. ».
+- **Une session par appareil** : chaque appareil a son propre Session ID, ses propres clés et son propre périphérique (clavier, souris ou manette). Deux téléphones peuvent ouvrir et envoyer des entrées en même temps ; aucun n'est refusé ni déconnecté à cause de l'autre.
+- **Place libérée** : dès qu'un appareil se déconnecte (`CLOSE` ou expiration), sa place est libre. Un autre appareil peut la prendre, même s'il ne s'est jamais connecté avant. Un nouvel appairage suffit alors avec le code à 6 chiffres affiché par le compagnon.
+- **Reconnexion** : un nouvel HELLO du même `PairingId` remplace l'ancienne session de cet appareil (reconnexion ou changement de transport) sans consommer une place de plus. Sa manette virtuelle parquée est reprise si le profil est le même ; celles des autres appareils sont conservées.
+- **Bluetooth RFCOMM** : une nouvelle connexion ne ferme plus les connexions Bluetooth déjà ouvertes. La limite de 5 est appliquée par le serveur de sessions commun.
+- **Portabilité du compagnon** : le compagnon se publie en version autonome `win-x64` (runtime .NET inclus, rien à installer sur le PC cible) avec `dotnet publish windows/Rrr.Companion -c Release -p:PublishProfile=win-x64`. Le dossier publié contient `Rrr.Companion.exe`, le runtime, `ThirdParty\VIIPER\`, `ThirdParty\VBCABLE\` et `Lancer-RRR-Compagnon.bat` ; il fonctionne sur tout PC Windows 10/11 64 bits.
+
+**Tests (30/12/2026)**
+
+| Commande | Résultat |
+|---|---|
+| `dotnet test windows/Rrr.Companion.Tests -c Release` | **133/133** (dont `TwoPhonesOpenConcurrently_EachKeepsItsOwnSession` et `FivePhonesConnectSimultaneously_SixthRejected_NewDeviceTakesFreedSlot`) |
 
 ---
 
@@ -705,6 +726,10 @@ Cette section installe RRR à partir de la version officielle **[RRR v1.2.4](htt
 5. Pour les manettes : VIIPER est embarqué. Si le pilote `usbip-win2` manque, le compagnon propose de l'installer ; sans lui, les manettes sont refusées avec le message `DRIVER_MISSING`.
 6. Pour le micro (audio du téléphone vers le PC) et le retour du son du jeu : le compagnon propose d'installer `VB-CABLE` (pilote audio virtuel, fourni dans `ThirdParty\VBCABLE`). Sans lui, le clavier, la souris et les manettes marchent normalement.
 
+**Plusieurs téléphones en même temps :** jusqu'à 5 appareils peuvent être connectés au même compagnon. Chaque téléphone choisit ce PC et se connecte normalement ; un sixième appareil est refusé jusqu'à ce qu'une place se libère.
+
+**Construire le compagnon portable :** depuis la racine du dépôt, lance `dotnet publish windows/Rrr.Companion -c Release -p:PublishProfile=win-x64`. Le dossier `windows\Rrr.Companion\bin\publish\win-x64\` contient tout ce qu'il faut (`Rrr.Companion.exe`, runtime .NET, VIIPER, VB-CABLE et `Lancer-RRR-Compagnon.bat`) pour fonctionner sur tout PC Windows 10/11 64 bits, sans rien installer d'autre.
+
 ### 📱 Application Android (téléphone)
 
 **Prérequis :** Android 9 ou plus et le compagnon lancé sur le PC.
@@ -754,6 +779,9 @@ cd android
 # Compagnon Windows — depuis la racine du dépôt
 dotnet run --project windows/Rrr.Companion
 dotnet test windows/Rrr.Companion.Tests
+
+# Compagnon portable pour n'importe quel PC Windows 10/11 64 bits
+dotnet publish windows/Rrr.Companion -c Release -p:PublishProfile=win-x64
 ```
 
 Le compagnon écoute sur UDP `45800`. Autorisez ce port uniquement sur un réseau privé de confiance si le pare-feu Windows le bloque. Au premier appairage, saisissez dans l'application le code affiché localement par le compagnon (valable 60 secondes). Pour les contrôles clavier/souris, sélectionnez l'adresse IP du PC dans l'application. Pour les manettes, VIIPER est embarqué dans l'archive ; le pilote `usbip-win2` reste nécessaire côté Windows.

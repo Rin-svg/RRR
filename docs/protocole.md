@@ -1,7 +1,7 @@
 # Protocole RRR
 
 **Version :** 1 (révisée selon le cahier des charges du 29 décembre 2026)  
-**Statut :** contrat v1 implémenté des deux côtés (inclut les mises à jour §17 : `OPEN=0x13/0x14`, `inputType=0x03`, reprise sans saut souris, maintien manette 30 s, Bluetooth 250 ms/1 s, repli manette explicite et `ERROR 0x0008` « PC déjà utilisé »).
+**Statut :** contrat v1 implémenté des deux côtés (inclut les mises à jour §17 : `OPEN=0x13/0x14`, `inputType=0x03`, reprise sans saut souris, maintien manette 30 s, Bluetooth 250 ms/1 s, repli manette explicite et appairage multiple simultané : 5 appareils connectés au plus, `ERROR 0x0004` au-delà).
 
 Ce document est la référence pour les échanges entre l'application Android et le compagnon Windows. Le transport HID Bluetooth direct n'utilise pas le protocole RRR.
 
@@ -14,6 +14,7 @@ Les termes **DOIT**, **NE DOIT PAS** et **DEVRAIT** expriment des exigences norm
 - La taille maximale d'un message RRR est de **1 200 octets**, préfixe RFCOMM exclu. Un récepteur rejette tout message plus grand ou tronqué.
 - Les entiers multioctets sont en big-endian. Les champs signés utilisent le complément à deux.
 - Un message inconnu, mal formé ou incompatible avec l'état de la session est rejeté sans injection d'entrée.
+- Le compagnon accepte au plus **5 appareils connectés en même temps** (tous transports confondus). Chaque appareil a sa propre session. Un sixième appareil reçoit `ERROR 0x0004` à son HELLO. Dès qu'une place se libère, n'importe quel autre appareil peut s'y connecter, même jamais appairé auparavant.
 - Le compagnon écoute sur UDP `45800` ; avant HELLO, le téléphone peut envoyer DISCOVER aux adresses de broadcast IPv4 des réseaux locaux pour détecter les compagnons.
 - DISCOVER et DISCOVER_ACK sont des annonces non authentifiées et non chiffrées, hors session. Elles ne transportent aucun secret ni état d'entrée ; elles révèlent sur le réseau local l'identifiant stable du compagnon, son nom et éventuellement son adresse Bluetooth.
 
@@ -73,6 +74,7 @@ Un récepteur rejette les versions, longueurs, encodages UTF-8 et octets supplé
 
 - `HELLO` a un en-tête avec Session ID `0`. Sa charge utile est : version minimale (1 octet), version maximale (1 octet), identifiant d'appairage aléatoire (16 octets), nonce aléatoire du client (16 octets). Pour cette proposition, les deux versions valent `0x01`. L'identifiant est propre à l'appairage avec ce PC ; ce n'est ni un identifiant Android ni une donnée personnelle.
 - `HELLO_ACK` porte le Session ID non nul nouvellement alloué par le PC. Sa charge utile est : version retenue (1 octet), état d'appairage (1 octet : `0x00` nouvel appairage requis, `0x01` identifiant connu), nonce aléatoire du PC (16 octets).
+- Un nouvel HELLO du même identifiant d'appairage remplace l'ancienne session de cet appareil (reconnexion ou changement de transport) sans consommer une place supplémentaire. Si les 5 places sont occupées par d'autres appareils, le PC répond `ERROR 0x0004` (Session ID `0`) et ne crée aucune session.
 - Un nouvel identifiant d'appairage est généré aléatoirement par le téléphone et conservé avec le secret partagé après réussite de l'appairage. L'identifiant est visible avant authentification et permet au PC de sélectionner le secret correspondant ; un observateur du réseau local peut donc reconnaître les connexions provenant du même appairage.
 - Une version non prise en charge ou un état d'appairage inconnu termine la négociation.
 - Le PC génère avec un générateur cryptographiquement sûr un Session ID aléatoire non nul, unique parmi ses sessions actives. HELLO et les réponses d'erreur pré-session utilisent le Session ID `0`.
@@ -122,7 +124,7 @@ L'application envoie l'état courant au moins toutes les **50 ms**, y compris lo
 
 - `PING` contient un jeton opaque de 8 octets. `PONG` renvoie exactement le même jeton ; les horloges des deux machines ne sont pas comparées.
 - `CLOSE` contient un code de raison sur 1 octet : `0x00` utilisateur, `0x01` fermeture de l'application, `0x02` changement de périphérique, `0x03` abandon de la connexion.
-- `ERROR` contient un code d'erreur sur 2 octets : `0x0001` version non prise en charge, `0x0002` message mal formé, `0x0003` périphérique non pris en charge, `0x0004` appairage refusé, `0x0005` authentification échouée, `0x0006` pilote manquant, `0x0007` création du périphérique échouée, `0x0008` en réponse à `OPEN` : PC déjà utilisé par un autre téléphone (hors de `OPEN`, périphérique incompatible). Tout autre code est réservé.
+- `ERROR` contient un code d'erreur sur 2 octets : `0x0001` version non prise en charge, `0x0002` message mal formé, `0x0003` périphérique non pris en charge, `0x0004` appairage refusé ou limite de 5 appareils connectés atteinte, `0x0005` authentification échouée, `0x0006` pilote manquant, `0x0007` création du périphérique échouée, `0x0008` réservé (n'est plus envoyé : `OPEN` n'est plus refusé quand un autre téléphone est actif). Tout autre code est réservé.
 
 ## 4. Séquences, pertes et arrêt de sécurité
 
@@ -132,7 +134,7 @@ L'application envoie l'état courant au moins toutes les **50 ms**, y compris lo
 - UDP peut perdre, dupliquer ou réordonner les messages. En plus du renvoi périodique du dernier état envoyé toutes les 50 ms, après un nouvel appui le téléphone renvoie ce dernier état à +10 ms et +20 ms (avec un nouveau numéro de séquence) si la file est vide. Le texte Unicode (`0x03`) est envoyé 3 fois à l'identique (0, 5 et 15 ms). HELLO, OPEN et l'étape PAIR en attente sont retransmis après 500 ms, 1 s puis 2 s, avec les mêmes octets ; après trois retransmissions sans réponse, la connexion échoue. Le récepteur traite les doublons exacts de HELLO/OPEN/PAIR de manière idempotente et renvoie la réponse déjà produite.
 - Le téléphone envoie PING chaque seconde en UDP ; en RFCOMM, tant qu'une entrée est maintenue le téléphone renvoie le dernier état toutes les 250 ms, et au repos un PING de veille part après 2 s sans trame. Les messages de contrôle RFCOMM ne sont pas retransmis au niveau protocole, le flux fiable signale la déconnexion.
 - Avant le premier `STATE` valide après l'appairage, le compagnon laisse **10 s** à l'ouverture et à ses retransmissions UDP (`OPEN` après 500 ms, 1 s et 2 s) ; à l'expiration, il relâche les entrées et détruit la session. Cette fenêtre permet de récupérer un `READY` perdu.
-- Après le premier `STATE` valide, **250 ms sans message valide au maximum** font relâcher toutes les touches et boutons, oublier la référence souris (reprise sans saut du curseur) et remettre la souris ou la manette à l'état neutre (UDP). En RFCOMM, ce délai est de **1 s** lorsqu'une entrée est maintenue et **5 s** au repos. La session authentifiée reste disponible jusqu'à **10 s** pour permettre la reprise après un retard transitoire ; la manette virtuelle reste parquée au neutre jusqu'à **30 s** (détruite immédiatement sur `CLOSE 0x00`, `0x01`, `0x02`, autre téléphone, autre profil ou arrêt du compagnon).
+- Après le premier `STATE` valide, **250 ms sans message valide au maximum** font relâcher toutes les touches et boutons, oublier la référence souris (reprise sans saut du curseur) et remettre la souris ou la manette à l'état neutre (UDP). En RFCOMM, ce délai est de **1 s** lorsqu'une entrée est maintenue et **5 s** au repos. La session authentifiée reste disponible jusqu'à **10 s** pour permettre la reprise après un retard transitoire ; la manette virtuelle reste parquée au neutre jusqu'à **30 s** (détruite immédiatement sur `CLOSE 0x00`, `0x01`, `0x02`, changement de profil du même téléphone ou arrêt du compagnon ; la manette parquée d'un autre téléphone est conservée).
 - Le client Android traite l'absence de PONG correspondant pendant **3,5 s** comme une perte de session : il tente un état neutre et CLOSE `0x03`, puis se reconnecte automatiquement avec une nouvelle session et de nouvelles clés (attentes de 500 ms, 1 s et 2 s). Si l'interface ne bat plus depuis **500 ms**, le téléphone envoie le neutre et cesse les renvois.
 - Le PC n'injecte aucune entrée avant un OPEN valide et cesse toute injection à la fermeture ou à l'expiration de la session.
 
