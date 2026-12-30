@@ -251,6 +251,7 @@ fun ControlScreen(
                         onDisconnect = handleDisconnect,
                         modifier = Modifier.fillMaxSize(),
                         targetAddress = target.address,
+                        audioCredentialsProvider = { rrrTransport?.currentAudioCredentials() },
                         arcadeProfile = arcadeProfile,
                         onArcadeProfileChange = onArcadeProfileChange,
                         playstationPcMode = playstationPcMode,

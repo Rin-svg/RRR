@@ -210,6 +210,22 @@ class RrrSessionTransport(
     private var target: Target? = null
     @Volatile
     private var activeSession: ActiveSession? = null
+
+    /**
+     * Fournit les identifiants cryptographiques éphémères dérivés de la session J-PAKE active
+     * pour chiffrer/authentifier le flux audio v2 (cahier §5.3).
+     */
+    fun currentAudioCredentials(): com.rrr.app.connection.audio.AudioSessionCredentials? {
+        val session = activeSession ?: return null
+        return try {
+            com.rrr.app.connection.audio.AudioSessionCredentials(
+                sessionId = session.established.cipher.sessionId,
+                audioKey = session.established.cipher.copyAudioKey(),
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
     private var sessionWorker: Job? = null
     @Volatile
     private var disconnectRequested = false

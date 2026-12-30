@@ -8,7 +8,13 @@ import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import com.rrr.app.connection.audio.AudioProfile
+import com.rrr.app.connection.audio.AudioSessionCredentials
+import com.rrr.app.connection.audio.AudioState
 import com.rrr.app.connection.audio.GameAudioReceiver
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.rrr.app.connection.audio.GamepadAudioPolicy
 import com.rrr.app.connection.audio.MicAudioStreamer
 import androidx.compose.animation.core.Animatable
@@ -148,6 +154,7 @@ fun GamepadControl(
     modifier: Modifier = Modifier,
     reconnecting: Boolean = false,
     targetAddress: String? = null,
+    audioCredentialsProvider: (() -> AudioSessionCredentials?)? = null,
     rumbleEventId: Int = 0,
     rumbleStrength: Float = 0f,
     arcadeProfile: ArcadeProfile = ArcadeProfile.XBOX,
@@ -209,19 +216,10 @@ fun GamepadControl(
         }
     }
 
-    val gameAudioReceiver = remember(targetAddress, sender.isDemoMode, mode) {
-        if (mode != Mode.BLUETOOTH && !sender.isDemoMode && !targetAddress.isNullOrBlank()) {
-            GameAudioReceiver(
-                targetAddress = targetAddress,
-                onError = { gameAudioActive = false },
-                context = context.applicationContext,
-            )
-        } else {
-            null
-        }
-    }
+    val audioProfile = if (mode == Mode.USB) AudioProfile.USB else AudioProfile.WIFI
+    var resumeAudioOnForeground by remember { mutableStateOf(false) }
 
-    // Notice éphémère affichée au clic audio quand le connecteur ne permet pas l'audio IP.
+    // Notice éphémère affichée au clic audio ou lors d'un événement système (casque, focus, profil).
     var audioNotice by remember { mutableStateOf<String?>(null) }
     var audioNoticeId by remember { mutableLongStateOf(0L) }
 
@@ -234,6 +232,28 @@ fun GamepadControl(
             if (audioNoticeId == noticeId) {
                 audioNotice = null
             }
+        }
+    }
+
+    val gameAudioReceiver = remember(targetAddress, sender.isDemoMode, mode, audioCredentialsProvider) {
+        if (mode != Mode.BLUETOOTH && !sender.isDemoMode && !targetAddress.isNullOrBlank()) {
+            GameAudioReceiver(
+                targetAddress = targetAddress,
+                profile = audioProfile,
+                credentialsProvider = audioCredentialsProvider,
+                onError = { msg ->
+                    gameAudioActive = false
+                    showAudioNotice(msg)
+                },
+                onStateChanged = { st, msg ->
+                    if ((st == AudioState.PAUSED_NOISY || st == AudioState.PAUSED_FOCUS) && !msg.isNullOrBlank()) {
+                        showAudioNotice(msg)
+                    }
+                },
+                context = context.applicationContext,
+            )
+        } else {
+            null
         }
     }
 
@@ -285,9 +305,16 @@ fun GamepadControl(
         val receiver = gameAudioReceiver ?: return
         if (gameAudioActive) {
             gameAudioActive = false
+            resumeAudioOnForeground = false
             scope.launch(kotlinx.coroutines.Dispatchers.IO) { receiver.stop() }
         } else {
             gameAudioActive = true
+            val hint = if (mode == Mode.USB) {
+                "Audio USB (stéréo 5 ms) — attention : le partage USB peut utiliser les données mobiles du PC."
+            } else {
+                "Audio Wi-Fi (stéréo 5 ms) — 5 GHz et PC en Ethernet recommandés."
+            }
+            showAudioNotice(hint)
             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                 if (!receiver.start()) {
                     gameAudioActive = false
@@ -296,12 +323,40 @@ fun GamepadControl(
         }
     }
 
+    // §7.4 : arrêt propre en arrière-plan / écran éteint et reprise automatique au retour.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, gameAudioReceiver) {
+        val observer = LifecycleEventObserver { _, event ->
+            val receiver = gameAudioReceiver ?: return@LifecycleEventObserver
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    if (gameAudioActive) {
+                        resumeAudioOnForeground = true
+                        scope.launch(kotlinx.coroutines.Dispatchers.IO) { receiver.stop() }
+                    }
+                }
+                Lifecycle.Event.ON_START -> {
+                    if (resumeAudioOnForeground && gameAudioActive && !receiver.isRunning) {
+                        resumeAudioOnForeground = false
+                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            if (!receiver.start()) gameAudioActive = false
+                        }
+                    }
+                }
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     DisposableEffect(micStreamer, gameAudioReceiver) {
         onDispose {
             micStreamer?.close()
             gameAudioReceiver?.close()
             micActive = false
             gameAudioActive = false
+            resumeAudioOnForeground = false
         }
     }
 

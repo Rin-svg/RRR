@@ -20,6 +20,7 @@ class RrrSessionCipher private constructor(
     val role: SessionRole,
     private var phoneToPcKey: ByteArray,
     private var pcToPhoneKey: ByteArray,
+    private var audioKey: ByteArray,
 ) : AutoCloseable {
     private var nextOutboundSequence = 0uL
     private var outboundExhausted = false
@@ -82,10 +83,17 @@ class RrrSessionCipher private constructor(
     }
 
     @Synchronized
+    fun copyAudioKey(): ByteArray {
+        checkOpen()
+        return audioKey.copyOf()
+    }
+
+    @Synchronized
     override fun close() {
         if (!closed) {
             phoneToPcKey.fill(0)
             pcToPhoneKey.fill(0)
+            audioKey.fill(0)
             closed = true
         }
     }
@@ -155,6 +163,7 @@ class RrrSessionCipher private constructor(
                 role = role,
                 phoneToPcKey = hkdfExpand(prk, PHONE_TO_PC_INFO),
                 pcToPhoneKey = hkdfExpand(prk, PC_TO_PHONE_INFO),
+                audioKey = hkdfExpand(prk, GAME_AUDIO_V2_INFO),
             )
         }
 
@@ -201,5 +210,6 @@ class RrrSessionCipher private constructor(
 
         private val PHONE_TO_PC_INFO = "RRR/v1/aes-256-gcm/phone-to-pc".toByteArray(Charsets.UTF_8)
         private val PC_TO_PHONE_INFO = "RRR/v1/aes-256-gcm/pc-to-phone".toByteArray(Charsets.UTF_8)
+        private val GAME_AUDIO_V2_INFO = "RRR/v2/aes-256-gcm/game-audio".toByteArray(Charsets.UTF_8)
     }
 }

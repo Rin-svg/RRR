@@ -288,6 +288,12 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
     /// <summary>Émis dès qu'un téléphone inconnu demande à s'appairer (HELLO).</summary>
     public event Action<string>? PairingRequested;
 
+    /// <summary>Notifié quand une session authentifiée J-PAKE est prête à recevoir l'audio chiffré v2.</summary>
+    public event Action<uint, byte[], IPAddress?>? AudioSessionActivated;
+
+    /// <summary>Notifié quand une session authentifiée se ferme ou expire.</summary>
+    public event Action<uint>? AudioSessionCleared;
+
     public async Task RunAsync(CancellationToken cancellationToken)
     {
         Console.WriteLine($"RRR écoute sur UDP :{((IPEndPoint)_udp.Client.LocalEndPoint!).Port}");
@@ -1131,6 +1137,11 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
             EndpointText: endpointText,
             PairingId: (byte[])session.PairingId.Clone(),
             DeviceType: requested));
+        if (session.Cipher is not null)
+        {
+            IPAddress? peerAddress = (session.Peer.Identity as IPEndPoint)?.Address;
+            AudioSessionActivated?.Invoke(session.SessionId, session.Cipher.CopyAudioKey(), peerAddress);
+        }
         return readyFrame;
     }
 
@@ -1391,6 +1402,7 @@ internal sealed class UdpCompanionServer : IAsyncDisposable
         bool hadDevice = session.Device is not null;
         if (_sessions.Remove(session.SessionId))
         {
+            AudioSessionCleared?.Invoke(session.SessionId);
             if (session.GamepadInjector is not null &&
                 ReferenceEquals(session.GamepadInjector, Volatile.Read(ref _activeViiperInjector)))
             {

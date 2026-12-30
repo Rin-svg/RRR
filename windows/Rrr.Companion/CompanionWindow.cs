@@ -1109,7 +1109,18 @@ internal sealed class CompanionWindow : Form
         {
             GameAudioLoopbackStatus a = _gameAudioStatusProvider();
             string startup = a.Startup ? " • démarrage" : string.Empty;
-            gameAudioLine = $"Son jeu PC → tél : {a.StatusMessage} • envoyés : {a.PacketsSent} • reçus : {a.PacketsReceived} • perdus/hors-ordre : {a.PacketsLost} • underruns : {a.Underruns} • rattrapages : {a.Overflows} • temps : {a.ElapsedMs / 1000} s • tampon min/max : {a.MinBufferMs}/{a.MaxBufferMs} ms{startup}";
+            string route = string.IsNullOrEmpty(a.OutputRoute) ? string.Empty : $" • sortie : {a.OutputRoute}";
+            string fmt = string.IsNullOrEmpty(a.SourceFormat) ? string.Empty : $" • src : {a.SourceFormat}";
+            string tone = a.TestToneEnabled ? " • TEST 1 kHz" : string.Empty;
+            string prof = string.IsNullOrEmpty(a.Profile) ? string.Empty : $" • profil : {a.Profile.ToUpperInvariant()}";
+            string sec = a.SecuredV2 ? "v2 AES-GCM" : "v1";
+            string red = a.RedundancyPacketsSent > 0 ? $", red : {a.RedundancyPacketsSent}" : string.Empty;
+            string rej = a.RejectedPackets > 0 ? $", rej : {a.RejectedPackets}" : string.Empty;
+            string ver = a.VersionMismatchPackets > 0 ? $", verMismatch : {a.VersionMismatchPackets}" : string.Empty;
+            gameAudioLine =
+                $"Son jeu PC → tél [{sec}{prof}] : {a.StatusMessage}{tone}{fmt}{route} • envoyés : {a.PacketsSent} (sil : {a.SilenceFramesSent}{red}, disc : {a.Discontinuities}, file : {a.QueueDepthMs} ms/{a.QueueOverflows}, err : {a.SendErrors}, clip : {a.ClippedSamples}, lag : {a.MaxPacerLagMs:0.0} ms{rej}{ver})\n" +
+                $"reçus : {a.PacketsReceived} • perdus : {a.PacketsLost} • hors-ordre : {a.OutOfOrderPackets} • underruns gigue/AT : {a.Underruns}/{a.AudioTrackUnderruns} • rattrapages/rép/plc : {a.Overflows}/{a.Repeats}/{a.ConcealedFrames}\n" +
+                $"dérive : {a.DriftPpm:+#;-#;0} ppm • tampon : {a.BufferMs}/{a.TargetBufferMs} ms (AT {a.TrackBufferMs} ms, min/max {a.MinBufferMs}/{a.MaxBufferMs} ms) • temps : {a.ElapsedMs / 1000} s{startup}";
         }
 
         string summary =
