@@ -26,5 +26,6 @@ class MainActivity : ComponentActivity() {
                 RrrApp(discovery = remember { AndroidPcDiscovery(applicationContext) })
             }
         }
+        MiseAJour.verifier(this)
     }
 }
