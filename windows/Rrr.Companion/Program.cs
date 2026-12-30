@@ -61,6 +61,8 @@ internal static class Program
             udpServer.DeviceConnected += window.SetDeviceConnected;
             udpServer.DeviceDisconnected += window.SetDeviceDisconnected;
             udpServer.PairingRequested += window.NotifyPairingRequested;
+            udpServer.AudioSessionActivated += gameAudioSender.AuthorizeSession;
+            udpServer.AudioSessionCleared += gameAudioSender.RevokeSession;
             window.ConfigureActions(
                 udpServer.DisconnectActiveSessionsAsync,
                 udpServer.ForgetDeviceAsync);

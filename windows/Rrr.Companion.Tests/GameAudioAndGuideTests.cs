@@ -23,20 +23,112 @@ public sealed class GameAudioAndGuideTests
     public void RecognizesSubscribeAndUnsubscribeTokens()
     {
         Assert.True(GameAudioLoopbackSender.IsSubscribePacket(Encoding.ASCII.GetBytes("RRR_AUD1")));
+        Assert.True(GameAudioLoopbackSender.IsSubscribePacket(Encoding.ASCII.GetBytes("SUB mode=usb")));
         Assert.True(GameAudioLoopbackSender.IsUnsubscribePacket(Encoding.ASCII.GetBytes("RRR_AUD0")));
-        Assert.False(GameAudioLoopbackSender.IsSubscribePacket(Encoding.ASCII.GetBytes("RRR_AUD0")));
+        Assert.True(GameAudioLoopbackSender.IsUnsubscribePacket(Encoding.ASCII.GetBytes("UNSUB")));
         Assert.Equal(45802, GameAudioLoopbackSender.DefaultPort);
         Assert.Equal(48_000, GameAudioLoopbackSender.OutputSampleRate);
+        Assert.Equal(2, GameAudioLoopbackSender.OutputChannels);
+        Assert.Equal(5, GameAudioLoopbackSender.FrameDurationMs);
+        Assert.Equal(240, GameAudioLoopbackSender.FrameSamplesPerChannel);
         Assert.Equal(960, GameAudioLoopbackSender.FrameBytes);
-        Assert.Equal(964, GameAudioLoopbackSender.PacketBytes);
+        Assert.Equal(994, GameAudioLoopbackSender.PacketBytes);
         Assert.Equal(256 * 1024, GameAudioLoopbackSender.SocketSendBufferBytes);
+    }
+
+    [Fact]
+    public void ProtocolV2SealsOpensAndRejectsTamperingAndWrongSession()
+    {
+        byte[] prk = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
+        using RrrSessionCipher cipher = RrrSessionCipher.FromPrk(42u, RrrSessionRole.Pc, prk);
+        byte[] audioKey = cipher.CopyAudioKey();
+        Assert.Equal(32, audioKey.Length);
+
+        byte[] pcm = Enumerable.Range(0, GameAudioProtocol.FramePcmBytes).Select(i => (byte)(i & 0xff)).ToArray();
+        byte[] packet = new byte[GameAudioProtocol.AudioPacketBytes];
+        int len = GameAudioProtocol.SealPacket(
+            audioKey, 42u, GameAudioProtocol.TypeAudio, GameAudioProtocol.FlagStart,
+            7u, 7u * 240u, pcm, packet, fromPhone: false);
+        Assert.Equal(994, len);
+        Assert.True(len < GameAudioProtocol.MaxPacketBytes);
+
+        byte[] plain = new byte[GameAudioProtocol.FramePcmBytes];
+        Assert.True(GameAudioProtocol.TryOpenPacket(audioKey, 42u, packet, plain, out AudioPacketHeader h, out int plainLen, fromPhone: false));
+        Assert.Equal(GameAudioProtocol.TypeAudio, h.Type);
+        Assert.Equal(7u, h.Sequence);
+        Assert.Equal(GameAudioProtocol.FramePcmBytes, plainLen);
+        Assert.Equal(pcm, plain);
+
+        // Mauvaise direction, mauvaise session, falsification -> rejetés.
+        Assert.False(GameAudioProtocol.TryOpenPacket(audioKey, 42u, packet, plain, out _, out _, fromPhone: true));
+        Assert.False(GameAudioProtocol.TryOpenPacket(audioKey, 99u, packet, plain, out _, out _, fromPhone: false));
+        byte[] tampered = (byte[])packet.Clone();
+        tampered[30] ^= 0x01;
+        Assert.False(GameAudioProtocol.TryOpenPacket(audioKey, 42u, tampered, plain, out _, out _, fromPhone: false));
+
+        // Marqueur silence = 34 octets.
+        byte[] silPkt = new byte[GameAudioProtocol.SilencePacketBytes];
+        int silLen = GameAudioProtocol.SealPacket(audioKey, 42u, GameAudioProtocol.TypeSilence, 0, 8u, 8u * 240u, ReadOnlySpan<byte>.Empty, silPkt, fromPhone: false);
+        Assert.Equal(34, silLen);
+        Assert.True(GameAudioProtocol.TryOpenPacket(audioKey, 42u, silPkt, plain, out AudioPacketHeader sh, out int spl, fromPhone: false));
+        Assert.Equal(GameAudioProtocol.TypeSilence, sh.Type);
+        Assert.Equal(0, spl);
+
+        // Détection de version incompatible.
+        Assert.True(GameAudioProtocol.HasKnownMagicButWrongVersion([0x52, 0x99, 0, 0]));
+    }
+
+    [Fact]
+    public void DownmixesSurroundToStereoPreservingSpatializationAndDroppingLfe()
+    {
+        // 5.1 : LFE seul -> silence stéréo.
+        GameAudioLoopbackSender.DownmixToStereo([0f, 0f, 0f, 1f, 0f, 0f], out float l, out float r);
+        Assert.Equal(0f, l, 5);
+        Assert.Equal(0f, r, 5);
+
+        // 5.1 : avant gauche seul -> l > r (r == 0).
+        GameAudioLoopbackSender.DownmixToStereo([1f, 0f, 0f, 0f, 0f, 0f], out l, out r);
+        Assert.True(l > 0.3f && r == 0f, $"l={l}, r={r}");
+
+        // 5.1 : dialogue central -> l == r.
+        GameAudioLoopbackSender.DownmixToStereo([0f, 0f, 1f, 0f, 0f, 0f], out l, out r);
+        Assert.Equal(l, r, 5);
+        Assert.True(l > 0.2f);
+
+        // 5.1 / 7.1 : gain unitaire.
+        GameAudioLoopbackSender.DownmixToStereo([1f, 1f, 1f, 1f, 1f, 1f], out l, out r);
+        Assert.Equal(1f, l, 4);
+        Assert.Equal(1f, r, 4);
+        GameAudioLoopbackSender.DownmixToStereo([1f, 1f, 1f, 1f, 1f, 1f, 1f, 1f], out l, out r);
+        Assert.Equal(1f, l, 4);
+        Assert.Equal(1f, r, 4);
+    }
+
+    [Fact]
+    public void ResamplesStereoAcrossBufferBoundary()
+    {
+        float[] src1 = [0f, 0f, 1f, -1f]; // 2 paires L/R
+        float[] src2 = [1f, -1f, 0f, 0f];
+        double pos = 0;
+        float prevL = 0f, prevR = 0f;
+        short[] dst = new short[16];
+        int n1 = GameAudioLoopbackSender.ResampleStereoLinear(src1, 0.5, ref pos, ref prevL, ref prevR, dst);
+        Assert.Equal(4, n1); // 2 paires
+        Assert.Equal((short)0, dst[0]);
+        Assert.Equal((short)0, dst[1]);
+        Assert.Equal((short)16384, dst[2]);
+        Assert.Equal((short)-16384, dst[3]);
+        int n2 = GameAudioLoopbackSender.ResampleStereoLinear(src2, 0.5, ref pos, ref prevL, ref prevR, dst);
+        Assert.Equal(8, n2); // 4 paires
+        Assert.Equal((short)32767, dst[0]);
+        Assert.Equal((short)-32767, dst[1]);
     }
 
     [Fact]
     public void FramePacerSpacesFramesAtTenMillis()
     {
         using System.Threading.CancellationTokenSource cancellation = new();
-        GameAudioLoopbackSender.FramePacer pacer = new(GameAudioLoopbackSender.FrameDurationMs);
+        GameAudioLoopbackSender.FramePacer pacer = new(10);
 
         System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
         pacer.WaitForNextFrame(cancellation.Token);
@@ -49,7 +141,6 @@ public sealed class GameAudioAndGuideTests
         }
 
         long elapsedMs = watch.ElapsedMilliseconds;
-        // 4 trames espacées de 10 ms : au moins ~35 ms, sans blocage excessif.
         Assert.True(elapsedMs >= 30, $"Cadence trop rapide (mesuré {elapsedMs} ms)");
         Assert.True(elapsedMs < 500, $"Cadence trop lente (mesuré {elapsedMs} ms)");
     }
@@ -82,7 +173,6 @@ public sealed class GameAudioAndGuideTests
     [Fact]
     public void ResamplesLinearlyAcrossBufferBoundary()
     {
-        // Source 0, 1 -> 2 échantillons ; pas 0,5 simule une montée en fréquence (48 kHz -> 96 kHz).
         float[] source1 = [0f, 1f];
         float[] source2 = [1f, 0f];
         double position = 0;
@@ -90,14 +180,14 @@ public sealed class GameAudioAndGuideTests
         short[] output = new short[16];
 
         int produced1 = GameAudioLoopbackSender.ResampleLinear(source1, 0.5, ref position, ref previous, output);
-        Assert.Equal(2, produced1); // positions 0 et 0,5
+        Assert.Equal(2, produced1);
         Assert.Equal((short)0, output[0]);
         Assert.Equal((short)16384, output[1]);
         Assert.Equal(-1.0, position, 6);
         Assert.Equal(1f, previous);
 
         int produced2 = GameAudioLoopbackSender.ResampleLinear(source2, 0.5, ref position, ref previous, output);
-        Assert.Equal(4, produced2); // positions -1, -0,5, 0, 0,5
+        Assert.Equal(4, produced2);
         Assert.Equal((short)32767, output[0]);
         Assert.Equal((short)32767, output[1]);
         Assert.Equal((short)32767, output[2]);
@@ -107,7 +197,7 @@ public sealed class GameAudioAndGuideTests
     [Fact]
     public void ParsesPhoneDiagnosticsAndWritesSequenceHeader()
     {
-        byte[] header = new byte[GameAudioLoopbackSender.HeaderBytes];
+        byte[] header = new byte[4];
         GameAudioLoopbackSender.WriteSequenceHeader(header, 0x01020304);
         Assert.Equal((byte)0x04, header[0]);
         Assert.Equal((byte)0x01, header[3]);
@@ -123,19 +213,118 @@ public sealed class GameAudioAndGuideTests
         Assert.Equal(20, diagnostics.MinBufferMs);
         Assert.Equal(95, diagnostics.MaxBufferMs);
         Assert.False(diagnostics.Startup);
-        // Ancien format sans les champs de tampon : valeurs par défaut.
+
         byte[] legacy = Encoding.ASCII.GetBytes("RRR_DIAG rx=5 lost=0 under=0 over=0");
         Assert.True(GameAudioLoopbackSender.TryParseDiagnostics(legacy, out GameAudioDiagnostics old));
         Assert.Equal(5, old.Received);
         Assert.Equal(0, old.ElapsedMs);
         Assert.False(old.Startup);
-        // Marqueur de démarrage.
+
         byte[] startReport = Encoding.ASCII.GetBytes("RRR_DIAG rx=5 lost=0 under=1 over=1 ms=1500 min=0 max=70 start=1");
         Assert.True(GameAudioLoopbackSender.TryParseDiagnostics(startReport, out GameAudioDiagnostics started));
         Assert.True(started.Startup);
         Assert.Equal(1500, started.ElapsedMs);
         Assert.Equal(70, started.MaxBufferMs);
         Assert.False(GameAudioLoopbackSender.TryParseDiagnostics("RRR_AUD1"u8, out _));
+
+        byte[] extended = Encoding.ASCII.GetBytes(
+            "RRR_DIAG rx=500 lost=2 ooo=3 under=1 audunder=4 over=0 rep=0 plc=2 ms=5000 min=40 max=80 buf=58 tgt=60 tbuf=80 ratio=-420 route=wired prof=usb start=0");
+        Assert.True(GameAudioLoopbackSender.TryParseDiagnostics(extended, out GameAudioDiagnostics ext));
+        Assert.Equal(500, ext.Received);
+        Assert.Equal(2, ext.Lost);
+        Assert.Equal(3, ext.OutOfOrder);
+        Assert.Equal(1, ext.Underruns);
+        Assert.Equal(4, ext.AudioTrackUnderruns);
+        Assert.Equal(2, ext.ConcealedFrames);
+        Assert.Equal(58, ext.BufferMs);
+        Assert.Equal(60, ext.TargetBufferMs);
+        Assert.Equal(80, ext.TrackBufferMs);
+        Assert.Equal(-420, ext.DriftPpm);
+        Assert.Equal("wired", ext.OutputRoute);
+        Assert.Equal("usb", ext.Profile);
+    }
+
+    [Fact]
+    public void RingBufferIsBoundedAndDropsOldestSamples()
+    {
+        GameAudioLoopbackSender.PcmRingBuffer ring = new(capacitySamples: 100, trimHighSamples: 80, trimTargetSamples: 40);
+        short[] chunk1 = Enumerable.Range(1, 60).Select(i => (short)i).ToArray();
+        short[] chunk2 = Enumerable.Range(61, 40).Select(i => (short)i).ToArray();
+
+        ring.Write(chunk1);
+        Assert.Equal(60, ring.AvailableSamples);
+        Assert.Equal(0, ring.Overflows);
+
+        ring.Write(chunk2);
+        Assert.Equal(40, ring.AvailableSamples);
+        Assert.True(ring.Overflows >= 1);
+
+        short[] outBuf = new short[40];
+        Assert.Equal(40, ring.Read(outBuf));
+        Assert.Equal((short)61, outBuf[0]);
+        Assert.Equal((short)100, outBuf[39]);
+        Assert.Equal(0, ring.AvailableSamples);
+    }
+
+    [Fact]
+    public void DownmixesSurroundChannelsWithItuCoefficientsAndDropsLfe()
+    {
+        float[] lfeOnly51 = [0f, 0f, 0f, 1.0f, 0f, 0f];
+        Assert.Equal(0f, GameAudioLoopbackSender.DownmixToMono(lfeOnly51), 5);
+        Assert.Equal(1f, GameAudioLoopbackSender.DownmixToMono([1f, 1f, 1f, 1f, 1f, 1f]), 4);
+        float center = GameAudioLoopbackSender.DownmixToMono([0f, 0f, 1f, 0f, 0f, 0f]);
+        float rear = GameAudioLoopbackSender.DownmixToMono([0f, 0f, 0f, 0f, 1f, 0f]);
+        Assert.True(center > rear * 1.9f, $"center={center}, rear={rear}");
+        Assert.Equal(0f, GameAudioLoopbackSender.DownmixToMono([0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f]), 5);
+        Assert.Equal(1f, GameAudioLoopbackSender.DownmixToMono([1f, 1f, 1f, 1f, 1f, 1f, 1f, 1f]), 4);
+    }
+
+    [Fact]
+    public void AntiAliasFilterAttenuatesHighFrequencyBeforeDownsampling()
+    {
+        const double srcRate = 96_000.0;
+        GameAudioLoopbackSender.BiquadLowPass filter = new(srcRate, 20_000.0);
+
+        double lowEnergy = 0.0;
+        double highEnergy = 0.0;
+        for (int i = 0; i < 4000; i++)
+        {
+            float filteredLow = filter.Process(MathF.Sin((float)(2.0 * Math.PI * 1_000.0 * i / srcRate)));
+            if (i >= 1000) lowEnergy += filteredLow * filteredLow;
+        }
+
+        filter = new(srcRate, 20_000.0);
+        for (int i = 0; i < 4000; i++)
+        {
+            float filteredHigh = filter.Process(MathF.Sin((float)(2.0 * Math.PI * 40_000.0 * i / srcRate)));
+            if (i >= 1000) highEnergy += filteredHigh * filteredHigh;
+        }
+
+        Assert.True(lowEnergy > 1400.0, $"1 kHz trop atténué: {lowEnergy}");
+        Assert.True(highEnergy < 40.0, $"40 kHz insuffisamment atténué: {highEnergy}");
+    }
+
+    [Fact]
+    public void SoftLimiterAndStereoTestToneGeneratorBehaveCleanly()
+    {
+        long clipped = 0;
+        Assert.Equal(0.5f, GameAudioLoopbackSender.SoftLimit(0.5f, ref clipped), 6);
+        Assert.Equal(0, clipped);
+        float limited = GameAudioLoopbackSender.SoftLimit(2.5f, ref clipped);
+        Assert.True(limited > 0.90f && limited <= 1.0f, $"limited={limited}");
+        Assert.Equal(1, clipped);
+        Assert.Equal(0f, GameAudioLoopbackSender.SoftLimit(float.NaN, ref clipped));
+
+        // Sinusoïde stéréo 1 kHz continue sur deux trames de 5 ms (240 échantillons/canal = 5 périodes exactes).
+        double phase = 0.0;
+        short[] frame1 = new short[GameAudioLoopbackSender.FrameSamples];
+        short[] frame2 = new short[GameAudioLoopbackSender.FrameSamples];
+        GameAudioLoopbackSender.GenerateTestToneFrame(frame1, ref phase);
+        GameAudioLoopbackSender.GenerateTestToneFrame(frame2, ref phase);
+        Assert.Equal((short)0, frame1[0]);
+        Assert.Equal(frame1[0], frame1[1]);
+        Assert.True(Math.Abs(frame2[0]) <= 2, $"continuité phase: frame2[0]={frame2[0]}");
+        Assert.True(frame1.Max() >= GameAudioLoopbackSender.TestToneAmplitude - 5);
     }
 
     [Fact]

@@ -32,6 +32,7 @@ public sealed class RrrSessionCipher : IDisposable
     private readonly RrrSessionRole _role;
     private readonly byte[] _phoneToPcKey;
     private readonly byte[] _pcToPhoneKey;
+    private readonly byte[] _audioKey;
     private ulong _nextOutboundSequence;
     private ulong? _lastInboundSequence;
     private bool _outboundExhausted;
@@ -58,6 +59,13 @@ public sealed class RrrSessionCipher : IDisposable
         _role = role;
         _phoneToPcKey = CryptoPrimitives.HkdfExpand(prk, "RRR/v1/aes-256-gcm/phone-to-pc", KeyLength);
         _pcToPhoneKey = CryptoPrimitives.HkdfExpand(prk, "RRR/v1/aes-256-gcm/pc-to-phone", KeyLength);
+        _audioKey = CryptoPrimitives.HkdfExpand(prk, "RRR/v2/aes-256-gcm/game-audio", KeyLength);
+    }
+
+    public byte[] CopyAudioKey()
+    {
+        ThrowIfDisposed();
+        return (byte[])_audioKey.Clone();
     }
 
     public uint SessionId { get; }
@@ -190,6 +198,7 @@ public sealed class RrrSessionCipher : IDisposable
 
         CryptographicOperations.ZeroMemory(_phoneToPcKey);
         CryptographicOperations.ZeroMemory(_pcToPhoneKey);
+        CryptographicOperations.ZeroMemory(_audioKey);
         _disposed = true;
     }
 
