@@ -682,26 +682,26 @@ flowchart LR
 
 ## 📦 Installation
 
-Cette section installe RRR à partir de la version officielle **[RRR v1.2.4](https://github.com/Rin-svg/RRR/releases/tag/APP-RRR-v1.2.4)**.
+Cette section installe RRR à partir de la version officielle **[RRR v1.2.5](https://github.com/Rin-svg/RRR/releases/tag/APP-RRR-v1.2.5)**.
 
-> **Assets de la version officielle RRR v1.2.4 (29/12/2026)** : l'APK corrige « Application non installée » — il est signé avec une clé de signature stable (`android/keystore/rrr-release.jks`, hors dépôt Git) et construit en release (minifié). Le code de l'application est identique à la v1.2.3. Le compagnon Windows est reconstruit et recompressé pour la v1.2.4 ; son archive s'extrait sans erreur. L'exécutable `Rrr.Companion.exe` n'est pas signé numériquement (signature Authenticode absente, aucun certificat de signature de code disponible).
+> **Assets de la version officielle RRR v1.2.5 (30/12/2026)** : l'APK est construit en release (minifié) et signé avec une nouvelle clé de signature stable (`android/keystore/rrr-release.jks`, hors dépôt Git). La signature a changé : si la v1.2.4 ou une version antérieure est installée, la désinstaller une seule fois avant d'installer la v1.2.5. Cette version apporte l'appairage multiple (jusqu'à 5 appareils), le confort de jeu, la durée de pression minimale, les modes VIIPER et le compagnon portable. Le compagnon Windows est fourni en version autonome `win-x64` (runtime .NET inclus). L'exécutable `Rrr.Companion.exe` n'est pas signé numériquement (signature Authenticode absente, aucun certificat de signature de code disponible).
 >
 > | Asset | Taille | Contenu |
 > |---|---:|---|
-> | [`APP-RRR-v1.2.4.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.4/APP-RRR-v1.2.4.apk) | 9 590 310 octets (≈ 9,1 Mio) | Application Android (release signée) : même code que la v1.2.3 (manette arcade, correctif audio + fondu entrant après perte, diagnostics étendus), clé de signature stable |
-> | [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.4/RRR-Compagnon-win-x64.zip) | 110 427 507 octets (≈ 105,3 Mio) | Compagnon Windows portable (runtime .NET 10.0.15, VIIPER, VB-CABLE ; `LISEZ-MOI.txt` v1.2.4), archive reconstruite (extraction vérifiée) |
+> | [`APP-RRR-v1.2.5.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.5/APP-RRR-v1.2.5.apk) | 9 705 034 octets (≈ 9,3 Mio) | Application Android (release signée) : appairage multiple, confort de jeu, durée de pression minimale, modes VIIPER, statistiques de latence |
+> | [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.5/RRR-Compagnon-win-x64.zip) | 90 187 934 octets (≈ 86,0 Mio) | Compagnon Windows portable (runtime .NET 10.0.15, VIIPER, VB-CABLE ; `Lancer-RRR-Compagnon.bat`), publication autonome `win-x64` |
 >
 > **Empreintes SHA-256** :
 >
-> - `APP-RRR-v1.2.4.apk` → `b84a926afa6d83cce074bb894e3d015c5d1199777f489884bdf9689884ed82ed`
-> - `RRR-Compagnon-win-x64.zip` → `f995565819e559633f93d7a205f3ed93fe7674a7573fad4b4bd1fb109df73999`
+> - `APP-RRR-v1.2.5.apk` → `26a3f9500ee0c59714ade443552276c0fdaf2f8d3a66959ea173b5bf860ef026`
+> - `RRR-Compagnon-win-x64.zip` → `f4680982e4a4e7334ffa51417e4327e112a2a0f661359edf4c2fa468e71ca306`
 >
-> **Validation (29/12/2026)** : build release signé installé et lancé sur un téléphone Android (Samsung SM-A175F) ; `./gradlew :app:testDebugUnitTest` → **226/226** OK et `dotnet test` → **118/118** OK.
+> **Validation (30/12/2026)** : build release signé (`apksigner verify` OK, certificat `CN=RRR, O=RRR, C=FR`) et archive du compagnon vérifiée (`testzip` OK, 281 fichiers).
 >
-> **Paquet GitHub** : [paquet `rrr` — version 1.2.4](https://github.com/Rin-svg/RRR/pkgs/container/rrr?tag=1.2.4) (`ghcr.io/rin-svg/rrr:1.2.4`, tags `1.2.4` et `latest`). Le paquet est aligné sur la release : mêmes fichiers, mêmes tailles, mêmes empreintes SHA-256. Pour télécharger les deux fichiers dans le dossier courant :
+> **Paquet GitHub** : [paquet `rrr` — version 1.2.5](https://github.com/Rin-svg/RRR/pkgs/container/rrr?tag=1.2.5) (`ghcr.io/rin-svg/rrr:1.2.5`, tags `1.2.5` et `latest`). Le paquet est aligné sur la release : mêmes fichiers, mêmes tailles, mêmes empreintes SHA-256. Pour télécharger les deux fichiers dans le dossier courant :
 >
 > ```bash
-> oras pull ghcr.io/rin-svg/rrr:1.2.4
+> oras pull ghcr.io/rin-svg/rrr:1.2.5
 > ```
 >
 > Le paquet est public : aucun jeton n'est nécessaire. Le workflow `.github/workflows/publish-package.yml` republie le paquet `ghcr.io/rin-svg/rrr` (tags version et `latest`) avec `GITHUB_TOKEN`. Il compare les empreintes SHA-256 du paquet à celles de la dernière release à chaque release publiée ou modifiée, toutes les 30 minutes, et quand on le lance à la main. Il ne republie que si les empreintes diffèrent.
@@ -710,8 +710,8 @@ Cette section installe RRR à partir de la version officielle **[RRR v1.2.4](htt
 
 **Prérequis :** Windows 10 ou 11 64 bits, un réseau Wi‑Fi ou un câble USB vers le téléphone, et le Bluetooth pour le mode RFCOMM.
 
-1. Télécharge [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.4/RRR-Compagnon-win-x64.zip) dans la release.
-2. Extrais l'archive dans un dossier, par exemple `C:\RRR-Compagnon`. Elle contient `dotnet\` (runtime .NET 10 portable, rien à installer), `ThirdParty\VIIPER\`, `ThirdParty\VBCABLE\`, `Lancer-RRR-Compagnon.bat` et `LISEZ-MOI.txt`.
+1. Télécharge [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.5/RRR-Compagnon-win-x64.zip) dans la release.
+2. Extrais l'archive dans un dossier, par exemple `C:\RRR-Compagnon`. Elle contient `Rrr.Companion.exe`, le runtime .NET 10 autonome, `ThirdParty\VIIPER\`, `ThirdParty\VBCABLE\` et `Lancer-RRR-Compagnon.bat`.
 3. Lance le compagnon avec `Lancer-RRR-Compagnon.bat`. Le compagnon écoute sur UDP `45800` et RFCOMM, et prépare le service de manettes virtuelles VIIPER.
 
    En PowerShell, l'extraction et le lancement se font avec :
@@ -734,7 +734,7 @@ Cette section installe RRR à partir de la version officielle **[RRR v1.2.4](htt
 
 **Prérequis :** Android 9 ou plus et le compagnon lancé sur le PC.
 
-1. Télécharge [`APP-RRR-v1.2.4.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.4/APP-RRR-v1.2.4.apk) dans la release. Le build Gradle `./gradlew :app:assembleRelease` produit ce fichier sous le nom `RRR.apk`.
+1. Télécharge [`APP-RRR-v1.2.5.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.5/APP-RRR-v1.2.5.apk) dans la release. Le build Gradle `./gradlew :app:assembleRelease` produit ce fichier sous le nom `RRR.apk`.
 2. Sur le téléphone, autorise l'installation d'applications inconnues pour le navigateur ou le gestionnaire de fichiers, puis ouvre l'APK et installe-le. Si une version antérieure signée avec une autre clé de debug est déjà installée, la désinstaller une seule fois.
 3. Ouvre RRR, choisis le périphérique (Clavier, Souris, Manette Xbox, Manette arcade, PS4 ou PS5), puis le mode :
    - **Wi‑Fi (UDP)** : le téléphone et le PC sur le même réseau (par exemple le point d'accès Wi‑Fi du téléphone).
@@ -752,7 +752,7 @@ L'APK publié est signé avec une **clé de signature stable**, gardée hors du 
 - Sans fichier de propriétés, la configuration lit les variables `RRR_KEYSTORE_FILE`, `RRR_KEYSTORE_PASSWORD`, `RRR_KEY_ALIAS` et `RRR_KEY_PASSWORD`.
 - Construire l'APK signé : `./gradlew :app:assembleRelease` (sortie `android/app/build/outputs/apk/release/RRR.apk`).
 - Vérifier la signature : `apksigner verify --print-certs RRR.apk`.
-- Le numéro de version est `1.2.4` (`versionCode` 2). Publier l'APK signé comme nouvel asset de release, puis pointer le site vitrine sur ce nouvel asset (`suivi.js`).
+- Le numéro de version est `1.2.5` (`versionCode` 3). Publier l'APK signé comme nouvel asset de release, puis pointer le site vitrine sur ce nouvel asset (`suivi.js`).
 - Une version déjà installée avec une autre clé (anciens APK de debug) doit être désinstallée une seule fois ; les appairages enregistrés sont alors perdus.
 
 ### ✅ Vérification rapide
