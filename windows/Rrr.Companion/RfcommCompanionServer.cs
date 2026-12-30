@@ -102,19 +102,15 @@ internal sealed class RfcommCompanionServer(
         Guid connectionId = Guid.NewGuid();
         StreamSocket socket = args.Socket;
 
-        // Libération immédiate de la session précédente : quand le téléphone passe du
-        // clavier/souris à la manette (ou se reconnecte), l'ancien canal peut encore être en
-        // cours de fermeture ou inactif. On le ferme tout de suite, sans attendre sa fin de
-        // fermeture, pour accepter la nouvelle connexion sans jamais bloquer l'écoute.
-        int released = ReleasePreviousConnections();
-
+        // Plusieurs téléphones peuvent rester connectés en Bluetooth en même temps :
+        // on n'en ferme aucun à l'arrivée d'une nouvelle connexion. La limite de cinq
+        // appareils et le remplacement d'une ancienne session du même appareil sont
+        // gérés par le serveur de sessions commun.
         CancellationTokenSource connectionCancellation =
             CancellationTokenSource.CreateLinkedTokenSource(_connectionCancellation.Token);
         _sockets[connectionId] = socket;
         _connectionCancellations[connectionId] = connectionCancellation;
-        Report(released > 0
-            ? $"Client Bluetooth RFCOMM connecté ({released} ancienne(s) session(s) libérée(s))."
-            : "Client Bluetooth RFCOMM connecté.");
+        Report("Client Bluetooth RFCOMM connecté.");
         Task connection = Task.Run(
             () => HandleConnectionAsync(connectionId, socket, connectionCancellation));
         _connections[connectionId] = connection;
@@ -134,43 +130,6 @@ internal sealed class RfcommCompanionServer(
             CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
-    }
-
-    /// <summary>
-    /// Ferme immédiatement les connexions RFCOMM déjà ouvertes (sans les attendre) : la
-    /// nouvelle connexion entrante les remplace et l'écoute reste disponible.
-    /// </summary>
-    private int ReleasePreviousConnections()
-    {
-        int released = 0;
-        foreach (Guid previousId in _sockets.Keys.ToArray())
-        {
-            if (_connectionCancellations.TryRemove(previousId, out CancellationTokenSource? previousCancellation))
-            {
-                try
-                {
-                    previousCancellation.Cancel();
-                }
-                catch (ObjectDisposedException)
-                {
-                }
-            }
-
-            if (_sockets.TryRemove(previousId, out StreamSocket? previousSocket))
-            {
-                try
-                {
-                    previousSocket.Dispose();
-                }
-                catch (Exception)
-                {
-                }
-
-                released++;
-            }
-        }
-
-        return released;
     }
 
     private async Task HandleConnectionAsync(

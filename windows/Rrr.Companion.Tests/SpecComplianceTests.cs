@@ -202,9 +202,9 @@ public sealed class SpecComplianceTests
         Assert.True(sw.ElapsedMilliseconds < 500, $"Injection trop lente : {sw.ElapsedMilliseconds} ms");
     }
 
-    // ── Étapes I & J : remplacement même PairingId, PC occupé, manette conservée 30 s ─
+    // ── Étapes I & J : remplacement même PairingId, plusieurs téléphones simultanés, manette conservée 30 s ─
     [Fact]
-    public async Task SamePhoneReplacesAndReusesGamepad_OtherPhoneRejected_Close0x00Disposes()
+    public async Task SamePhoneReplacesAndReusesGamepad_OtherPhoneOpensOwnSession_Close0x00Disposes()
     {
         string tempDir = Path.Combine(Path.GetTempPath(), $"rrr-spec-{Guid.NewGuid():N}");
         Directory.CreateDirectory(tempDir);
@@ -244,15 +244,16 @@ public sealed class SpecComplianceTests
             Assert.Equal(1, createdCount);
             Assert.Equal(0, disposedCount);
 
-            // Autre téléphone -> ERROR 0x0008 (PC déjà utilisé).
+            // Autre téléphone -> accepté en même temps, avec sa propre session et sa propre manette.
             using UdpClient phoneB = new(new IPEndPoint(IPAddress.Loopback, 0));
             string codeB = pairingCodes.GetActiveCode();
             using RrrSessionCipher cipherB = await HandshakeAsync(phoneB, companion, phoneBId, codeB, cancellation.Token);
             await phoneB.SendAsync(cipherB.Seal(RrrMessageType.Open, [(byte)RrrDeviceType.Xbox]), companion, cancellation.Token);
             byte[] busyBytes = (await phoneB.ReceiveAsync(cancellation.Token)).Buffer;
-            Assert.True(cipherB.TryOpen(busyBytes, out RrrPacket? busyPacket, out byte[]? busyPayload));
-            Assert.Equal(RrrMessageType.Error, busyPacket!.Type);
-            Assert.Equal((ushort)0x0008, BinaryPrimitives.ReadUInt16BigEndian(busyPayload));
+            Assert.True(cipherB.TryOpen(busyBytes, out RrrPacket? busyPacket, out _));
+            Assert.Equal(RrrMessageType.Ready, busyPacket!.Type);
+            Assert.Equal(2, createdCount);
+            Assert.Equal(0, disposedCount);
 
             // Même téléphone (phoneAId) -> remplace et réutilise la manette parquée !
             using UdpClient phoneA2 = new(new IPEndPoint(IPAddress.Loopback, 0));
@@ -262,7 +263,7 @@ public sealed class SpecComplianceTests
             using RrrSessionCipher cipherA2 = await HandshakeAsync(phoneA2, companion, phoneAId, secretA, cancellation.Token);
             await phoneA2.SendAsync(cipherA2.Seal(RrrMessageType.Open, [(byte)RrrDeviceType.Xbox]), companion, cancellation.Token);
             Assert.Equal(RrrMessageType.Ready, RrrFrame.Decode((await phoneA2.ReceiveAsync(cancellation.Token)).Buffer).Type);
-            Assert.Equal(1, createdCount);
+            Assert.Equal(2, createdCount);
             Assert.Equal(0, disposedCount);
 
             // CLOSE 0x03 (abandon) -> conserve la manette parquée.
@@ -275,7 +276,7 @@ public sealed class SpecComplianceTests
             using RrrSessionCipher cipherA3 = await HandshakeAsync(phoneA3, companion, phoneAId, secretA, cancellation.Token);
             await phoneA3.SendAsync(cipherA3.Seal(RrrMessageType.Open, [(byte)RrrDeviceType.Xbox]), companion, cancellation.Token);
             Assert.Equal(RrrMessageType.Ready, RrrFrame.Decode((await phoneA3.ReceiveAsync(cancellation.Token)).Buffer).Type);
-            Assert.Equal(1, createdCount);
+            Assert.Equal(2, createdCount);
             Assert.Equal(0, disposedCount);
 
             // CLOSE 0x00 (utilisateur) -> détruit immédiatement la manette virtuelle !
