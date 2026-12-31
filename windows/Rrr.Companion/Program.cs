@@ -75,7 +75,6 @@ internal static class Program
                 enabled => udpServer.GuideGameBarShortcutEnabled = enabled,
                 udpServer.GuideGameBarShortcutEnabled);
 
-            bool bluetoothReady = false;
             RfcommCompanionServer? rfcommServer = null;
             List<Task> servers =
             [
@@ -86,21 +85,25 @@ internal static class Program
 
             if (bluetoothAddress is not null)
             {
-                try
-                {
-                    rfcommServer = new RfcommCompanionServer(
-                        udpServer,
-                        window.ReportStatus,
-                        listeningStarted: () => window.UpdateRfcommStatus(
-                            "écoute active — le serveur démarre automatiquement avec le compagnon"));
-                    bluetoothReady = true;
-                    servers.Add(RunRfcommSafelyAsync(rfcommServer, window, cancellation.Token));
-                }
-                catch (Exception exception)
-                {
-                    window.UpdateRfcommStatus($"indisponible — {exception.Message}");
-                    window.ReportStatus($"Serveur Bluetooth RFCOMM indisponible : {exception.Message}");
-                }
+                servers.Add(RunRfcommSafelyAsync(
+                    () =>
+                    {
+                        RfcommCompanionServer server = new(
+                            udpServer,
+                            window.ReportStatus,
+                            listeningStarted: () =>
+                            {
+                                window.UpdateRfcommStatus(
+                                    "écoute active — le serveur démarre automatiquement avec le compagnon");
+                                window.UpdateTransportAvailability(
+                                    NetworkEnvironment.DetectTransports(bluetoothServerReady: true));
+                            });
+                        rfcommServer = server;
+                        return server;
+                    },
+                    () => rfcommServer = null,
+                    window,
+                    cancellation.Token));
             }
             else
             {
@@ -108,7 +111,8 @@ internal static class Program
                 window.ReportStatus("Bluetooth indisponible sur ce PC (Wi-Fi et USB restent actifs).");
             }
 
-            window.UpdateTransportAvailability(NetworkEnvironment.DetectTransports(bluetoothReady));
+            window.UpdateTransportAvailability(
+                NetworkEnvironment.DetectTransports(rfcommServer?.IsListening == true));
 
             // Les interfaces réseau changent pendant la vie du compagnon (partage USB activé
             // ou coupé, Wi-Fi). On rafraîchit les pastilles pour que l'USB apparaisse « Prêt »
@@ -126,7 +130,8 @@ internal static class Program
                         break;
                     }
 
-                    window.UpdateTransportAvailability(NetworkEnvironment.DetectTransports(bluetoothReady));
+                    window.UpdateTransportAvailability(
+                        NetworkEnvironment.DetectTransports(rfcommServer?.IsListening == true));
                 }
             }, cancellation.Token);
 
@@ -227,23 +232,59 @@ internal static class Program
         return 0;
     }
 
+    private const int RfcommRetryDelaySeconds = 5;
+
     private static async Task RunRfcommSafelyAsync(
-        RfcommCompanionServer rfcommServer,
+        Func<RfcommCompanionServer> createServer,
+        Action clearServer,
         CompanionWindow window,
         CancellationToken cancellationToken)
     {
-        try
+        // Le service RFCOMM Windows échoue tant que la radio Bluetooth n'est pas prête
+        // (0x800710DF « périphérique pas prêt »), par exemple si le compagnon démarre avant
+        // l'activation du Bluetooth. On réessaie donc régulièrement au lieu d'abandonner.
+        while (!cancellationToken.IsCancellationRequested)
         {
-            await rfcommServer.RunAsync(cancellationToken);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-        }
-        catch (Exception exception)
-        {
-            window.UpdateRfcommStatus($"arrêté — {exception.Message}");
-            window.ReportStatus($"Bluetooth RFCOMM arrêté ({exception.Message}) — Wi-Fi et USB restent actifs.");
-            window.UpdateTransportAvailability(NetworkEnvironment.DetectTransports(bluetoothServerReady: false));
+            RfcommCompanionServer rfcommServer = createServer();
+            try
+            {
+                await rfcommServer.RunAsync(cancellationToken);
+                return;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception exception)
+            {
+                window.UpdateRfcommStatus(
+                    $"arrêté — {exception.Message} (nouvel essai dans {RfcommRetryDelaySeconds} s)");
+                window.ReportStatus(
+                    $"Bluetooth RFCOMM arrêté ({exception.Message}) — nouvel essai dans " +
+                    $"{RfcommRetryDelaySeconds} s.");
+                window.UpdateTransportAvailability(
+                    NetworkEnvironment.DetectTransports(bluetoothServerReady: false));
+            }
+            finally
+            {
+                clearServer();
+                try
+                {
+                    await rfcommServer.DisposeAsync();
+                }
+                catch (Exception)
+                {
+                }
+            }
+
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(RfcommRetryDelaySeconds), cancellationToken);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
         }
     }
 
