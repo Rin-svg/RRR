@@ -689,12 +689,12 @@ Cette section installe RRR à partir de la version officielle **[RRR v1.2.8](htt
 > | Asset | Taille | Contenu |
 > |---|---:|---|
 > | [`APP-RRR-v1.2.8.apk`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.8/APP-RRR-v1.2.8.apk) | 17 179 468 octets (≈ 16,4 Mio) | Application Android (release signée) : notifications OneSignal, audio v2 chiffré, appairage multiple, confort de jeu, durée de pression minimale, modes VIIPER, statistiques de latence |
-> | [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.8/RRR-Compagnon-win-x64.zip) | 90 203 124 octets (≈ 86,0 Mio) | Compagnon Windows portable (runtime .NET 10, VIIPER, VB-CABLE ; `Lancer-RRR-Compagnon.bat`), publication autonome `win-x64`, avec le protocole audio v2 |
+> | [`RRR-Compagnon-win-x64.zip`](https://github.com/Rin-svg/RRR/releases/download/APP-RRR-v1.2.8/RRR-Compagnon-win-x64.zip) | 90 205 529 octets (≈ 86,0 Mio) | Compagnon Windows portable (runtime .NET 10, VIIPER, VB-CABLE ; `Lancer-RRR-Compagnon.bat`), publication autonome `win-x64`, avec le protocole audio v2 et le correctif Bluetooth |
 >
 > **Empreintes SHA-256** :
 >
 > - `APP-RRR-v1.2.8.apk` → `87f52e65c5f90c121b890a6e3a424f0a6be4edcb767544a0668e95d3087c340c`
-> - `RRR-Compagnon-win-x64.zip` → `2e26dd2c5204034c4fbacc5220aaf2b78693c67cdb3369a0f0a6f09f2f3c94a5`
+> - `RRR-Compagnon-win-x64.zip` → `bd16687a1ef4cf75cba16660a7ba78daf2580b6b8ba0c6a2daf9eb0911377f16`
 >
 > **Validation (30/12/2026)** : build release signé (`apksigner verify` OK, certificat `CN=RRR, O=RRR, C=FR`), tests unitaires Android OK, tests du compagnon OK (146/146) et archive du compagnon vérifiée (281 fichiers). La CI GitHub fonctionne (workflow `.github/workflows/tests.yml` vert).
 >
