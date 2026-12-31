@@ -17,8 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
-          ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          clean: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -32,8 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
-          ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
+          clean: false
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
